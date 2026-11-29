@@ -196,7 +196,9 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
         if(float_voices)memcpy(server->float_biquads,v2.biquads,sizeof v2.biquads);
     }
     for (int i = 0; i < ec; i++) r->effects[i] = effects[i];
-    if (getenv("TOTK_AUDIO_DUMP")) { static unsigned dumped; unsigned active = 0; for (int i=0;i<ec;i++) if (effects[i].enabled && effects[i].type) active++;
+    static int dump_on = -1;   /* [UIT 0461] read once (getenv on every update) */
+    if (dump_on < 0) dump_on = getenv("TOTK_AUDIO_DUMP") != NULL;
+    if (dump_on) { static unsigned dumped; unsigned active = 0; for (int i=0;i<ec;i++) if (effects[i].enabled && effects[i].type) active++;
         if (active > dumped) { dumped = active; FILE *f = fopen("analysis/audio-effects.bin", "wb"); if (f) { fwrite(effects, sizeof *effects, ec, f); fclose(f); } }
     }
     audio_mixer_update_effects(r);

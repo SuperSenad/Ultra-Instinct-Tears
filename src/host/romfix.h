@@ -7,9 +7,10 @@
  *       the texture heaps a bigger canvas or scene needs (TOTK_OUTPUT_RES, TOTK_RENDER_RES)
  *   [UIT 0452] with TOTK_BUTTON_PROMPTS (prompts.h): the button images and letters in the Common archive above, the
  *       button font in Font/Font*.Nin_NX_NVN.bfarc.zs and the action prompt letters in Mals/*.Product.*.sarc.zs
- *       (never a mod's copy of these)
+ *       (never a mod's copy of these); [UIT 0460] the button images of any other layout archive that has its own
  * Every edit first checks that the bytes are the ones 1.4.3 ships (or a mod keeps); anything else leaves the file as
- * it is and says why in the log. Decoded sizes never change, so the resource size table stays valid. */
+ * it is and says why in the log. Decoded sizes never change, so the resource size table stays valid, except [UIT 0458]
+ * a font archive's, which may grow by as much as fs.c raised its entry in the size table it serves. */
 #ifndef ROMFIX_H
 #define ROMFIX_H
 #include <stddef.h>

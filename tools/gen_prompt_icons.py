@@ -250,6 +250,19 @@ def create(adv=640):   # PlayStation 5 Create: a small key with three short rays
     return adv, out
 
 
+def dpad(*lit, adv=640):   # the d-pad of an Xbox or PlayStation pad: a cross, an arrow cut into each direction meant
+    cx, length, arm = adv / 2, R, R * 0.36
+    cross = polygon([(cx + length, CY - arm), (cx + length, CY + arm), (cx + arm, CY + arm), (cx + arm, CY + length),
+                     (cx - arm, CY + length), (cx - arm, CY + arm), (cx - length, CY + arm), (cx - length, CY - arm),
+                     (cx - arm, CY - arm), (cx - arm, CY - length), (cx + arm, CY - length), (cx + arm, CY - arm)])
+    m, t, h = (length + arm) / 2 + 8, arm * 0.62, arm * 0.78   # an arm's middle, the arrow's half base and height
+    heads = {'up': [(cx - t, CY + m - h / 2), (cx + t, CY + m - h / 2), (cx, CY + m + h / 2)],
+             'down': [(cx + t, CY - m + h / 2), (cx - t, CY - m + h / 2), (cx, CY - m - h / 2)],
+             'left': [(cx - m + h / 2, CY - t), (cx - m + h / 2, CY + t), (cx - m - h / 2, CY)],
+             'right': [(cx + m - h / 2, CY + t), (cx + m - h / 2, CY - t), (cx + m + h / 2, CY)]}
+    return adv, [cross] + [polygon(heads[d], ccw=False) for d in lit]
+
+
 ICONS = [
     ('PS_CROSS', ps_cross), ('PS_CIRCLE', ps_circle), ('PS_SQUARE', ps_square), ('PS_TRIANGLE', ps_triangle),
     ('XB_LB', lambda: bumper('LB')), ('XB_RB', lambda: bumper('RB')), ('XB_LT', lambda: trigger('LT')),
@@ -257,6 +270,10 @@ ICONS = [
     ('PS_L1', lambda: bumper('L1')), ('PS_R1', lambda: bumper('R1')), ('PS_L2', lambda: trigger('L2')),
     ('PS_R2', lambda: trigger('R2')), ('PS_OPTIONS', lambda: bars(pill=True)), ('PS4_SHARE', share),
     ('PS5_CREATE', create),
+    # [UIT 0459] the d-pad, the same on Xbox and PlayStation pads
+    ('DPAD', lambda: dpad('up', 'down', 'left', 'right')), ('DPAD_UP', lambda: dpad('up')),
+    ('DPAD_DOWN', lambda: dpad('down')), ('DPAD_LEFT', lambda: dpad('left')), ('DPAD_RIGHT', lambda: dpad('right')),
+    ('DPAD_UPDOWN', lambda: dpad('up', 'down')), ('DPAD_LEFTRIGHT', lambda: dpad('left', 'right')),
 ]
 
 

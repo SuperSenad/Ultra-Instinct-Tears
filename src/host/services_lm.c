@@ -12,11 +12,14 @@ static unsigned long g_packets;
 
 static void logger(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     switch (rq->cmd) {
-    case 0:   /* Log(buffer) */
-        if (getenv("TOTK_LM_LOG") && (++g_packets % 100) == 1)
+    case 0: {   /* Log(buffer) */
+        static int log_on = -1;   /* [UIT 0461] read once (getenv per packet) */
+        if (log_on < 0) log_on = getenv("TOTK_LM_LOG") != NULL;
+        if (log_on && (++g_packets % 100) == 1)
             fprintf(stderr, "[totk-lm] %lu log packets (%llu bytes last)\n", g_packets,
                     (unsigned long long)(rq->nx ? rq->x[0].size : rq->na ? rq->a[0].size : 0));
         return;
+    }
     case 1:   /* SetDestination(u32) */
         return;
     default: ipc_unimplemented(s, rq);

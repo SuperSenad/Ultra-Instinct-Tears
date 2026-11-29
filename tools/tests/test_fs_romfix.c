@@ -7,6 +7,9 @@
  *   no dictionary pack  the usual file (no crash, no half edit)
  *   TOTK_OUTPUT_RES     the HeapDef grown; a HeapDef with other sizes is refused at the mount (before any game code
  *                       reads the canvas size) and the canvas stays 1080p
+ *   [UIT 0458] TOTK_BUTTON_PROMPTS  without mods: the size table is served with each game font archive's entry 16 KiB
+ *                       higher, and only then may that font grow (prompts_font_room); a font with no entry stays as it
+ *                       is; Switch prompts, or mods with their size table off: the game's table byte for byte
  *   zcc -O1 -Isrc -Isrc/host -I<zstd.h> tools/tests/test_fs_romfix.c src/host/modfs.c src/host/restbl.c src/host/romfix.c \
  *       src/host/prompts.c src/host/uit_display.c src/host/save_txn.c -lzstd -lm -lpthread -o /tmp/t/fsromfix && /tmp/t/fsromfix */
 #include <fcntl.h>
@@ -174,6 +177,68 @@ static void c_output_refused(void) {
     free(z);
 }
 
+/* [UIT 0458] the size table as the game reads it: the entry for name, 0 when it has none, -1 unreadable */
+#define RSTB_PATH "System/Resource/ResourceSizeTable.Product.143.rsizetable.zs"
+#define FONT_A "Font/Font_EUen.Nin_NX_NVN.bfarc.zs"
+#define FONT_B "Font/Font_JPja.Nin_NX_NVN.bfarc.zs"
+static Buf game_rstb;
+static int64_t table_entry(const char *name, int *same_as_game) {
+    size_t n = 0;
+    uint8_t *z = game_read("content:/" RSTB_PATH, &n);
+    if (!z) return -1;
+    *same_as_game = n == game_rstb.n && !memcmp(z, game_rstb.d, n);
+    uint8_t raw[4096];
+    size_t rn = ZSTD_decompress(raw, sizeof raw, z, n);
+    free(z);
+    if (ZSTD_isError(rn) || rn < 0x16 || memcmp(raw, "RESTBL", 6)) return -1;
+    uint32_t nc;
+    memcpy(&nc, raw + 14, 4);
+    for (uint32_t i = 0; i < nc; i++) {
+        uint32_t e[2];
+        memcpy(e, raw + 0x16 + i * 8, 8);
+        if (e[0] == restbl_crc32(name)) return e[1];
+    }
+    return 0;
+}
+static void c_fonts_room(void) {
+    CHECK(prompts_font_room(FONT_A) == 0);            /* before the game reads its table: no room yet */
+    int same = 1;
+    CHECK(table_entry("Font/Font_EUen.Nin_NX_NVN.bfarc", &same) == 70000 + UIT_PROMPTS_FONT_ROOM && !same);
+    CHECK(table_entry("Actor/Link.bfres", &same) == 1000);
+    CHECK(table_entry("Font/Font_JPja.Nin_NX_NVN.bfarc", &same) == 0);   /* not added */
+    CHECK(prompts_font_room(FONT_A) == UIT_PROMPTS_FONT_ROOM);
+    CHECK(prompts_font_room(FONT_B) == 0);
+    size_t n = 0;
+    uint8_t *f = game_read("content:/" FONT_A, &n);  /* not a font archive this edits: the game's bytes */
+    CHECK(f != NULL);
+    free(f);
+}
+static void c_fonts_none(void) {
+    int same = 0;
+    CHECK(table_entry("Font/Font_EUen.Nin_NX_NVN.bfarc", &same) == 70000 && same);
+    CHECK(prompts_font_room(FONT_A) == 0);
+}
+static void c_fonts_mods(void) {   /* mods and their size table on: merged, and the font raised as well */
+    int same = 1;
+    CHECK(table_entry("Font/Font_EUen.Nin_NX_NVN.bfarc", &same) == 70000 + UIT_PROMPTS_FONT_ROOM && !same);
+    CHECK(prompts_font_room(FONT_A) == UIT_PROMPTS_FONT_ROOM);
+}
+static void put_rstb(void) {
+    uint8_t raw[0x16 + 16] = "RESTBL";
+    uint32_t v[] = {1, 0xA0, 2, 0}, a = restbl_crc32("Font/Font_EUen.Nin_NX_NVN.bfarc"), b = restbl_crc32("Actor/Link.bfres");
+    uint32_t e[] = {a < b ? a : b, a < b ? 70000 : 1000, a < b ? b : a, a < b ? 1000 : 70000};
+    memcpy(raw + 6, v, 16), memcpy(raw + 0x16, e, 16);
+    Buf r = {raw, sizeof raw, sizeof raw};
+    game_rstb = zs(&r, NULL, 0);
+    wfile("romfs/" RSTB_PATH, game_rstb.d, game_rstb.n);
+    uint8_t junk[5000];
+    for (size_t i = 0; i < sizeof junk; i++) junk[i] = (uint8_t)(i * 7);
+    Buf j = {junk, sizeof junk, sizeof junk}, jz = zs(&j, NULL, 0);
+    wfile("romfs/" FONT_A, jz.d, jz.n);
+    wfile("romfs/" FONT_B, jz.d, jz.n);
+    free(jz.d);
+}
+
 int main(void) {
     snprintf(base, sizeof base, "/tmp/test_fs_romfix_%d", (int)getpid());
     make_dict();
@@ -220,6 +285,17 @@ int main(void) {
     wfile("romfs/" ROMFIX_HEAPDEF, game_heap.d, game_heap.n);
     rmrf("romfix-cache");
     run("output-refused", "TOTK_OUTPUT_RES=2560x1440", c_output_refused);
+
+    put_rstb();
+    rmrf("romfix-cache");
+    run("fonts-room", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=ps5", c_fonts_room);
+    run("fonts-room-xbox", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=xbox", c_fonts_room);
+    run("fonts-switch", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=switch", c_fonts_none);
+    wfile("mods/Fix/romfs/Actor/Link.bfres.zs", "mod-link", 8);
+    wfile("mods/load-order.txt", "+Fix\n", 5);
+    run("fonts-mods-restbl-off", "TOTK_BUTTON_PROMPTS=ps4;TOTK_MODS_RESTBL=0", c_fonts_none);
+    run("fonts-mods", "TOTK_BUTTON_PROMPTS=ps4", c_fonts_mods);
+    rmrf("mods");
 
     char cmd[400];
     if (!fails && !getenv("TEST_KEEP")) { snprintf(cmd, sizeof cmd, "rm -rf '%s'", base); if (system(cmd)) {} }

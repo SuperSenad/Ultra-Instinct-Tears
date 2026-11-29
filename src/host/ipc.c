@@ -179,7 +179,9 @@ static void control(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
 static void dispatch(IpcSession *s, uint32_t *m) {
     IpcRequest rq; const uint32_t *words; unsigned ndata;
     parse(m, &rq, &words, &ndata);
-    if (getenv("TOTK_IPC_DUMP") && rq.na + rq.nb) { fprintf(stderr, "[totk-ipc] raw %s:", s->name); for (unsigned i = 0; i < 20; i++) fprintf(stderr, " %08x", m[i]); fputc('\n', stderr); }
+    static int dump = -1;   /* [UIT 0461] read once: getenv is a lock and a walk of the environment on Windows, per request */
+    if (dump < 0) dump = getenv("TOTK_IPC_DUMP") != NULL;
+    if (dump && rq.na + rq.nb) { fprintf(stderr, "[totk-ipc] raw %s:", s->name); for (unsigned i = 0; i < 20; i++) fprintf(stderr, " %08x", m[i]); fputc('\n', stderr); }
     IpcResponse rs; memset(&rs, 0, sizeof rs);
     if (rq.type == T_CLOSE || rq.type == T_TIPC_CLOSE) return;
     int tipc = rq.type >= T_TIPC_BASE;

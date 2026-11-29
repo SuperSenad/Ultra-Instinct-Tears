@@ -5,7 +5,7 @@
  * mods off (Load mods Off, Disable Mods, no mods folder), and off again after modded runs, reads the very same bytes
  * (every file, the resource size table byte for byte) as no mods at all, writes nothing, and says so in the log.
  *   zcc -O1 -Isrc -Isrc/host -I<zstd.h> tools/tests/test_fs_mods.c src/host/modfs.c src/host/restbl.c src/host/romfix.c \
- *       src/host/uit_display.c src/host/save_txn.c -lzstd -lm -lpthread -o /tmp/t/fsmods
+ *       src/host/prompts.c src/host/uit_display.c src/host/save_txn.c -lzstd -lm -lpthread -o /tmp/t/fsmods
  *   for m in on off none norestbl vanilla; do /tmp/t/fsmods $m; done */
 #include <fcntl.h>
 #include <time.h>

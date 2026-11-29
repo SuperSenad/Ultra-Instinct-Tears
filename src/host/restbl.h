@@ -36,6 +36,8 @@ typedef struct {
    zstd table (free() it) and 0 is returned; 1 = nothing to change (*out NULL); <0 = the game's table is unreadable. */
 int restbl_merge(const uint8_t *game_zs, size_t game_n, const uint8_t *const *tables, const size_t *table_n, int ntables,
                  const RestblFile *files, size_t nfiles, uint8_t **out, size_t *out_n, RestblStats *st);
+/* [UIT 0458] the size the table (zstd) has for name: 0 found, 1 no entry, <0 unreadable */
+int restbl_lookup(const uint8_t *zs, size_t n, const char *name, uint32_t *size);
 #ifdef __cplusplus
 }
 #endif

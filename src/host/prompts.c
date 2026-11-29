@@ -4,9 +4,11 @@
  * the one-letter panes) follow valentderah/totk-pc-recomp tools/make_romfs_patches.py and tools/button_icons.py
  * (reference commit on main, November 2026; MIT, Copyright (c) 2026 Valiantsin Dzerakh, licenses/valentderah-totk-recomp.txt),
  * themselves adapted from MacNativeGames (MIT). That tool rebuilds the files once with fontTools at setup; this is
- * our own C, run in memory on the player's files at start-up, and it never changes a file's size: a font glyph that
- * grows takes its room from the glyphs it replaces (the CFF CharStrings data between them is laid out again), so the
- * resource size table needs no change. The icons are our own (prompt_icons.h). */
+ * our own C, run in memory on the player's files at start-up. A font glyph that grows first takes its room from the
+ * glyphs it replaces (the CFF CharStrings data between them is laid out again, the file keeps its size). [UIT 0458]
+ * When that is not enough (the game's glyphs share their outlines through subroutines and are small), the font is
+ * written again with a larger CharStrings INDEX and the archive grows, but only by as much as fs.c raised its resource
+ * size table entry (prompts_set_font_room). The icons are our own (prompt_icons.h). */
 #include "prompts.h"
 
 #include <math.h>
@@ -75,28 +77,42 @@ static void style_init(void) {
 int uit_prompts_style(void) { pthread_once(&style_once, style_init); return style_v; }
 
 /* ======================================== which picture each Switch button gets ======================================== */
-static const char *const kPadKeys[PB_COUNT] = {"TOTK_PAD_A", "TOTK_PAD_B", "TOTK_PAD_X", "TOTK_PAD_Y", "TOTK_PAD_L",
-                                               "TOTK_PAD_R", "TOTK_PAD_ZL", "TOTK_PAD_ZR", "TOTK_PAD_PLUS", "TOTK_PAD_MINUS"};
+static const char *const kPadKeys[PB_BOUND + 1] = {"TOTK_PAD_A", "TOTK_PAD_B", "TOTK_PAD_X", "TOTK_PAD_Y", "TOTK_PAD_L",
+                                                   "TOTK_PAD_R", "TOTK_PAD_ZL", "TOTK_PAD_ZR", "TOTK_PAD_PLUS", "TOTK_PAD_MINUS"};
 /* the defaults of input_map.h kUitButtons (tools/tests/test_prompts.c checks they agree) */
-static const char *const kPadDefs[PB_COUNT] = {"east", "south", "north", "west", "leftshoulder", "rightshoulder",
-                                               "lefttrigger", "righttrigger", "start", "back"};
+static const char *const kPadDefs[PB_BOUND + 1] = {"east", "south", "north", "west", "leftshoulder", "rightshoulder",
+                                                   "lefttrigger", "righttrigger", "start", "back"};
+static const char *const kDpadKeys[4] = {"TOTK_PAD_DUP", "TOTK_PAD_DDOWN", "TOTK_PAD_DLEFT", "TOTK_PAD_DRIGHT"};
+static const char *const kDpadDefs[4] = {"dpup", "dpdown", "dpleft", "dpright"};
+/* the names of PB_* for the log */
+static const char *const kPbNames[PB_COUNT] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "PLUS", "MINUS",
+                                               "D-pad", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "D-pad up/down", "D-pad left/right"};
 static const char *env_get(const char *k) { return getenv(k); }
+/* the first controller input bound to key (its default when unset) */
+static void first_input(const char *(*get)(const char *), const char *key, const char *def, char *tok, size_t cap) {
+    const char *v = get(key);
+    if (!v || !*v) v = def;
+    size_t k = 0;
+    while (*v == ' ') v++;
+    while (*v && *v != ',' && *v != ' ' && k + 1 < cap) tok[k++] = *v++;
+    tok[k] = 0;
+}
+/* [UIT 0459] the character the one-letter panes show for a PlayStation symbol (the game's text font has these) */
+static uint16_t ps_char(int icon) {
+    return icon == PI_PS_CROSS ? 0x00D7 : icon == PI_PS_CIRCLE ? 0x25CB : icon == PI_PS_SQUARE ? 0x25A1 : icon == PI_PS_TRIANGLE ? 0x25B3 : 0;
+}
 
 int prompts_map(int style, const char *(*get)(const char *), PromptMap *m) {
-    memset(m, -1, sizeof m->game + sizeof m->icon);
+    memset(m->game, -1, sizeof m->game);
+    memset(m->icon, -1, sizeof m->icon);
     memset(m->letter, 0, sizeof m->letter);
     m->style = style;
     if (style <= UIT_PROMPTS_SWITCH || style > UIT_PROMPTS_PS5) return 0;
     if (!get) get = env_get;
     int ps = style != UIT_PROMPTS_XBOX, changed = 0;
-    for (int b = 0; b < PB_COUNT; b++) {
-        const char *v = get(kPadKeys[b]);
-        if (!v || !*v) v = kPadDefs[b];
+    for (int b = 0; b <= PB_BOUND; b++) {
         char tok[32];
-        size_t k = 0;
-        while (*v == ' ') v++;
-        while (*v && *v != ',' && *v != ' ' && k + 1 < sizeof tok) tok[k++] = *v++;
-        tok[k] = 0;
+        first_input(get, kPadKeys[b], kPadDefs[b], tok, sizeof tok);
         int game = -1, icon = -1;
         if (!uit_stricmp(tok, "south")) game = PB_A, icon = PI_PS_CROSS;
         else if (!uit_stricmp(tok, "east")) game = PB_B, icon = PI_PS_CIRCLE;
@@ -113,21 +129,47 @@ int prompts_map(int style, const char *(*get)(const char *), PromptMap *m) {
         else if (game >= 0) icon = -1;   /* Xbox face buttons: the game's own letters */
         if (game == b) game = -1;    /* already that picture */
         m->game[b] = (signed char)game, m->icon[b] = (signed char)icon;
-        if (b <= PB_Y && game >= 0) m->letter[b] = "ABXY"[game];
+        if (b <= PB_Y && game >= 0) m->letter[b] = (uint16_t)"ABXY"[game];
+        if (b <= PB_Y && ps) m->letter[b] = ps_char(icon);   /* [UIT 0459] the faded buttons too */
         changed += game >= 0 || icon >= 0;
     }
+    /* [UIT 0459] the d-pad: a cross on Xbox and PlayStation pads (four separate buttons on a Joy-Con), when each
+       direction is still on its own d-pad direction */
+    int dpad = 1;
+    for (int k = 0; k < 4; k++) {
+        char tok[32];
+        first_input(get, kDpadKeys[k], kDpadDefs[k], tok, sizeof tok);
+        dpad &= !uit_stricmp(tok, kDpadDefs[k]);
+    }
+    for (int b = PB_DPAD; dpad && b < PB_COUNT; b++) m->icon[b] = (signed char)(PI_DPAD + (b - PB_DPAD)), changed++;
     return changed;
 }
 
+static int is_font_path(const char *path) {
+    size_t n = path ? strlen(path) : 0;
+    return n > 20 && !strncmp(path, "Font/Font", 9) && !strcmp(path + n - 20, ".Nin_NX_NVN.bfarc.zs") && !strchr(path + 5, '/');
+}
+int prompts_is_font_archive(const char *path) { return is_font_path(path); }
 int prompts_wants(const char *path) {
     if (!path) return 0;
     size_t n = strlen(path);
-    if (!strncmp(path, "Font/Font", 9) && n > 20 && !strcmp(path + n - 20, ".Nin_NX_NVN.bfarc.zs"))
-        return uit_prompts_style() != UIT_PROMPTS_SWITCH;
+    if (is_font_path(path)) return uit_prompts_style() != UIT_PROMPTS_SWITCH;
+    /* [UIT 0459] every style: the one-letter panes' messages (Xbox letters, PlayStation shapes) */
     if (!strncmp(path, "Mals/", 5) && n > 8 && !strcmp(path + n - 8, ".sarc.zs") && !strchr(path + 5, '/'))
-        return uit_prompts_style() == UIT_PROMPTS_XBOX;
+        return uit_prompts_style() != UIT_PROMPTS_SWITCH;
+    /* [UIT 0460] the other layout archives, for button images of their own */
+    if (!strncmp(path, "UI/LayoutArchive/", 17) && n > 9 && !strcmp(path + n - 9, ".blarc.zs") && !strchr(path + 17, '/'))
+        return uit_prompts_style() != UIT_PROMPTS_SWITCH;
     return 0;
 }
+int prompts_fonts_may_grow(void) {
+    const char *v = getenv("TOTK_BUTTON_PROMPTS");
+    if (v && !uit_stricmp(v, "switch")) return 0;
+    return !v || !*v || !strcmp(v, "-") || !uit_stricmp(v, "auto") || parse_style(v) > UIT_PROMPTS_SWITCH;
+}
+static size_t (*room_fn)(const char *);
+void prompts_set_font_room(size_t (*room)(const char *path)) { room_fn = room; }
+size_t prompts_font_room(const char *path) { return room_fn ? room_fn(path) : 0; }
 
 /* ======================================== icon outlines ======================================== */
 #define ICON_CY 302.5
@@ -422,11 +464,6 @@ static int top_fn(void *ctx, int op, const double *v, int nv) {
     else if (op == 1206 && nv >= 1) t->type = (int)v[nv - 1];
     return 0;
 }
-static int priv_fn(void *ctx, int op, const double *v, int nv) {
-    if (op == 21 && nv >= 1) *(long *)ctx = lround(v[nv - 1]);
-    return 0;
-}
-
 typedef struct { size_t at, len; } Table;
 static int sfnt_table(const uint8_t *f, size_t n, const char *tag, Table *t, size_t *rec) {
     unsigned nt = be16(f + 4);
@@ -497,12 +534,14 @@ static unsigned cmap_glyph(const uint8_t *f, const Table *t, uint32_t cp) {
     return best;
 }
 
-static const uint32_t kCodepoints[PB_COUNT] = {0xE040, 0xE041, 0xE042, 0xE043, 0xE044, 0xE045, 0xE046, 0xE047, 0xE04B, 0xE04C};
-/* the order glyphs are taken in when the room runs short: the face buttons together first, then these */
-static const int kOrder[] = {PB_ZL, PB_ZR, PB_L, PB_R, PB_PLUS, PB_MINUS};
+static const uint32_t kCodepoints[PB_COUNT] = {0xE040, 0xE041, 0xE042, 0xE043, 0xE044, 0xE045, 0xE046, 0xE047, 0xE04B, 0xE04C,
+                                               0xE049, 0xE060, 0xE061, 0xE062, 0xE063, 0xE064, 0xE065};
+/* in place, the order glyphs are taken in when the room runs short: the face buttons together first, then these */
+static const int kOrder[] = {PB_ZL, PB_ZR, PB_L, PB_R, PB_PLUS, PB_MINUS, PB_DPAD, PB_DUP, PB_DDOWN, PB_DLEFT, PB_DRIGHT,
+                             PB_DUPDOWN, PB_DLEFTRIGHT};
 
 typedef struct {
-    int on;             /* will change */
+    int on;             /* will change (-1: a candidate) */
     unsigned gid, src;  /* the glyph; src: the glyph copied (game pictures) */
     int icon;           /* or our icon */
     int advance, lsb;
@@ -511,74 +550,100 @@ typedef struct {
     size_t nlen;
 } GlyphJob;
 
-int prompts_otf(uint8_t *f, size_t n, const PromptMap *map) {
-    if (n < 12 || memcmp(f, "OTTO", 4)) { LOG("button font: not an OpenType CFF font"); return -1; }
+typedef struct {
+    uint8_t *f;
+    size_t n;
     Table cff, hmtx, hhea, cmap, head, maxp;
-    size_t cff_rec = 0, hmtx_rec = 0, head_rec = 0;
-    if (sfnt_table(f, n, "CFF ", &cff, &cff_rec) || sfnt_table(f, n, "hmtx", &hmtx, &hmtx_rec) || sfnt_table(f, n, "hhea", &hhea, NULL) ||
-        sfnt_table(f, n, "cmap", &cmap, NULL) || sfnt_table(f, n, "head", &head, &head_rec) || sfnt_table(f, n, "maxp", &maxp, NULL) ||
-        hhea.len < 36 || head.len < 54 || maxp.len < 6) { LOG("button font: a table is missing"); return -2; }
-    if (be16(f + head.at + 18) != 1000) { LOG("button font: %u units to the em, not 1000", be16(f + head.at + 18)); return -3; }
-    unsigned nglyphs = be16(f + maxp.at + 4), nhm = be16(f + hhea.at + 34);
-    if (!nhm || hmtx.len < (size_t)nhm * 4 + (size_t)(nglyphs > nhm ? nglyphs - nhm : 0) * 2) { LOG("button font: short hmtx"); return -4; }
-    const uint8_t *c = f + cff.at;
-    size_t cn = cff.len;
+    size_t cff_rec, hmtx_rec, head_rec;
+    unsigned nglyphs, nhm;
+    CffIndex names, tops, cs;
+    TopDict td;
+    long nominal, subrs;   /* subrs: the Private DICT's Subrs offset (from the Private DICT), 0: none */
+} Otf;
+static int priv_all_fn(void *ctx, int op, const double *v, int nv) {
+    long *p = ctx;
+    if (op == 21 && nv >= 1) p[0] = lround(v[nv - 1]);
+    else if (op == 19 && nv >= 1) p[1] = lround(v[nv - 1]);
+    return 0;
+}
+static int otf_open(uint8_t *f, size_t n, Otf *o) {
+    memset(o, 0, sizeof *o);
+    o->f = f, o->n = n;
+    if (n < 12 || memcmp(f, "OTTO", 4)) { LOG("button font: not an OpenType CFF font"); return -1; }
+    if (sfnt_table(f, n, "CFF ", &o->cff, &o->cff_rec) || sfnt_table(f, n, "hmtx", &o->hmtx, &o->hmtx_rec) || sfnt_table(f, n, "hhea", &o->hhea, NULL) ||
+        sfnt_table(f, n, "cmap", &o->cmap, NULL) || sfnt_table(f, n, "head", &o->head, &o->head_rec) || sfnt_table(f, n, "maxp", &o->maxp, NULL) ||
+        o->hhea.len < 36 || o->head.len < 54 || o->maxp.len < 6) { LOG("button font: a table is missing"); return -2; }
+    if (be16(f + o->head.at + 18) != 1000) { LOG("button font: %u units to the em, not 1000", be16(f + o->head.at + 18)); return -3; }
+    o->nglyphs = be16(f + o->maxp.at + 4), o->nhm = be16(f + o->hhea.at + 34);
+    if (!o->nhm || o->hmtx.len < (size_t)o->nhm * 4 + (size_t)(o->nglyphs > o->nhm ? o->nglyphs - o->nhm : 0) * 2) { LOG("button font: short hmtx"); return -4; }
+    const uint8_t *c = f + o->cff.at;
+    size_t cn = o->cff.len;
     if (cn < 4 || c[0] != 1) { LOG("button font: CFF version %u", cn ? c[0] : 0); return -5; }
-    CffIndex names, tops;
-    if (cff_index(c, cn, c[2], &names) || cff_index(c, cn, names.end, &tops) || tops.count < 1) return -6;
-    TopDict td = {0, 0, 0, 0, 2};
-    if (cff_dict(c, cff_off(c, &tops, 0), cff_off(c, &tops, 1), top_fn, &td) < 0) return -7;
-    if (td.cid || td.type != 2 || td.charstrings <= 0) { LOG("button font: a CID-keyed or Type %d CFF", td.type); return -8; }
-    long nominal = 0;
-    if (td.priv_size > 0 && (td.priv_off <= 0 || (size_t)td.priv_off + (size_t)td.priv_size > cn)) return -9;
-    if (td.priv_size > 0 && cff_dict(c, (size_t)td.priv_off, (size_t)(td.priv_off + td.priv_size), priv_fn, &nominal) < 0) return -9;
-    CffIndex cs;
-    if (cff_index(c, cn, (size_t)td.charstrings, &cs) || cs.count != nglyphs) { LOG("button font: unexpected CharStrings"); return -10; }
-    uint8_t *cc = f + cff.at;
-
-    GlyphJob job[PB_COUNT];
-    memset(job, 0, sizeof job);
+    if (cff_index(c, cn, c[2], &o->names) || cff_index(c, cn, o->names.end, &o->tops) || o->tops.count < 1) return -6;
+    o->td = (TopDict){0, 0, 0, 0, 2};
+    if (cff_dict(c, cff_off(c, &o->tops, 0), cff_off(c, &o->tops, 1), top_fn, &o->td) < 0) return -7;
+    if (o->td.cid || o->td.type != 2 || o->td.charstrings <= 0) { LOG("button font: a CID-keyed or Type %d CFF", o->td.type); return -8; }
+    long pv[2] = {0, 0};
+    if (o->td.priv_size > 0 && (o->td.priv_off <= 0 || (size_t)o->td.priv_off + (size_t)o->td.priv_size > cn)) return -9;
+    if (o->td.priv_size > 0 && cff_dict(c, (size_t)o->td.priv_off, (size_t)(o->td.priv_off + o->td.priv_size), priv_all_fn, pv) < 0) return -9;
+    o->nominal = pv[0], o->subrs = pv[1];
+    if (cff_index(c, cn, (size_t)o->td.charstrings, &o->cs) || o->cs.count != o->nglyphs) { LOG("button font: unexpected CharStrings"); return -10; }
+    return 0;
+}
+static int glyph_lsb(const Otf *o, unsigned g) {
+    const uint8_t *h = o->f + o->hmtx.at;
+    return g < o->nhm ? (int16_t)be16(h + g * 4 + 2) : (int16_t)be16(h + o->nhm * 4 + (g - o->nhm) * 2);
+}
+static int glyph_adv(const Otf *o, unsigned g) { return be16(o->f + o->hmtx.at + (g < o->nhm ? g : o->nhm - 1) * 4); }
+static void hmtx_put(uint8_t *f, const Otf *o, const GlyphJob *j) {
+    uint8_t *h = f + o->hmtx.at;
+    if (j->gid < o->nhm) wbe16(h + j->gid * 4, (unsigned)j->advance), wbe16(h + j->gid * 4 + 2, (unsigned)(j->lsb & 0xffff));
+    else wbe16(h + o->nhm * 4 + (j->gid - o->nhm) * 2, (unsigned)(j->lsb & 0xffff));   /* the advance is the last full one's */
+}
+/* the glyphs map asks for: candidates (on = -1) with their new charstrings; returns how many were asked for */
+static int otf_jobs(const Otf *o, const PromptMap *map, GlyphJob *job, int *missing) {
+    const uint8_t *cc = o->f + o->cff.at;
     unsigned gids[PB_COUNT];
-    for (int b = 0; b < PB_COUNT; b++) gids[b] = cmap_glyph(f, &cmap, kCodepoints[b]);
-    int wanted = 0, missing = 0;
+    for (int b = 0; b < PB_COUNT; b++) gids[b] = cmap_glyph(o->f, &o->cmap, kCodepoints[b]);
+    int wanted = 0;
+    *missing = 0;
     for (int b = 0; b < PB_COUNT; b++) {
         if (map->game[b] < 0 && map->icon[b] < 0) continue;
         wanted++;
         unsigned g = gids[b];
-        if (!g || g >= nglyphs || (map->game[b] >= 0 && (!gids[(int)map->game[b]] || gids[(int)map->game[b]] >= nglyphs))) { missing++; continue; }
-        for (int o = 0; o < b; o++) if (job[o].on && job[o].gid == g) g = 0;   /* two code points on one glyph */
-        if (!g) { missing++; continue; }
+        if (!g || g >= o->nglyphs || (map->game[b] >= 0 && (!gids[(int)map->game[b]] || gids[(int)map->game[b]] >= o->nglyphs))) { (*missing)++; continue; }
+        for (int k = 0; k < b; k++) if (job[k].on && job[k].gid == g) g = 0;   /* two code points on one glyph */
+        if (!g) { (*missing)++; continue; }
         GlyphJob *j = &job[b];
         j->gid = g, j->icon = map->icon[b], j->src = map->game[b] >= 0 ? gids[(int)map->game[b]] : 0;
-        j->olen = cff_off(cc, &cs, g + 1) - cff_off(cc, &cs, g);
-        unsigned hg = g < nhm ? g : nhm - 1;
-        j->advance = be16(f + hmtx.at + hg * 4);
-        j->lsb = g < nhm ? (int16_t)be16(f + hmtx.at + g * 4 + 2) : (int16_t)be16(f + hmtx.at + nhm * 4 + (g - nhm) * 2);
+        j->olen = cff_off(cc, &o->cs, g + 1) - cff_off(cc, &o->cs, g);
+        j->advance = glyph_adv(o, g), j->lsb = glyph_lsb(o, g);
         if (j->icon >= 0) {
             size_t len = 0;
             int xmin = 0;
             j->nb = malloc(4096);
-            if (!j->nb || cs_build(j->icon, j->advance, (int)nominal, 0, j->nb, 4096, &len, &xmin)) { free(j->nb), j->nb = NULL; missing++; continue; }
+            if (!j->nb || cs_build(j->icon, j->advance, (int)o->nominal, 0, j->nb, 4096, &len, &xmin)) { free(j->nb), j->nb = NULL; (*missing)++; continue; }
             j->nlen = len, j->lsb = xmin;
         } else {
-            size_t so = cff_off(cc, &cs, j->src), se = cff_off(cc, &cs, j->src + 1);
+            size_t so = cff_off(cc, &o->cs, j->src), se = cff_off(cc, &o->cs, j->src + 1);
             j->nb = malloc(se - so + 1);
-            if (!j->nb) { missing++; continue; }
+            if (!j->nb) { (*missing)++; continue; }
             memcpy(j->nb, cc + so, se - so), j->nlen = se - so;
-            unsigned sg = j->src < nhm ? j->src : nhm - 1;
-            j->advance = be16(f + hmtx.at + sg * 4);
-            j->lsb = j->src < nhm ? (int16_t)be16(f + hmtx.at + j->src * 4 + 2) : (int16_t)be16(f + hmtx.at + nhm * 4 + (j->src - nhm) * 2);
+            j->advance = glyph_adv(o, j->src), j->lsb = glyph_lsb(o, j->src);
         }
-        j->on = -1;   /* a candidate */
+        j->on = -1;
     }
-    if (!wanted) return 0;
-    /* choose: the face buttons as one, then one by one while the room lasts */
+    return wanted;
+}
+/* in place: which candidates fit (the face buttons as one, then one by one while the room lasts); job[].on 1 or 0.
+   Returns how many fit, -1 when they do not add up (nothing to pad with); loud: say what stays */
+static int inplace_choose(GlyphJob *job, int loud, long *budget_out, long *need_out) {
     long budget = 0, need = 0;
     int gen = 0, faces = 0, faces_ok = 1;
     for (int b = PB_A; b <= PB_Y; b++) if (job[b].on) { faces++; budget += (long)job[b].olen, need += (long)job[b].nlen, gen += job[b].icon >= 0; }
     if (faces && (need > budget || (need < budget && !gen))) {
         faces_ok = 0;
-        LOG("button font: the face buttons' new glyphs need %ld bytes where %ld are free: they stay as they are", need, budget);
+        if (loud) LOG("button font: the face buttons' new glyphs need %ld bytes where %ld are free: they stay as they are", need, budget);
         budget = need = gen = 0;
     }
     for (int b = PB_A; b <= PB_Y; b++) if (job[b].on) job[b].on = faces_ok;
@@ -588,74 +653,347 @@ int prompts_otf(uint8_t *f, size_t n, const PromptMap *map) {
         long nb2 = budget + (long)j->olen, nn2 = need + (long)j->nlen;
         int g2 = gen + (j->icon >= 0);
         if (nn2 <= nb2) j->on = 1, budget = nb2, need = nn2, gen = g2;
-        else { j->on = 0; LOG("button font: no room for the new %s glyph (%zu bytes for %zu): it stays", kPadKeys[kOrder[i]] + 9, j->nlen, j->olen); }
+        else { j->on = 0; if (loud) LOG("button font: no room for the new %s glyph (%zu bytes for %zu): it stays", kPbNames[kOrder[i]], j->nlen, j->olen); }
     }
     int count = 0;
     for (int b = 0; b < PB_COUNT; b++) count += job[b].on == 1;
+    *budget_out = budget, *need_out = need;
     if (count && need < budget && !gen) {   /* only copies left and room over: nothing to pad with */
-        LOG("button font: the copied glyphs do not fill their room exactly: the font stays as it is");
-        count = 0;
+        if (loud) LOG("button font: the copied glyphs do not fit their room exactly: the font stays as it is");
+        return -1;
     }
+    return count;
+}
+/* in place: the chosen glyphs into the room of the ones they replace (the slack padded into the first one we draw) */
+static int inplace_apply(const Otf *o, GlyphJob *job, int count, long budget, long need) {
+    uint8_t *f = o->f, *cc = f + o->cff.at;
+    size_t slack = (size_t)(budget - need);
+    for (int b = 0; slack && b < PB_COUNT; b++) {
+        GlyphJob *j = &job[b];
+        if (j->on != 1 || j->icon < 0) continue;
+        size_t len = 0;
+        int xmin = 0;
+        uint8_t *nb = malloc(j->nlen + slack + 4096);
+        if (nb && !cs_build(j->icon, j->advance, (int)o->nominal, slack, nb, j->nlen + slack + 4096, &len, &xmin) && len == j->nlen + slack) {
+            free(j->nb), j->nb = nb, j->nlen = len, slack = 0;
+        } else free(nb);
+    }
+    if (slack) { LOG("button font: could not lay the glyphs out in their room: the font stays as it is"); return 0; }
+    unsigned lo = o->nglyphs, hi = 0;
+    for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1) { if (job[b].gid < lo) lo = job[b].gid; if (job[b].gid > hi) hi = job[b].gid; }
+    size_t rlo = cff_off(cc, &o->cs, lo), rhi = cff_off(cc, &o->cs, hi + 1);
+    uint8_t *region = malloc(rhi - rlo + 1);
+    size_t *lens = malloc(sizeof *lens * (hi - lo + 1));
     int result = 0;
-    if (count) {
-        /* the slack goes into the first glyph we draw */
-        size_t slack = (size_t)(budget - need);
-        for (int b = 0; slack && b < PB_COUNT; b++) {
-            GlyphJob *j = &job[b];
-            if (j->on != 1 || j->icon < 0) continue;
-            size_t len = 0;
-            int xmin = 0;
-            uint8_t *nb = malloc(j->nlen + slack + 4096);
-            if (nb && !cs_build(j->icon, j->advance, (int)nominal, slack, nb, j->nlen + slack + 4096, &len, &xmin) && len == j->nlen + slack) {
-                free(j->nb), j->nb = nb, j->nlen = len, slack = 0;
-            } else free(nb);
+    if (region && lens) {
+        size_t at = 0;
+        int bad = 0;
+        for (unsigned g = lo; g <= hi && !bad; g++) {
+            const GlyphJob *j = NULL;
+            for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1 && job[b].gid == g) j = &job[b];
+            const uint8_t *src = j ? j->nb : cc + cff_off(cc, &o->cs, g);
+            size_t len = j ? j->nlen : cff_off(cc, &o->cs, g + 1) - cff_off(cc, &o->cs, g);
+            if (at + len > rhi - rlo) { bad = 1; break; }
+            memcpy(region + at, src, len), lens[g - lo] = len, at += len;
         }
-        if (slack) { LOG("button font: could not lay the glyphs out in their room: the font stays as it is"); count = 0; }
+        if (!bad && at == rhi - rlo) {
+            memcpy(cc + rlo, region, at);
+            size_t pos = rlo;
+            for (unsigned g = lo; g < hi; g++) pos += lens[g - lo], cff_set_off(cc, &o->cs, g + 1, pos);
+            for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1) hmtx_put(f, o, &job[b]);
+            /* table checksums and the font's checksum adjustment */
+            wbe32(f + o->cff_rec + 4, sfnt_sum(f + o->cff.at, o->cff.len));
+            wbe32(f + o->hmtx_rec + 4, sfnt_sum(f + o->hmtx.at, o->hmtx.len));
+            wbe32(f + o->head.at + 8, 0);
+            wbe32(f + o->head_rec + 4, sfnt_sum(f + o->head.at, o->head.len));
+            wbe32(f + o->head.at + 8, 0xB1B0AFBAu - sfnt_sum(f, o->n));
+            result = count;
+        } else LOG("button font: the glyph room did not add up: the font stays as it is");
     }
-    if (count) {
-        unsigned lo = nglyphs, hi = 0;
-        for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1) { if (job[b].gid < lo) lo = job[b].gid; if (job[b].gid > hi) hi = job[b].gid; }
-        size_t rlo = cff_off(cc, &cs, lo), rhi = cff_off(cc, &cs, hi + 1);
-        uint8_t *region = malloc(rhi - rlo + 1);
-        size_t *lens = malloc(sizeof *lens * (hi - lo + 1));
-        if (region && lens) {
-            size_t at = 0;
-            int bad = 0;
-            for (unsigned g = lo; g <= hi && !bad; g++) {
-                const GlyphJob *j = NULL;
-                for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1 && job[b].gid == g) j = &job[b];
-                const uint8_t *src = j ? j->nb : cc + cff_off(cc, &cs, g);
-                size_t len = j ? j->nlen : cff_off(cc, &cs, g + 1) - cff_off(cc, &cs, g);
-                if (at + len > rhi - rlo) { bad = 1; break; }
-                memcpy(region + at, src, len), lens[g - lo] = len, at += len;
-            }
-            if (!bad && at == rhi - rlo) {
-                memcpy(cc + rlo, region, at);
-                size_t pos = rlo;
-                for (unsigned g = lo; g < hi; g++) pos += lens[g - lo], cff_set_off(cc, &cs, g + 1, pos);
-                for (int b = 0; b < PB_COUNT; b++) {
-                    const GlyphJob *j = &job[b];
-                    if (j->on != 1) continue;
-                    if (j->gid < nhm) wbe16(f + hmtx.at + j->gid * 4, (unsigned)j->advance), wbe16(f + hmtx.at + j->gid * 4 + 2, (unsigned)(j->lsb & 0xffff));
-                    else wbe16(f + hmtx.at + nhm * 4 + (j->gid - nhm) * 2, (unsigned)(j->lsb & 0xffff));
-                }
-                /* table checksums and the font's checksum adjustment */
-                wbe32(f + cff_rec + 4, sfnt_sum(f + cff.at, cff.len));
-                wbe32(f + hmtx_rec + 4, sfnt_sum(f + hmtx.at, hmtx.len));
-                wbe32(f + head.at + 8, 0);
-                wbe32(f + head_rec + 4, sfnt_sum(f + head.at, head.len));
-                wbe32(f + head.at + 8, 0xB1B0AFBAu - sfnt_sum(f, n));
-                result = count;
-            } else LOG("button font: the glyph room did not add up: the font stays as it is");
+    free(region), free(lens);
+    return result;
+}
+
+/* ---- [UIT 0458] the font written again with room for the new glyphs ---- */
+typedef struct { uint8_t *d; size_t n, cap; int bad; } Out;
+static void out_put(Out *o, const void *p, size_t n) {
+    if (o->bad) return;
+    if (o->n + n > o->cap) {
+        size_t cap = (o->n + n) * 2 + 256;
+        uint8_t *g = realloc(o->d, cap);
+        if (!g) { o->bad = 1; return; }
+        o->d = g, o->cap = cap;
+    }
+    if (n) memcpy(o->d + o->n, p, n);
+    o->n += n;
+}
+static void out_zero(Out *o, size_t n) { static const uint8_t z[16]; while (n) { size_t k = n < 16 ? n : 16; out_put(o, z, k); n -= k; } }
+static void out_be(Out *o, uint32_t v, int bytes) { uint8_t b[4]; for (int i = 0; i < bytes; i++) b[i] = (uint8_t)(v >> (8 * (bytes - 1 - i))); out_put(o, b, (size_t)bytes); }
+/* a CFF INDEX of count items: item i is items[i], lens[i] bytes */
+static void index_put(Out *o, unsigned count, const uint8_t *const *items, const size_t *lens) {
+    size_t total = 0;
+    for (unsigned i = 0; i < count; i++) total += lens[i];
+    int os = total + 1 <= 0xff ? 1 : total + 1 <= 0xffff ? 2 : total + 1 <= 0xffffff ? 3 : 4;
+    out_be(o, count, 2);
+    if (!count) return;
+    out_be(o, (uint32_t)os, 1);
+    size_t at = 1;
+    for (unsigned i = 0; i <= count; i++) { out_be(o, (uint32_t)at, os); if (i < count) at += lens[i]; }
+    for (unsigned i = 0; i < count; i++) out_put(o, items[i], lens[i]);
+}
+/* the size in bytes of the number that starts at d[i] (a DICT operand), 0 at an operator or a bad byte */
+static size_t dict_num_len(const uint8_t *d, size_t i, size_t hi) {
+    uint8_t b = d[i];
+    if (b == 28) return 3;
+    if (b == 29) return 5;
+    if (b == 30) { size_t k = i + 1; while (k < hi && (d[k] & 15) != 15 && (d[k] >> 4) != 15) k++; return k < hi ? k + 1 - i : 0; }
+    if (b >= 32 && b <= 246) return 1;
+    if (b >= 247 && b <= 254) return 2;
+    return 0;
+}
+/* the Top DICT [lo, hi) again with the offsets of charset (15), Encoding (16), CharStrings (17) and Private (18) as
+   5-byte numbers through fix (predefined charsets and encodings kept); -1: a DICT this does not read */
+static int topdict_put(Out *o, const uint8_t *d, size_t lo, size_t hi, long (*fix)(void *, long), void *ctx) {
+    size_t ops[48];
+    int nv = 0;
+    for (size_t i = lo; i < hi;) {
+        if (d[i] > 21) {
+            size_t l = dict_num_len(d, i, hi);
+            if (!l || i + l > hi) return -1;
+            if (nv < 48) ops[nv++] = i;
+            i += l;
+            continue;
         }
-        free(region), free(lens);
+        size_t opat = i;
+        int op = d[i++];
+        if (op == 12) { if (i >= hi) return -1; op = 1200 + d[i++]; }
+        size_t first = nv ? ops[0] : opat;
+        int last = op == 15 || op == 16 || op == 17 || op == 18 ? nv - 1 : -1;
+        if (last >= 0) {
+            size_t k = ops[last];   /* the last operand: an integer */
+            uint8_t b = d[k];
+            long val;
+            if (b == 28) val = (int16_t)be16(d + k + 1);
+            else if (b == 29) val = (int32_t)be32(d + k + 1);
+            else if (b >= 32 && b <= 246) val = b - 139;
+            else if (b >= 247 && b <= 250) val = (b - 247) * 256 + d[k + 1] + 108;
+            else if (b >= 251 && b <= 254) val = -(b - 251) * 256 - d[k + 1] - 108;
+            else return -1;
+            int predefined = (op == 15 && val <= 2) || (op == 16 && val <= 1);
+            if (!predefined) {
+                out_put(o, d + first, k - first);   /* the operands before it (Private: the size) */
+                long nvv = fix(ctx, val);
+                uint8_t n5[5] = {29, (uint8_t)(nvv >> 24), (uint8_t)(nvv >> 16), (uint8_t)(nvv >> 8), (uint8_t)nvv};
+                out_put(o, n5, 5);
+                out_put(o, d + opat, i - opat);
+                nv = 0;
+                continue;
+            }
+        }
+        out_put(o, d + first, i - first);
+        nv = 0;
+    }
+    return nv ? -1 : 0;
+}
+typedef struct { long k, delta, cs_end; int bad; long topend; } Shift;
+static long shift_fix(void *ctx, long v) {
+    Shift *s = ctx;
+    if (v < s->topend) s->bad = 1;   /* everything a Top DICT points to comes after it */
+    return v + s->k + (v >= s->cs_end ? s->delta : 0);
+}
+/* the CFF table of o with the chosen glyphs' charstrings, laid out again; NULL when its layout is not one this rewrites */
+static uint8_t *cff_rebuild(const Otf *o, const GlyphJob *job, size_t *out_n) {
+    const uint8_t *c = o->f + o->cff.at;
+    size_t cn = o->cff.len, cs_at = (size_t)o->td.charstrings, cs_end = o->cs.end;
+    if (o->tops.count != 1) { LOG("button font: %u Top DICTs: not a layout this writes again", o->tops.count); return NULL; }
+    long po = o->td.priv_size > 0 ? o->td.priv_off : 0;
+    if (po && (size_t)po < cs_at && o->subrs > 0 && (size_t)(po + o->subrs) >= cs_at) {
+        LOG("button font: its subroutines sit across the CharStrings: not a layout this writes again");
+        return NULL;
+    }
+    if (po && (size_t)po >= cs_at && (size_t)po < cs_end) return NULL;
+    /* the new CharStrings INDEX */
+    const uint8_t **items = malloc(sizeof *items * (o->nglyphs + 1));
+    size_t *lens = malloc(sizeof *lens * (o->nglyphs + 1));
+    Out ncs = {0}, top = {0}, res = {0};
+    uint8_t *ret = NULL;
+    if (!items || !lens) goto done;
+    for (unsigned g = 0; g < o->nglyphs; g++) {
+        items[g] = c + cff_off(c, &o->cs, g), lens[g] = cff_off(c, &o->cs, g + 1) - cff_off(c, &o->cs, g);
+        for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1 && job[b].gid == g) items[g] = job[b].nb, lens[g] = job[b].nlen;
+    }
+    index_put(&ncs, o->nglyphs, items, lens);
+    if (ncs.bad) goto done;
+    long delta = (long)ncs.n - (long)(cs_end - cs_at);
+    /* the Top DICT: once to learn its new size, then with the offsets moved by it and by the CharStrings' growth */
+    size_t t0 = cff_off(c, &o->tops, 0), t1 = cff_off(c, &o->tops, 1);
+    Shift sh = {0, delta, (long)cs_end, 0, (long)o->tops.end};
+    if (topdict_put(&top, c, t0, t1, shift_fix, &sh) || top.bad || sh.bad) { LOG("button font: a Top DICT this does not read"); goto done; }
+    for (int pass = 0; pass < 2; pass++) {
+        Out ti = {0};
+        const uint8_t *tp = top.d;
+        size_t tl = top.n;
+        index_put(&ti, 1, &tp, &tl);
+        sh.k = (long)ti.n - (long)(o->tops.end - o->names.end);
+        free(ti.d);
+        top.n = 0, sh.bad = 0;
+        if (topdict_put(&top, c, t0, t1, shift_fix, &sh) || top.bad || sh.bad) goto done;
+    }
+    /* header and names, the Top DICT INDEX, String / Global Subrs / charset ... up to the CharStrings, the new
+       CharStrings, the rest (Private DICT, its subroutines) */
+    out_put(&res, c, o->names.end);
+    const uint8_t *tp = top.d;
+    size_t tl = top.n;
+    index_put(&res, 1, &tp, &tl);
+    if ((long)res.n - (long)o->tops.end != sh.k) goto done;
+    out_put(&res, c + o->tops.end, cs_at - o->tops.end);
+    out_put(&res, ncs.d, ncs.n);
+    out_put(&res, c + cs_end, cn - cs_end);
+    if (res.bad) goto done;
+    ret = res.d, res.d = NULL, *out_n = res.n;
+done:
+    free(items), free(lens), free(ncs.d), free(top.d), free(res.d);
+    return ret;
+}
+/* the font f with the table at directory record rec replaced by body: the tables laid out again in their order, each
+   on 4 bytes, checksums and the head's adjustment computed again */
+static uint8_t *sfnt_replace(const uint8_t *f, size_t n, size_t rec, const uint8_t *body, size_t blen, size_t *out_n) {
+    unsigned nt = be16(f + 4);
+    size_t dir = 12 + (size_t)nt * 16;
+    if (dir > n || nt > 64) return NULL;
+    unsigned order[64];
+    for (unsigned i = 0; i < nt; i++) order[i] = i;
+    for (unsigned i = 1; i < nt; i++)   /* by offset */
+        for (unsigned k = i; k > 0 && be32(f + 12 + order[k - 1] * 16 + 8) > be32(f + 12 + order[k] * 16 + 8); k--) {
+            unsigned t = order[k]; order[k] = order[k - 1], order[k - 1] = t;
+        }
+    Out o = {0};
+    out_put(&o, f, dir);
+    size_t head_at = 0;
+    for (unsigned k = 0; k < nt; k++) {
+        size_t r = 12 + (size_t)order[k] * 16, at = be32(f + r + 8), len = be32(f + r + 12);
+        if (at > n || len > n - at) { free(o.d); return NULL; }
+        out_zero(&o, -o.n & 3);
+        size_t nat = o.n;
+        const uint8_t *src = r == rec ? body : f + at;
+        size_t nl = r == rec ? blen : len;
+        out_put(&o, src, nl);
+        if (o.bad) { free(o.d); return NULL; }
+        wbe32(o.d + r + 8, (uint32_t)nat), wbe32(o.d + r + 12, (uint32_t)nl);
+        if (!memcmp(f + r, "head", 4)) head_at = nat;
+    }
+    out_zero(&o, -o.n & 3);
+    if (o.bad || !head_at) { free(o.d); return NULL; }
+    wbe32(o.d + head_at + 8, 0);
+    for (unsigned i = 0; i < nt; i++) {
+        size_t r = 12 + (size_t)i * 16;
+        wbe32(o.d + r + 4, sfnt_sum(o.d + be32(o.d + r + 8), be32(o.d + r + 12)));
+    }
+    wbe32(o.d + head_at + 8, 0xB1B0AFBAu - sfnt_sum(o.d, o.n));
+    *out_n = o.n;
+    return o.d;
+}
+static int otf_rebuild(const Otf *o, GlyphJob *job, uint8_t **out, size_t *on) {
+    int count = 0;
+    for (int b = 0; b < PB_COUNT; b++) if (job[b].on) job[b].on = 1, count++;
+    if (!count) return 0;
+    size_t cl = 0;
+    uint8_t *cff = cff_rebuild(o, job, &cl);
+    if (!cff) return -1;
+    uint8_t *g = malloc(o->n);
+    if (!g) { free(cff); return -1; }
+    memcpy(g, o->f, o->n);
+    for (int b = 0; b < PB_COUNT; b++) if (job[b].on == 1) hmtx_put(g, o, &job[b]);
+    uint8_t *r = sfnt_replace(g, o->n, o->cff_rec, cff, cl, on);
+    free(g), free(cff);
+    if (!r) return -1;
+    *out = r;
+    return count;
+}
+
+int prompts_otf_grow(uint8_t *f, size_t n, const PromptMap *map, int grow, uint8_t **out, size_t *on) {
+    *out = NULL, *on = 0;
+    Otf o;
+    int r = otf_open(f, n, &o);
+    if (r) return r;
+    GlyphJob job[PB_COUNT];
+    memset(job, 0, sizeof job);
+    int missing = 0, wanted = otf_jobs(&o, map, job, &missing), result = 0, candidates = 0;
+    for (int b = 0; b < PB_COUNT; b++) candidates += job[b].on != 0;
+    if (wanted && candidates) {
+        long budget = 0, need = 0;
+        GlyphJob save[PB_COUNT];
+        memcpy(save, job, sizeof job);
+        int fit = inplace_choose(job, 0, &budget, &need);
+        if (fit == candidates) result = inplace_apply(&o, job, fit, budget, need);   /* all of them in place */
+        else {
+            int done = 0;
+            if (grow) {
+                memcpy(job, save, sizeof job);
+                int k = otf_rebuild(&o, job, out, on);
+                if (k > 0) {
+                    LOG("button font: written again with room for %d new glyphs (%zu -> %zu bytes)", k, n, *on);
+                    result = k, done = 1;
+                } else LOG("button font: could not be written again (%d): the glyphs change where they fit", k);
+            } else LOG("button font: not every new glyph fits in place and the font may not grow: the glyphs change where they fit");
+            if (!done) {
+                memcpy(job, save, sizeof job);
+                fit = inplace_choose(job, 1, &budget, &need);
+                if (fit > 0) result = inplace_apply(&o, job, fit, budget, need);
+            }
+        }
     }
     for (int b = 0; b < PB_COUNT; b++) free(job[b].nb);
     if (missing) LOG("button font: %d of the glyphs to change are not in the font", missing);
     return result;
 }
+int prompts_otf(uint8_t *f, size_t n, const PromptMap *map) {
+    uint8_t *out = NULL;
+    size_t on = 0;
+    return prompts_otf_grow(f, n, map, 0, &out, &on);
+}
 
-int prompts_font_archive(uint8_t *d, size_t n, const PromptMap *map) {
+/* [UIT 0458] the SARC d with the member at [mlo, mhi) replaced by body: the members laid out again in their order,
+   each at an offset with at least the alignment its old one had (up to 0x2000); the header, SFAT and SFNT stay */
+static uint8_t *sarc_replace(const uint8_t *d, size_t n, size_t mlo, const uint8_t *body, size_t bl, size_t *on) {
+    if (n < 0x20 || memcmp(d, "SARC", 4) || d[6] != 0xff || d[7] != 0xfe) return NULL;
+    size_t head = rd16(d + 4), start = rd32(d + 12);
+    if (head + 12 > n || memcmp(d + head, "SFAT", 4) || start > n) return NULL;
+    size_t count = rd16(d + head + 6);
+    if (head + 12 + count * 16 > start || count > 65535) return NULL;
+    size_t *ord = malloc(sizeof *ord * (count + 1));
+    if (!ord) return NULL;
+    for (size_t i = 0; i < count; i++) ord[i] = i;
+    for (size_t i = 1; i < count; i++)
+        for (size_t k = i; k > 0 && rd32(d + head + 12 + ord[k - 1] * 16 + 8) > rd32(d + head + 12 + ord[k] * 16 + 8); k--) {
+            size_t t = ord[k]; ord[k] = ord[k - 1], ord[k - 1] = t;
+        }
+    Out o = {0};
+    out_put(&o, d, start);
+    for (size_t k = 0; k < count; k++) {
+        size_t e = head + 12 + ord[k] * 16, lo = start + rd32(d + e + 8), hi = start + rd32(d + e + 12);
+        if (lo > hi || hi > n) { free(o.d), free(ord); return NULL; }
+        size_t align = lo ? (lo & (~lo + 1)) : 0x2000;
+        if (align > 0x2000) align = 0x2000;
+        out_zero(&o, (align - o.n % align) % align);
+        size_t at = o.n;
+        if (lo == mlo) out_put(&o, body, bl);
+        else out_put(&o, d + lo, hi - lo);
+        if (o.bad) { free(o.d), free(ord); return NULL; }
+        uint8_t w[8];
+        uint32_t a = (uint32_t)(at - start), b = (uint32_t)(o.n - start);
+        for (int i = 0; i < 4; i++) w[i] = (uint8_t)(a >> (8 * i)), w[4 + i] = (uint8_t)(b >> (8 * i));
+        memcpy(o.d + e + 8, w, 8);
+    }
+    free(ord);
+    if (o.bad) { free(o.d); return NULL; }
+    for (int i = 0; i < 4; i++) o.d[8 + i] = (uint8_t)(o.n >> (8 * i));
+    *on = o.n;
+    return o.d;
+}
+
+int prompts_font_archive_grow(uint8_t *d, size_t n, const PromptMap *map, size_t room, uint8_t **grown, size_t *grown_n) {
+    *grown = NULL, *grown_n = 0;
     RomfixMember *m = NULL;
     int nm = romfix_sarc(d, n, &m), r = -1, found = 0;
     for (int i = 0; i < nm; i++) {
@@ -665,8 +1003,38 @@ int prompts_font_archive(uint8_t *d, size_t n, const PromptMap *map) {
         size_t bn = m[i].hi - m[i].lo;
         if (!prompts_bfotf_xor(b, bn)) break;
         if (memcmp(b + 8, "OTTO", 4)) { prompts_bfotf_xor(b, bn); LOG("scft/External.bfotf: not the button font this reads"); r = -2; break; }
-        r = prompts_otf(b + 8, bn - 8, map);
-        prompts_bfotf_xor(b, bn);
+        uint8_t *otf = NULL;
+        size_t on = 0;
+        r = prompts_otf_grow(b + 8, bn - 8, map, room > 0, &otf, &on);
+        if (otf) {
+            /* the new .bfotf: the same first word and key, its own size */
+            uint8_t *blob = malloc(on + 8);
+            uint8_t sz[4], key[4];
+            wbe32(sz, (uint32_t)(bn - 8));
+            for (int k = 0; k < 4; k++) key[k] = b[4 + k] ^ sz[k];
+            if (blob) {
+                memcpy(blob, b, 4);
+                wbe32(blob + 4, (uint32_t)on);
+                for (int k = 0; k < 4; k++) blob[4 + k] ^= key[k];
+                memcpy(blob + 8, otf, on);
+                prompts_bfotf_xor(blob, on + 8);
+            }
+            prompts_bfotf_xor(b, bn);   /* d as it was */
+            size_t an = 0;
+            uint8_t *arc = blob ? sarc_replace(d, n, m[i].lo, blob, on + 8, &an) : NULL;
+            free(blob), free(otf);
+            if (arc && an <= n + room) {
+                LOG("font archive: %zu -> %zu bytes (its size table entry has %zu more)", n, an, room);
+                *grown = arc, *grown_n = an;
+            } else {
+                if (arc) LOG("font archive: would grow by %zu bytes, more than the %zu its size table entry has: the glyphs change where they fit", an - n, room);
+                else LOG("font archive: could not be laid out again: the glyphs change where they fit");
+                free(arc);
+                prompts_bfotf_xor(b, bn);
+                r = prompts_otf_grow(b + 8, bn - 8, map, 0, &otf, &on);
+                prompts_bfotf_xor(b, bn);
+            }
+        } else prompts_bfotf_xor(b, bn);
         break;
     }
     if (nm < 0) LOG("font archive: not a SARC archive this reads");
@@ -674,44 +1042,83 @@ int prompts_font_archive(uint8_t *d, size_t n, const PromptMap *map) {
     free(m);
     return r;
 }
+int prompts_font_archive(uint8_t *d, size_t n, const PromptMap *map) {
+    uint8_t *g = NULL;
+    size_t gn = 0;
+    return prompts_font_archive_grow(d, n, map, 0, &g, &gn);
+}
 
 /* ======================================== the Common archive: images and letters ======================================== */
 uint32_t prompts_gob_offset(uint32_t x, uint32_t y, uint32_t wg, uint32_t bh) {
     return (y / (8 * bh)) * 512 * bh * wg + (x / 64) * 512 * bh + ((y % (8 * bh)) / 8) * 512 + ((x % 64) / 32) * 256 +
            ((y % 8) / 2) * 64 + ((x % 32) / 16) * 32 + (y % 2) * 16 + (x % 16);
 }
-typedef struct { size_t info, data; uint32_t size, fmt, w, h, mips, bh; int found; } Tex;
-static const char *const kTexNames[PB_COUNT] = {"Nt_KeyTexA_00", "Nt_KeyTexB_00", "Nt_KeyTexX_00", "Nt_KeyTexY_00", "Nt_KeyTexL_00",
-                                               NULL, "Nt_KeyTexZL_00", NULL, NULL, NULL};
-static int bntx_find(const uint8_t *d, size_t lo, size_t hi, Tex *tex) {
+/* [UIT 0460] a button image: Nt_KeyTex<button>_<n> (the part of the name before '^'); button: PB_*, or -1 for one
+   this does not draw (the sticks, the d-pad pictures ...: named in the log) */
+typedef struct { size_t info, data; uint32_t size, fmt, w, h, mips, bh; int button; char name[40]; unsigned variant; } Tex;
+static const char *const kTexButtons[PB_BOUND + 1] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus"};
+static int ieq_n(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        int x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+    }
+    return 1;
+}
+static int tex_button(const char *s, size_t nl, unsigned *variant) {
+    static const char pre[] = "Nt_KeyTex";
+    if (nl < sizeof pre || memcmp(s, pre, sizeof pre - 1)) return -2;
+    size_t a = sizeof pre - 1, e = a;
+    while (e < nl && s[e] != '_') e++;
+    if (e == a || e + 2 > nl) return -2;
+    size_t k = e + 1;
+    unsigned v = 0;
+    if (!(s[k] >= '0' && s[k] <= '9')) return -2;
+    while (k < nl && s[k] >= '0' && s[k] <= '9') v = v * 10 + (unsigned)(s[k++] - '0');
+    if (k != nl) return -2;
+    *variant = v;
+    for (int b = 0; b <= PB_BOUND; b++)
+        if (strlen(kTexButtons[b]) == e - a && ieq_n(kTexButtons[b], s + a, e - a)) return b;
+    return -1;
+}
+/* every button image of the BNTX at [lo, hi): *out (malloc'd), the count; -1 when it is not a texture list this reads */
+static int bntx_list(const uint8_t *d, size_t lo, size_t hi, Tex **out) {
+    *out = NULL;
     if (hi - lo < 0x30 || memcmp(d + lo, "BNTX", 4) || memcmp(d + lo + 0x20, "NX  ", 4)) return -1;
     uint32_t count = rd32(d + lo + 0x24);
     uint64_t table = rd64(d + lo + 0x28);
     if (table > hi - lo || (uint64_t)count * 8 > hi - lo - table) return -1;
+    Tex *t = calloc((size_t)count + 1, sizeof *t);
+    if (!t) return -1;
+    int nt = 0;
     for (uint32_t k = 0; k < count; k++) {
         uint64_t info = rd64(d + lo + table + 8ull * k);
-        if (info > hi - lo || hi - lo - info < 0x78 || memcmp(d + lo + info, "BRTI", 4)) return -1;
+        if (info > hi - lo || hi - lo - info < 0x78 || memcmp(d + lo + info, "BRTI", 4)) { free(t); return -1; }
         size_t ia = lo + (size_t)info;
         uint64_t name = rd64(d + ia + 0x60);
-        if (name > hi - lo - 2) return -1;
+        if (name > hi - lo - 2) { free(t); return -1; }
         size_t nl = rd16(d + lo + name);
-        if (name + 2 + nl > hi - lo) return -1;
+        if (name + 2 + nl > hi - lo) { free(t); return -1; }
         const char *s = (const char *)d + lo + name + 2;
         size_t base = 0;
         while (base < nl && s[base] != '^') base++;
-        for (int b = 0; b < PB_COUNT; b++) {
-            if (!kTexNames[b] || strlen(kTexNames[b]) != base || memcmp(kTexNames[b], s, base)) continue;
-            uint64_t mt = rd64(d + ia + 0x70);
-            if (mt > hi - lo - 8) return -1;
-            uint64_t m0 = rd64(d + lo + mt);
-            Tex *t = &tex[b];
-            t->info = ia, t->size = rd32(d + ia + 0x50), t->fmt = rd32(d + ia + 0x1c), t->mips = rd16(d + ia + 0x16);
-            t->w = rd32(d + ia + 0x24), t->h = rd32(d + ia + 0x28), t->bh = 1u << (rd32(d + ia + 0x34) & 7);
-            if (m0 > hi - lo || t->size > hi - lo - m0) return -1;
-            t->data = lo + (size_t)m0, t->found = 1;
-        }
+        unsigned variant = 0;
+        int b = tex_button(s, base, &variant);
+        if (b == -2) continue;
+        uint64_t mt = rd64(d + ia + 0x70);
+        if (mt > hi - lo - 8) { free(t); return -1; }
+        uint64_t m0 = rd64(d + lo + mt);
+        Tex *x = &t[nt];
+        x->info = ia, x->size = rd32(d + ia + 0x50), x->fmt = rd32(d + ia + 0x1c), x->mips = rd16(d + ia + 0x16);
+        x->w = rd32(d + ia + 0x24), x->h = rd32(d + ia + 0x28), x->bh = 1u << (rd32(d + ia + 0x34) & 7);
+        if (m0 > hi - lo || x->size > hi - lo - m0) { free(t); return -1; }
+        x->data = lo + (size_t)m0, x->button = b, x->variant = variant;
+        snprintf(x->name, sizeof x->name, "%.*s", (int)(base < 39 ? base : 39), s);
+        nt++;
     }
-    return 0;
+    *out = t;
+    return nt;
 }
 static int same_shape(const uint8_t *d, const Tex *a, const Tex *b) {
     return !memcmp(d + a->info + 0x10, d + b->info + 0x10, 0x2c) && a->size == b->size;
@@ -729,9 +1136,44 @@ static int tex_paint(uint8_t *d, const Tex *t, int icon) {
     free(mask);
     return 0;
 }
+/* the button images of the BNTX member bn: copied (Xbox A and B trade places) or drawn. *skipped: images that are
+   not the kind this draws; others: the names of the button images this leaves alone, for the log */
+static int images_apply(uint8_t *d, const RomfixMember *bn, const PromptMap *map, int *skipped, char *others, size_t ocap, int *found) {
+    Tex *tex = NULL;
+    int nt = bntx_list(d, bn->lo, bn->hi, &tex);
+    *skipped = 0, *found = nt > 0 ? nt : 0;
+    if (others && ocap) others[0] = 0;
+    if (nt < 0) return -1;
+    /* the game's pictures first, from a copy */
+    uint8_t **save = calloc((size_t)nt + 1, sizeof *save);
+    for (int i = 0; save && i < nt; i++)
+        if (tex[i].button >= 0 && tex[i].button <= PB_Y && (save[i] = malloc(tex[i].size))) memcpy(save[i], d + tex[i].data, tex[i].size);
+    int changed = 0;
+    size_t ol = 0;
+    for (int i = 0; i < nt; i++) {
+        Tex *t = &tex[i];
+        int b = t->button;
+        if (b < 0) {
+            if (others && ol + strlen(t->name) + 3 < ocap) ol += (size_t)snprintf(others + ol, ocap - ol, "%s%s", ol ? ", " : "", t->name);
+            continue;
+        }
+        if (map->game[b] < 0 && map->icon[b] < 0) continue;
+        if (map->game[b] >= 0) {
+            int s = map->game[b], from = -1;
+            for (int k = 0; k < nt; k++) if (tex[k].button == s && tex[k].variant == t->variant) from = k;
+            if (from < 0 || !save || !save[from] || !same_shape(d, t, &tex[from])) { (*skipped)++; continue; }
+            memcpy(d + t->data, save[from], t->size);
+            changed++;
+        } else if (!tex_paint(d, t, map->icon[b])) changed++;
+        else (*skipped)++;
+    }
+    for (int i = 0; save && i < nt; i++) free(save[i]);
+    free(save), free(tex);
+    return changed;
+}
 /* the one-letter text panes T_{A,B,X,Y}_<n> of a layout: their letter -> map->letter */
-static int letter_of(const PromptMap *map, uint16_t ch) {
-    for (int b = 0; b < 4; b++) if (ch == (uint16_t)"ABXY"[b]) return map->letter[b] ? map->letter[b] : 0;
+static uint16_t letter_of(const PromptMap *map, uint16_t ch) {
+    for (int b = 0; b < 4; b++) if (ch == (uint16_t)"ABXY"[b]) return map->letter[b];
     return 0;
 }
 static int pane_name_ok(const char *s, size_t cap) {
@@ -741,6 +1183,7 @@ static int pane_name_ok(const char *s, size_t cap) {
     while (i < cap && s[i] >= '0' && s[i] <= '9') i++;
     return i == cap || !s[i];
 }
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
 static int bflyt_letters(uint8_t *d, size_t lo, size_t hi, const PromptMap *map, int write) {
     if (hi - lo < 0x14 || memcmp(d + lo, "FLYT", 4)) return 0;
     size_t pos = lo + rd16(d + lo + 6);
@@ -752,10 +1195,10 @@ static int bflyt_letters(uint8_t *d, size_t lo, size_t hi, const PromptMap *map,
             memcpy(name, d + pos + 12, 24), name[24] = 0;
             uint16_t len = rd16(d + pos + 0x56);
             uint32_t at = rd32(d + pos + 0x64);
-            if (pane_name_ok(name, 24) && len == 4 && at && pos + at + 4 <= hi) {
-                int nl = letter_of(map, rd16(d + pos + at));
+            if (pane_name_ok(name, 24) && len == 4 && at && pos + at + 4 <= hi && rd16(d + pos + at + 2) == 0) {
+                uint16_t nl = letter_of(map, rd16(d + pos + at));
                 if (nl) {
-                    if (write) d[pos + at] = (uint8_t)nl, d[pos + at + 1] = 0;
+                    if (write) put16(d + pos + at, nl);
                     changed++;
                 }
             }
@@ -771,28 +1214,12 @@ int prompts_common(uint8_t *d, size_t n, const RomfixMember *m, int nm, const Pr
     const RomfixMember *bn = NULL;
     for (int i = 0; i < nm; i++) if (!strcmp(m[i].name, "timg/__Combined.bntx")) bn = &m[i];
     if (!bn) { LOG("Common archive: no timg/__Combined.bntx"); return -1; }
-    Tex tex[PB_COUNT];
-    memset(tex, 0, sizeof tex);
-    if (bntx_find(d, bn->lo, bn->hi, tex)) { LOG("Common archive: timg/__Combined.bntx is not a texture list this reads"); return -2; }
-    /* the game's pictures first, from a copy (Xbox A and B trade places) */
-    uint8_t *save[4] = {0};
-    for (int b = PB_A; b <= PB_Y; b++)
-        if (tex[b].found && (save[b] = malloc(tex[b].size))) memcpy(save[b], d + tex[b].data, tex[b].size);
-    int changed = 0, skipped = 0;
-    for (int b = 0; b < PB_COUNT; b++) {
-        if (!kTexNames[b] || (map->game[b] < 0 && map->icon[b] < 0)) continue;
-        Tex *t = &tex[b];
-        if (!t->found) { skipped++; continue; }
-        if (map->game[b] >= 0) {
-            int s = map->game[b];
-            if (s > PB_Y || !tex[s].found || !save[s] || !same_shape(d, t, &tex[s])) { skipped++; continue; }
-            memcpy(d + t->data, save[s], t->size);
-            changed++;
-        } else if (!tex_paint(d, t, map->icon[b])) changed++;
-        else skipped++;
-    }
-    for (int b = 0; b < 4; b++) free(save[b]);
+    int skipped = 0, found = 0;
+    char others[512];
+    int changed = images_apply(d, bn, map, &skipped, others, sizeof others, &found);
+    if (changed < 0) { LOG("Common archive: timg/__Combined.bntx is not a texture list this reads"); return -2; }
     if (skipped) LOG("Common archive: %d button images are not the kind this draws: they stay", skipped);
+    if (others[0]) LOG("Common archive: button images that are the same on every controller, left as they are: %s", others);
     int letters = 0;
     if (map->letter[0] || map->letter[1] || map->letter[2] || map->letter[3])
         for (int i = 0; i < nm; i++) {
@@ -801,6 +1228,21 @@ int prompts_common(uint8_t *d, size_t n, const RomfixMember *m, int nm, const Pr
         }
     LOG("Common archive: %d button images changed, %d letter panes", changed, letters);
     return changed + letters;
+}
+int prompts_layout(uint8_t *d, size_t n, const RomfixMember *m, int nm, const PromptMap *map) {
+    (void)n;
+    int changed = 0, skipped = 0, found = 0;
+    char others[512];
+    for (int i = 0; i < nm; i++) {
+        size_t l = strlen(m[i].name);
+        if (l < 5 || strcmp(m[i].name + l - 5, ".bntx")) continue;
+        int s = 0, f = 0, r = images_apply(d, &m[i], map, &s, others, sizeof others, &f);
+        if (r > 0) changed += r;
+        skipped += s, found += f;
+        if (others[0]) LOG("%s: button images that are the same on every controller, left as they are: %s", m[i].name, others);
+    }
+    if (skipped) LOG("layout archive: %d button images are not the kind this draws: they stay", skipped);
+    return changed;
 }
 
 /* ======================================== Mals: the letters of the action prompt's panes ======================================== */
@@ -836,8 +1278,8 @@ static int msbt_letters(uint8_t *d, size_t n, const PromptMap *map) {
             if (!pane_name_ok(name, cl) || idx >= count) continue;
             size_t so = rd32(d + txt + 4 + idx * 4), se = idx + 1 < count ? rd32(d + txt + 4 + (idx + 1) * 4) : txt_n;
             if (so > se || se > txt_n || se - so != 4) continue;
-            int nl = letter_of(map, rd16(d + txt + so));
-            if (nl && rd16(d + txt + so + 2) == 0) d[txt + so] = (uint8_t)nl, d[txt + so + 1] = 0, changed++;
+            uint16_t nl = letter_of(map, rd16(d + txt + so));
+            if (nl && rd16(d + txt + so + 2) == 0) put16(d + txt + so, nl), changed++;
         }
     }
     return changed;

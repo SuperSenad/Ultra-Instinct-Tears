@@ -222,6 +222,24 @@ NVN(nvnMemoryPoolBuilderSetStorage, void, NVNmemoryPoolBuilder *b, void *m, size
 NVN(nvnMemoryPoolBuilderSetFlags, void, NVNmemoryPoolBuilder *b, int f) { ((pool_builder_t *)b)->flags = f; }
 // TOTK: logging switches checked on per-call paths (command memory, recording, submits) are read once.
 static int cmdlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CMD_LOG") != NULL; return on; }
+/* [UIT 0461] read once: EndRecording asked the C runtime's getenv (a lock and a walk of the environment) on every call,
+   1.3-1.8% of the game threads that build command lists (strchr in the 2026-11-29 Lookout Landing profile) */
+static int chain_log_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CHAIN_LOG") != NULL; return on; }
+/* [UIT 0461] TOTK_CMD_COPY_FAST (launcher: Performance > CPU+ > Faster command list copies, on by default; =0 the old way):
+   a called list goes into its caller in one copy (inline_bulk_on), a finished small recording is copied in one piece
+   (flatten_contig), and a command buffer's new control memory looks up only the pages that hold copies
+   (release_copies). Each gives the same result as before (tools/tests/test_cmd_copy.c). */
+static _Atomic int g_cmd_copy_fast = -1;
+static int cmd_copy_fast(void) {
+    int r = atomic_load_explicit(&g_cmd_copy_fast, memory_order_relaxed);
+    if (r < 0) {
+        const char *e = getenv("TOTK_CMD_COPY_FAST"); int want = !(e && *e == '0'), expected = -1;
+        if (atomic_compare_exchange_strong(&g_cmd_copy_fast, &expected, want))
+            LOG("[UIT 0461] faster command list copies: %s (TOTK_CMD_COPY_FAST%s)", want ? "on" : "off", want ? ", the default" : "=0");
+        r = atomic_load_explicit(&g_cmd_copy_fast, memory_order_relaxed);
+    }
+    return r;
+}
 static int poollog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_POOL_LOG") != NULL; return on; }
 // [UIT 0076] memory pool set-up and tear-down import or release the pool's memory for the GPU (and tear-down waits for
 // it): the caller gives its virtual core up meanwhile (TOTK_NVN_POOL_YIELD_CORE, on unless 0), as a Horizon thread
@@ -985,6 +1003,37 @@ static uint8_t *flatten_recording(const uint8_t *p) {
         p += h.size;
     }
 }
+/* [UIT 0461] the recording is one contiguous run of n bytes from p (the recording buffer, no OP_JUMP): one allocation and one
+   copy, then the checks of flatten_recording on the copy. The result is the same bytes and header as flatten_recording's;
+   anything else (a jump, a record that does not end exactly at the END) is left to flatten_recording (NULL). */
+static uint8_t *flatten_contig(const uint8_t *p, size_t n) {
+    if (n < 16 || n > ((size_t)1 << 31) || (n & 7)) return NULL;
+    uint8_t *out = malloc(sizeof(copy_prefix) + n);
+    if (!out) die("command copy allocation");
+    uint8_t *q = out + sizeof(copy_prefix);
+    memcpy(q, p, n);
+    int bulk_ok = 1; uint32_t last_size = 0, has_call = 0;
+    for (size_t at = 0; at < n;) {
+        op_hdr h; memcpy(&h, q + at, sizeof h);
+        if (h.size < 8 || (h.size & 7) || h.size > n - at || h.op == OP_JUMP) break;
+        if (h.op >= OP_COUNT_ || h.size > (64u << 20)) bulk_ok = 0;
+        if (h.op == OP_CALL) has_call = 1;
+        if (!at) { if (h.op != OP_BEGIN || h.size != 8) bulk_ok = 0; }
+        else if (h.op == OP_BEGIN) bulk_ok = 0;
+        else if (h.op != OP_END) last_size = h.size;
+        at += h.size;
+        if (h.op == OP_END) {
+            if (at != n) break;
+            copy_prefix *c = (copy_prefix *)out; c->magic = COPY_MAGIC; c->used_at = 0; c->made_at = g_submits; c->queued = 0; c->has_call = has_call;
+            size_t body = n >= 16 ? n - 16 : 0;
+            c->body_bytes = bulk_ok && h.size == 8 && body <= UINT32_MAX ? (uint32_t)body : 0;
+            c->last_size = c->body_bytes ? last_size : 0;
+            g_copy_bytes += malloc_size(out); return q;
+        }
+    }
+    free(out);
+    return NULL;
+}
 /* Track handle use for diagnostics; lifetime depends on control-memory reuse, never elapsed frames. */
 static void copy_touch(NVNcommandHandle h, uint64_t now) {
     copy_prefix *c = copy_of(h);
@@ -1011,6 +1060,12 @@ static void copy_queue(const uint8_t *p, int d, int depth) {
     }
 }
 
+/* [UIT 0461] how many buckets with copies there are for each slot of 4 KiB pages (page & (CBK_LIVE_N - 1); g_copy_mu held):
+   a bucket counts while it holds a copy. release_copies skips a page whose slot has none, without the hash lookup: a
+   control memory of many pages, most without copies, was a lookup (a likely cache miss) per page on every
+   AddControlMemory, 1.9-2.7% of the threads that build command lists. */
+#define CBK_LIVE_N (1u << 16)
+static uint32_t g_cbk_live[CBK_LIVE_N];
 static uint64_t g_copy_drop_readd, g_copy_drop_token, g_copy_mark_faults;   /* why copies were released: their control memory was added again / their mark there is gone (of those: unmapped) */
 static void copy_drop(copy_bucket *b, uint32_t i, int by_token) {   /* g_copy_mu held: release copy i of bucket b */
     cmd_copy *c = &b->v[i];
@@ -1019,6 +1074,7 @@ static void copy_drop(copy_bucket *b, uint32_t i, int by_token) {   /* g_copy_mu
     if (cmdlog_env()) LOG("[cmd] free copy=%p%s", (void *)c->copy, by_token ? " (its mark in the control memory is gone)" : "");
     g_freed[g_nfreed++ % FREED_RING] = (typeof(g_freed[0])){(uintptr_t)c->copy, g_submits, c->stale_at, pf->used_at, pf->made_at, c->ctl_lo};
     pf->magic = 0; g_copy_bytes -= malloc_size(pf); free(pf); b->v[i] = b->v[--b->n]; g_ncopies--;
+    if (!b->n) g_cbk_live[b->page & (CBK_LIVE_N - 1)]--;   /* [UIT 0461] */
     if (by_token) g_copy_drop_token++; else g_copy_drop_readd++;
     if (!b->n && !b->empty) { b->empty = 1; g_cbk_empty++; }
 }
@@ -1026,7 +1082,9 @@ static int copy_token_async(void); static int copy_release_ok(const cmd_copy *c)
 static void release_copies(uintptr_t lo, uintptr_t hi) {
     if (hi <= lo) return;
     pthread_mutex_lock(&g_copy_mu);
+    int skip = cmd_copy_fast();
     for (uintptr_t pg = lo >> COPY_PAGE_SHIFT; pg <= (hi - 1) >> COPY_PAGE_SHIFT; pg++) {
+        if (skip && !g_cbk_live[pg & (CBK_LIVE_N - 1)]) continue;   /* [UIT 0461] no copy on any page of this slot */
         copy_bucket *b = cbk_get(pg, 0); if (!b) continue;
         for (uint32_t i = 0; i < b->n;) {
             cmd_copy *c = &b->v[i];
@@ -1155,7 +1213,11 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
         for (unsigned i = 1; i < OP_COUNT_ && n < sizeof line - 24; i++) if (t_rec_hist[i]) n = bufcat(line, sizeof line, n, " op%u×%u", i, t_rec_hist[i]);
         LOG("[rec] #%u cb=%p ours=%zu hw=%zu%s", t_rec_n, (void *)c, o->cmd_used - o->rec_start - 16, hw_before - o->hw_start, line); }
     uint8_t *copy = cmd_nocopy_on() ? nocopy_take(o) : NULL;   /* [UIT 0385] */
-    if (!copy) copy = flatten_recording(o->seg + (cmd_nocopy_on() ? sizeof(copy_prefix) : 0));
+    if (!copy) {
+        const uint8_t *start = o->seg + (cmd_nocopy_on() ? sizeof(copy_prefix) : 0);
+        if (cmd_copy_fast()) copy = flatten_contig(start, (size_t)(o->cur - start));   /* [UIT 0461] */
+        if (!copy) copy = flatten_recording(start);
+    }
     if (call_stats_on()) call_stats_end(c, copy);
     /* Finalizing the recorder does not retire its handle; only reusing the backing control region does. */
     uintptr_t lo = (uintptr_t)o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
@@ -1167,6 +1229,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     { copy_bucket *b = cbk_get(lo >> COPY_PAGE_SHIFT, 1);
       if (b->empty) { b->empty = 0; g_cbk_empty--; }
       if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 8; b->v = realloc(b->v, b->cap * sizeof *b->v); if (!b->v) die("command copy table"); }
+      if (!b->n) g_cbk_live[b->page & (CBK_LIVE_N - 1)]++;   /* [UIT 0461] */
       b->v[b->n++] = (cmd_copy){lo, hi, copy, 0, (uint32_t)token}; g_ncopies++; }
     { static uint64_t made; if (++made % 20000 == 0) {
         LOG("[cmd] recording copies: %llu made, %zu live, %.1f MiB, submit %llu; released %llu at a re-added control memory, %llu whose mark there was gone (%llu unmapped; %llu looks kept for a queued submission); index %zu buckets (%zu empty) of %zu, compacted %llu times",
@@ -1177,7 +1240,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
-    if (getenv("TOTK_CHAIN_LOG")) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+    if (chain_log_on()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
     return (NVNcommandHandle)copy;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
@@ -1220,11 +1283,15 @@ static void call_stats_note(const void *cb, uint64_t hd, const uint8_t *p) {
 }
 static _Atomic int g_inline_bulk_on = -1;
 static int g_inline_bulk_negative;
+/* [UIT 0461] on with TOTK_CMD_COPY_FAST (the default; it replaces the developer switch TOTK_INLINE_BULK). A called list is
+   copied into its caller in one memcpy instead of one allocation and copy per record: the same bytes and the same
+   accounting (dm_nvn_probe_inline_bulk, tools/tests/test_cmd_copy.c). The game's main thread called lists from a few
+   hundred bytes to ~0.4 MiB, and CallCommands was 4.7% of its time, most of it the per-record loop. */
 static int inline_bulk_on(void) {
     int v = atomic_load_explicit(&g_inline_bulk_on, memory_order_relaxed);
     if (v < 0) {
-        const char *e = getenv("TOTK_INLINE_BULK"); int expected = -1;
-        atomic_compare_exchange_strong(&g_inline_bulk_on, &expected, e && !strcmp(e, "1"));
+        int expected = -1;
+        atomic_compare_exchange_strong(&g_inline_bulk_on, &expected, cmd_copy_fast());
         v = atomic_load_explicit(&g_inline_bulk_on, memory_order_relaxed);
     }
     return v;
@@ -2381,7 +2448,7 @@ static void submit_exec(int n, const uint64_t *h, void *ucap) {
             LOG("[shape]   calls %u: draws in calls %u (outside %u), largest %u, calls with 100+: %u; per call:%s", ncall, inc, tot - inc, cmx, cbig, line);
         }
       } }
-    if (getenv("TOTK_CHAIN_LOG")) { static int k; if (k++ < 20) guest_chain("Submit"); }
+    if (chain_log_on()) { static int k; if (k++ < 20) guest_chain("Submit"); }
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
     /* TOTK diagnostic (TOTK_WATCH_ADDR): submissions in progress, and their start / end times, to line up guest writes with replay */
     atomic_fetch_add(&dm_submit_busy, 1);

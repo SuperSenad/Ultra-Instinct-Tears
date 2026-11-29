@@ -24,6 +24,7 @@
 
 #include "host.h"
 #include "modfs.h"
+#include "prompts.h"
 #include "restbl.h"
 #include "romfix.h"
 #include "save_txn.h"
@@ -181,10 +182,12 @@ static void rom_init(void) {
     need(image_fd >= 0, "RomFS image missing");
     fprintf(stderr, "[totk] RomFS: %llu files from %s\n", (unsigned long long)file_count, dir);
 }
+static size_t font_room(const char *path);   /* [UIT 0458] */
 void runtime_fs_init(void) {
     if (image_fd >= 0 || rom_folder) return;
     rom_init();
     mods_init();
+    prompts_set_font_room(font_room);
 }
 /* First entry whose path is >= p */
 static uint64_t lower(const char *p) {
@@ -365,8 +368,21 @@ static int head_needed(const char *path) {
     size_t n = strlen(path);
     return (n > 3 && !strcmp(path + n - 3, ".zs")) || (n > 5 && !strcmp(path + n - 5, ".zstd")) || (n > 3 && !strcmp(path + n - 3, ".mc"));
 }
-/* Once, the first time the game opens its table i: the merge (or nothing: the usual file). */
-static void restbl_build(uint64_t i) {
+/* [UIT 0458] the font archives whose entries the served table raised by UIT_PROMPTS_FONT_ROOM (prompts.h): the button
+   font in them may grow by that much */
+#define NFONTS 32
+static char font_raised[NFONTS][96];
+static int nfont_raised;
+static size_t font_room(const char *path) {
+    pthread_mutex_lock(&restbl_lock);
+    size_t r = 0;
+    for (int k = 0; k < nfont_raised && !r; k++) if (!strcmp(font_raised[k], path)) r = UIT_PROMPTS_FONT_ROOM;
+    pthread_mutex_unlock(&restbl_lock);
+    return r;
+}
+/* Once, the first time the game opens its table i: the merge (or nothing: the usual file). with_mods: the mods' tables
+   and files; [UIT 0458] fonts: the font archives' entries raised for the button prompts. */
+static void restbl_build(uint64_t i, int with_mods, int fonts) {
     uint64_t t0 = runtime_now_ns();
     Entry ge = entry(i);
     uint8_t *game = ge.size && ge.size < (64u << 20) ? malloc((size_t)ge.size) : NULL;
@@ -375,16 +391,17 @@ static void restbl_build(uint64_t i) {
         free(game);
         return;
     }
-    int nt = 0;
-    uint8_t **tabs = calloc((size_t)mods.nrestbls + 1, sizeof *tabs);
-    size_t *tabn = calloc((size_t)mods.nrestbls + 1, sizeof *tabn);
-    for (int k = 0; tabs && tabn && k < mods.nrestbls; k++)
+    int nt = 0, nmt = with_mods ? mods.nrestbls : 0;
+    size_t nmf = with_mods ? mods.nfiles : 0;
+    uint8_t **tabs = calloc((size_t)nmt + 1, sizeof *tabs);
+    size_t *tabn = calloc((size_t)nmt + 1, sizeof *tabn);
+    for (int k = 0; tabs && tabn && k < nmt; k++)
         if ((tabs[nt] = host_slurp(mods.restbls[k], 64u << 20, &tabn[nt]))) nt++;
         else fprintf(stderr, "[totk] mods: cannot read %s\n", mods.restbls[k]);
-    RestblFile *rf = calloc(mods.nfiles + 1, sizeof *rf);
-    char (*names)[512] = malloc(512 * (mods.nfiles + 1));
+    RestblFile *rf = calloc(nmf + NFONTS + 1, sizeof *rf);
+    char (*names)[512] = malloc(512 * (nmf + NFONTS + 1));
     size_t nf = 0;
-    for (size_t k = 0; rf && names && k < mods.nfiles; k++) {
+    for (size_t k = 0; rf && names && k < nmf; k++) {
         const ModfsFile *f = &mods.files[k];
         if (modfs_is_restbl(f->path)) continue;
         uint8_t head[32];
@@ -408,33 +425,68 @@ static void restbl_build(uint64_t i) {
         rf[nf].name = names[nf], rf[nf].mod_decoded = md, rf[nf].game_decoded = gd;
         nf++;
     }
+    /* [UIT 0458] each of the game's font archives (not a mod's: the prompts leave those as they are) as if it were
+       UIT_PROMPTS_FONT_ROOM bytes bigger */
+    char fonts_at[NFONTS][96];
+    int nfa = 0;
+    for (uint64_t k = lower("Font/Font"); fonts && rf && names && k < file_count && nfa < NFONTS; k++) {
+        const char *p = entry_name(entry(k));
+        if (strncmp(p, "Font/Font", 9)) break;
+        if (!prompts_is_font_archive(p) || strlen(p) >= sizeof fonts_at[0] || (mods_n && modfs_find(&mods, p))) continue;
+        uint8_t head[32];
+        int64_t gr = game_pread(k, 0, head, sizeof head);
+        uint64_t gd = restbl_decoded_size(p, head, gr > 0 ? (size_t)gr : 0, entry(k).size);
+        if (!gd) continue;
+        modfs_restbl_name(p, names[nf], sizeof names[nf]);
+        rf[nf].name = names[nf], rf[nf].mod_decoded = gd + UIT_PROMPTS_FONT_ROOM, rf[nf].game_decoded = gd;
+        nf++;
+        snprintf(fonts_at[nfa++], sizeof fonts_at[0], "%s", p);
+    }
     RestblStats st;
     uint8_t *out = NULL;
     size_t on = 0;
     int r = restbl_merge(game, (size_t)ge.size, (const uint8_t *const *)tabs, tabn, nt, rf, nf, &out, &on, &st);
     for (int k = 0; k < nt; k++) free(tabs[k]);
-    free(tabs), free(tabn), free(rf), free(names), free(game);
+    free(tabs), free(tabn), free(rf), free(names);
     double ms = (runtime_now_ns() - t0) / 1e6;
+    const char *who = with_mods ? "mods" : "button prompts";
     if (r < 0) {
-        fprintf(stderr, "[totk] mods: resource size table %s: not a table this build reads (%d): the usual file is used\n", entry_name(ge), r);
+        fprintf(stderr, "[totk] %s: resource size table %s: not a table this build reads (%d): the usual file is used\n", who, entry_name(ge), r);
+        free(game);
         return;
     }
     if (r == 1) {
-        fprintf(stderr, "[totk] mods: resource size table: no entry needed a change (%d mod tables, %zu files checked, %.0f ms)\n", st.tables, nf, ms);
+        fprintf(stderr, "[totk] %s: resource size table: no entry needed a change (%d mod tables, %zu files checked, %.0f ms)\n", who, st.tables, nf, ms);
+        free(game);
         return;
     }
     restbl_buf = out, restbl_len = on;
-    fprintf(stderr, "[totk] mods: resource size table merged: %d mod table%s (%d entries from them%s), %d raised and %d added for mod files, "
-            "%u entries (%.0f ms)\n", st.tables, st.tables == 1 ? "" : "s", st.from_tables,
-            st.tables_bad ? ", some tables unreadable" : "", st.raised, st.added, st.entries, ms);
+    if (with_mods)
+        fprintf(stderr, "[totk] mods: resource size table merged: %d mod table%s (%d entries from them%s), %d raised and %d added for mod files, "
+                "%u entries (%.0f ms)\n", st.tables, st.tables == 1 ? "" : "s", st.from_tables,
+                st.tables_bad ? ", some tables unreadable" : "", st.raised, st.added, st.entries, ms);
+    /* [UIT 0458] the fonts whose entries are there (a font without one is left to the game, and changes in place) */
+    int raised = 0;
+    for (int k = 0; k < nfa; k++) {
+        char nm[512];
+        modfs_restbl_name(fonts_at[k], nm, sizeof nm);
+        uint32_t was = 0, now = 0;
+        if (!restbl_lookup(game, (size_t)ge.size, nm, &was) && !restbl_lookup(out, on, nm, &now) && now >= was + UIT_PROMPTS_FONT_ROOM && nfont_raised < NFONTS)
+            snprintf(font_raised[nfont_raised++], sizeof font_raised[0], "%s", fonts_at[k]), raised++;
+    }
+    free(game);
+    if (fonts)
+        fprintf(stderr, "[totk] button prompts: resource size table: %d of %d font archives may grow by %u KiB for the new button glyphs (%.0f ms)\n",
+                raised, nfa, UIT_PROMPTS_FONT_ROOM >> 10, ms);
 }
 
 /* [UIT 0065] Files served from memory, by slot: 0 the merged size table, 1.. the romfix edits (romfix.h: the quick-menu
    fix, the UI layouts, the texture heaps), each made the first time the game opens the file. */
 enum { MEM_RESTBL, MEM_FIX0 };
 /* [UIT 0452] slots 0 and 1 are the Common archive and the HeapDef; the files the button prompts change (font and
-   message archives, any path romfix_wants) take the next free slot the first time the game opens them */
-#define NFIX 24
+   message archives, any path romfix_wants) take the next free slot the first time the game opens them. [UIT 0460]
+   Every layout archive is looked at once for button images (most have none and keep a slot with no edit). */
+#define NFIX 1024
 static struct { int built; char path[224]; uint8_t *buf; size_t len; } fixes[NFIX] = {{0, ROMFIX_COMMON, NULL, 0}, {0, ROMFIX_HEAPDEF, NULL, 0}};
 static unsigned nfix = 2;
 static pthread_mutex_t fix_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -531,11 +583,14 @@ static unsigned romfs_open(uint64_t *out, const char *path, int mode) {
     if (!p) return R_PATH_NOT_FOUND;
     const ModfsFile *mf = mods_n ? modfs_find(&mods, p) : NULL;
     uint64_t i = mf ? ROM_MOD | (uint64_t)(mf - mods.files) : file_index(p);
-    if (mods_n && restbl_on && modfs_is_restbl(p)) {   /* [UIT 0042] the merged table, made the first time */
+    /* [UIT 0042] the merged table, made the first time; [UIT 0458] also without mods when the button prompts may grow
+       the fonts */
+    int with_mods = mods_n && restbl_on, fonts = prompts_fonts_may_grow() && !(mods_n && !restbl_on);
+    if ((with_mods || fonts) && modfs_is_restbl(p)) {
         uint64_t gi = file_index(p);
         if (gi != UINT64_MAX) {
             pthread_mutex_lock(&restbl_lock);
-            if (restbl_index == UINT64_MAX) restbl_index = gi, restbl_build(gi);
+            if (restbl_index == UINT64_MAX) restbl_index = gi, restbl_build(gi, with_mods, fonts);
             pthread_mutex_unlock(&restbl_lock);
             if (restbl_buf && restbl_index == gi) i = ROM_MEM | MEM_RESTBL, mf = NULL;
         }

@@ -193,6 +193,18 @@ static int cmp_crc(const void *x, const void *y) {
 }
 static int cmp_named(const void *x, const void *y) { return strcmp(((const Named *)x)->name, ((const Named *)y)->name); }
 
+/* [UIT 0458] */
+int restbl_lookup(const uint8_t *zs, size_t n, const char *name, uint32_t *size) {
+    Table t;
+    if (table_parse(&t, zs, n)) return -1;
+    uint32_t *e = find_named(&t, name);
+    if (!e) e = find_crc(&t, restbl_crc32(name));
+    int r = e ? 0 : 1;
+    if (e) *size = *e;
+    table_free(&t);
+    return r;
+}
+
 int restbl_merge(const uint8_t *game_zs, size_t game_n, const uint8_t *const *tables, const size_t *table_n, int ntables,
                  const RestblFile *files, size_t nfiles, uint8_t **out, size_t *out_n, RestblStats *st) {
     RestblStats s0;

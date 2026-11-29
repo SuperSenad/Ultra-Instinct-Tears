@@ -344,11 +344,20 @@ Launcher **Game > Controller > Button prompts**. Restart the game after every ch
    (text prompts) show A/B/X/Y swapped the same way, and LB, RB, LT, RT, Menu (three bars) and View (two squares) instead
    of L, R, ZL, ZR, + and -. The jump hint (Switch X) shows **Y**.
 3. **PlayStation 4** and **PlayStation 5**: the same places show Circle for confirm, Cross for back, Triangle for jump,
-   Square, L1, R1, L2, R2, Options, and Share (PS4) or Create (PS5). The letter next to the action prompt stays A/B/X/Y.
+   Square, L1, R1, L2, R2, Options, and Share (PS4) or Create (PS5). Since 0459 the faded buttons around the action
+   prompt show the shapes too (Xbox: its letters).
 4. **Switch (the game's own)**: everything looks exactly as before and the log has no button prompts lines.
 5. Change a binding (Controller buttons, e.g. Switch A on the bottom button) and the prompt follows the button.
 6. Anything that stays Switch-looking or looks broken (a missing or garbled icon, wrong size, text overlapping): a
    screenshot plus the log lines. First start after a change takes a few seconds longer (the fonts are prepared once).
+7. (0458-0460) Every style: R, ZR, + and - and the d-pad in the menu hints change too, and the button pictures beyond
+   A/B/X/Y/L/ZL. The log should have, for Xbox, PlayStation 4 and PlayStation 5 alike:
+   `button prompts: resource size table: N of N font archives may grow by 16 KiB for the new button glyphs`,
+   `button prompts: button font: written again with room for 17 new glyphs (...)` (or no line about room at all when
+   everything fits), `button prompts: font archive: X -> Y bytes (its size table entry has 16384 more)`,
+   `button prompts: Common archive: ... button images changed, N letter panes` (N not 0) and
+   `button prompts: Mals/...: N letters changed`. A line `no room for the new ... glyph` means that button kept the
+   Switch look; send it back with the lines around it.
 
 ## W. The mouse turns the camera and aims the bow (1.1.0 test build 2, 0451, 0454)
 Launcher **Game > Mouse** (Mouse camera on by default). Play with the mouse and keyboard; a controller may stay connected.

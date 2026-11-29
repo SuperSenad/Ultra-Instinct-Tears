@@ -93,6 +93,18 @@ int main(void) {
     size_t on = 0;
     RestblStats st;
 
+    /* [UIT 0458] one entry, by crc or by name */
+    uint32_t v = 0;
+    CHECK(restbl_lookup(g, gn, "UI/Common.blarc", &v) == 0 && v == 50000);
+    CHECK(restbl_lookup(g, gn, "Collide/B.bphsh", &v) == 0 && v == 7100);
+    CHECK(restbl_lookup(g, gn, "Font/None.bfarc", &v) == 1);
+    CHECK(restbl_lookup((const uint8_t *)"junk", 4, "UI/Common.blarc", &v) < 0);
+    /* a font archive 16 KiB bigger: its entry exactly 16 KiB higher */
+    RestblFile font[] = {{"UI/Common.blarc", 40000 + 16384, 40000}};
+    CHECK(restbl_merge(g, gn, NULL, NULL, 0, font, 1, &out, &on, &st) == 0);
+    CHECK(restbl_lookup(out, on, "UI/Common.blarc", &v) == 0 && v == 50000 + 16384);
+    free(out), out = NULL;
+
     /* nothing to change: 1, no output */
     RestblFile same[] = {{"UI/Common.blarc", 40000, 40000}, {"Actor/Link.bfres", 1000, 2000}};
     CHECK(restbl_merge(g, gn, NULL, NULL, 0, same, 2, &out, &on, &st) == 1 && !out);

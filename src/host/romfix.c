@@ -366,7 +366,28 @@ static uint8_t *unzstd(const uint8_t *src, size_t n, const void *dict, size_t dn
     return d;
 }
 /* the dictionary with that id from Pack/ZsDic.pack.zs (a zstd SARC of dictionaries): malloc'd */
+static uint8_t *dictionary_read(unsigned id, RomfixRead rd, size_t *dn);
+/* [UIT 0460] the last few dictionaries are kept (the layout archives come one after another; callers are serialized
+   by fs.c's lock): each call still gets its own copy */
 static uint8_t *dictionary(unsigned id, RomfixRead rd, size_t *dn) {
+    static struct { unsigned id; uint8_t *d; size_t n; RomfixRead rd; } keep[4];
+    static unsigned next;
+    for (int i = 0; i < 4; i++)
+        if (keep[i].d && keep[i].id == id && keep[i].rd == rd) {
+            uint8_t *c = malloc(keep[i].n + 1);
+            if (c) memcpy(c, keep[i].d, keep[i].n), *dn = keep[i].n;
+            return c;
+        }
+    uint8_t *d = dictionary_read(id, rd, dn);
+    if (d) {
+        unsigned k = next++ % 4;
+        free(keep[k].d);
+        keep[k].d = malloc(*dn + 1), keep[k].id = id, keep[k].n = *dn, keep[k].rd = rd;
+        if (keep[k].d) memcpy(keep[k].d, d, *dn);
+    }
+    return d;
+}
+static uint8_t *dictionary_read(unsigned id, RomfixRead rd, size_t *dn) {
     size_t pn = 0, sn = 0;
     uint8_t *pz = rd("Pack/ZsDic.pack.zs", &pn), *pack = pz ? unzstd(pz, pn, NULL, 0, &sn) : NULL, *out = NULL;
     free(pz);
@@ -484,14 +505,28 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
             }
         }
         free(m);
+    } else if (!strncmp(path, "UI/LayoutArchive/", 17)) {
+        /* [UIT 0460] another layout archive: its own button images, if it has any (most have none: served as they are) */
+        PromptMap pm;
+        RomfixMember *m = NULL;
+        int nm = romfix_sarc(d, len, &m);
+        if (nm >= 0 && !from_mod && prompts_map(uit_prompts_style(), NULL, &pm)) {
+            int r = prompts_layout(d, len, m, nm, &pm);
+            if (r > 0) { changed = 1; LOG("button prompts: %s: %d button images changed", path, r); }
+        }
+        free(m);
     } else if (strcmp(path, ROMFIX_HEAPDEF)) {
         /* [UIT 0452] a font archive (the button font) or a message archive (the action prompt's letters) */
         PromptMap pm;
-        int font = !strncmp(path, "Font/", 5);
+        int font = prompts_is_font_archive(path);
         if (!prompts_map(uit_prompts_style(), NULL, &pm)) ;
         else if (from_mod) LOG("button prompts: a mod replaces %s: left as the mod has it", path);
         else {
-            int r = font ? prompts_font_archive(d, len, &pm) : prompts_mals(d, len, &pm);
+            /* [UIT 0458] a font archive may grow by as much as its size table entry was raised */
+            uint8_t *grown = NULL;
+            size_t gn = 0;
+            int r = font ? prompts_font_archive_grow(d, len, &pm, prompts_font_room(path), &grown, &gn) : prompts_mals(d, len, &pm);
+            if (grown) free(d), d = grown, len = gn;
             if (r > 0) { changed = 1; LOG("button prompts: %s: %d %s changed", path, r, font ? "glyphs" : "letters"); }
             else if (r < 0) LOG("button prompts: %s is not what this build expects (%d): left as it is", path, r);
         }
