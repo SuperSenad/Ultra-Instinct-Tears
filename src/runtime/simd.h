@@ -47,6 +47,13 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #define SHUF __builtin_shufflevector
 #define CVT __builtin_convertvector
 
+// [UIT 0456] The out-of-line slow paths (NaN results, another rounding mode: simd_fp.h nan1/nan2/nan3, fix, slow, vslow,
+// fromint_slow; simd_d2s_slow) get FPCR as a value, not the Cpu: they read nothing else. Passed the Cpu, each FP op's
+// NaN check was a call the compiler had to assume reads every V register in the Cpu structure, so every FP result was
+// written to c->v[] at once, even when the next instruction overwrites it (a 4x4 matrix transform: two 8-byte stores
+// per FP op). Now c does not escape there and those stores go away; the fast path is unchanged. Each slow path runs
+// its unchanged body (FN(<name>_b), inlined) on a Cpu of its own on the stack that has only fpcr set.
+#define SIMD_COLD_CPU(fpcr) Cpu cc; cc.fpcr = (fpcr)
 #define FPCR_AHP (1u << 26)
 #define FPCR_DN (1u << 25)
 #define FPCR_FZ (1u << 24)
@@ -300,7 +307,7 @@ SI double simd_s2d(Cpu *c, float x) {
     }
     return (double)fv_s(u);
 }
-SN float simd_d2s_slow(Cpu *c, double x) {
+SI float simd_d2s_slow_b(Cpu *c, double x) {
 #pragma STDC FENV_ACCESS ON
     int old = fegetround();
     fesetround(simd_fe_mode(c->fpcr));
@@ -309,6 +316,8 @@ SN float simd_d2s_slow(Cpu *c, double x) {
     fesetround(old);
     return r;
 }
+SN float simd_d2s_slow_v(uint64_t fpcr, double x) { SIMD_COLD_CPU(fpcr); return simd_d2s_slow_b(&cc, x); }
+SI float simd_d2s_slow(Cpu *c, double x) { return simd_d2s_slow_v(c->fpcr, x); }
 SI float simd_d2s(Cpu *c, double x) {
     uint64_t u = fb_d(fz_d(c, x));
     if (isnan_d(u)) {

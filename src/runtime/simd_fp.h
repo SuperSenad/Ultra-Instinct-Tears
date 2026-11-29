@@ -34,12 +34,14 @@ SI T FN(fzd)(Cpu *c, T x) { return FN(fz)(c, x); }
 SI T FN(neg)(T x) { return FN(fv)(FN(fb)(x) ^ SGN); }
 
 // FPProcessNaN(s): first signalling NaN (quietened), else first quiet NaN, else (invalid op) default NaN
-SN T FN(nan1)(Cpu *c, T a) {
+SI T FN(nan1_b)(Cpu *c, T a) {
     U x = FN(fb)(a);
     if (!(c->fpcr & FPCR_DN) && FN(isnan)(x)) return FN(fv)(x | QB);
     return FN(fv)(DNAN);
 }
-SN T FN(nan2)(Cpu *c, T a, T b) {
+SN T FN(nan1_v)(uint64_t fpcr, T a) { SIMD_COLD_CPU(fpcr); return FN(nan1_b)(&cc, a); }
+SI T FN(nan1)(Cpu *c, T a) { return FN(nan1_v)(c->fpcr, a); }
+SI T FN(nan2_b)(Cpu *c, T a, T b) {
     U x = FN(fb)(a), y = FN(fb)(b);
     if (!(c->fpcr & FPCR_DN)) {
         if (FN(issnan)(x)) return FN(fv)(x | QB);
@@ -49,7 +51,9 @@ SN T FN(nan2)(Cpu *c, T a, T b) {
     }
     return FN(fv)(DNAN);
 }
-SN T FN(nan3)(Cpu *c, T a, T b, T d) {
+SN T FN(nan2_v)(uint64_t fpcr, T a, T b) { SIMD_COLD_CPU(fpcr); return FN(nan2_b)(&cc, a, b); }
+SI T FN(nan2)(Cpu *c, T a, T b) { return FN(nan2_v)(c->fpcr, a, b); }
+SI T FN(nan3_b)(Cpu *c, T a, T b, T d) {
     U x = FN(fb)(a), y = FN(fb)(b), z = FN(fb)(d);
     if (!(c->fpcr & FPCR_DN)) {
         if (FN(issnan)(x)) return FN(fv)(x | QB);
@@ -61,6 +65,8 @@ SN T FN(nan3)(Cpu *c, T a, T b, T d) {
     }
     return FN(fv)(DNAN);
 }
+SN T FN(nan3_v)(uint64_t fpcr, T a, T b, T d) { SIMD_COLD_CPU(fpcr); return FN(nan3_b)(&cc, a, b, d); }
+SI T FN(nan3)(Cpu *c, T a, T b, T d) { return FN(nan3_v)(c->fpcr, a, b, d); }
 
 // The arithmetic itself, for scalars (KK = K) and vectors (KK = VK). MADD: a + b*d (a = addend).
 // RECPS/RSQRTS get their first operand already negated (FPNeg happens before NaN processing).
@@ -91,7 +97,7 @@ SN T FN(rsqrts)(T a, T b) {
 }
 
 // ARM result for a lane flagged by FBAD (operands already flushed).
-SN T FN(fix)(Cpu *c, int op, T a, T b, T d) {
+SI T FN(fix_b)(Cpu *c, int op, T a, T b, T d) {
     U x = FN(fb)(a), y = FN(fb)(b), z = FN(fb)(d);
     int nan = FN(isnan)(x) || FN(isnan)(y);
     switch (op) {
@@ -120,6 +126,8 @@ SN T FN(fix)(Cpu *c, int op, T a, T b, T d) {
     }
     return FN(nan2)(c, a, b);
 }
+SN T FN(fix_v)(uint64_t fpcr, int op, T a, T b, T d) { SIMD_COLD_CPU(fpcr); return FN(fix_b)(&cc, op, a, b, d); }
+SI T FN(fix)(Cpu *c, int op, T a, T b, T d) { return FN(fix_v)(c->fpcr, op, a, b, d); }
 
 // FMAX/FMIN/FMAXNM/FMINNM (operands already flushed)
 SI T FN(minmax)(Cpu *c, int op, T a, T b) {
@@ -138,7 +146,7 @@ SI T FN(minmax)(Cpu *c, int op, T a, T b) {
 
 // FPCR.FZ / RMode path: flush inputs, round in the FPCR mode, flush tiny results (tininess is detected
 // before rounding on ARM: a result rounded up to the smallest normal is recomputed toward zero).
-SN T FN(slow)(Cpu *c, int op, T a, T b, T d) {
+SI T FN(slow_b)(Cpu *c, int op, T a, T b, T d) {
 #pragma STDC FENV_ACCESS ON
     uint64_t fpcr = c->fpcr;
     if (fpcr & FPCR_FZ) a = FN(flush)(a), b = FN(flush)(b), d = FN(flush)(d);
@@ -165,6 +173,8 @@ SN T FN(slow)(Cpu *c, int op, T a, T b, T d) {
     if (changed) fesetround(FE_TONEAREST);
     return r;
 }
+SN T FN(slow_v)(uint64_t fpcr, int op, T a, T b, T d) { SIMD_COLD_CPU(fpcr); return FN(slow_b)(&cc, op, a, b, d); }
+SI T FN(slow)(Cpu *c, int op, T a, T b, T d) { return FN(slow_v)(c->fpcr, op, a, b, d); }
 
 // Scalar FP op (constant op folds the selection). FZ alone is the host's own mode (rt_fpcr_write: MXCSR DAZ / FTZ):
 // only another rounding mode takes the slow path.
@@ -207,13 +217,15 @@ SI VT FN(vnanfix)(Cpu *c, int op, VT a, VT b, VT r) {
     return (VT)FN(vsel)(r != r, fixd, (VTU)r);
 }
 
-SN VT FN(vslow)(Cpu *c, int op, VT a, VT b, VT d) {
+SI VT FN(vslow_b)(Cpu *c, int op, VT a, VT b, VT d) {
     if (g_simd_nanvec && !(c->fpcr & FPCR_RM) && FN(nanvec_op)(op))
         return FN(vnanfix)(c, op, a, b, FCALC(op, a, b, d, VK));
     VT r;
     for (int i = 0; i < NL; i++) r[i] = FN(op)(c, op, a[i], b[i], d[i]);
     return r;
 }
+SN VT FN(vslow_v)(uint64_t fpcr, int op, VT a, VT b, VT d) { SIMD_COLD_CPU(fpcr); return FN(vslow_b)(&cc, op, a, b, d); }
+SI VT FN(vslow)(Cpu *c, int op, VT a, VT b, VT d) { return FN(vslow_v)(c->fpcr, op, a, b, d); }
 
 // Vector FP op: native lanes, any NaN (or FPCR.FZ/RMode) reruns all lanes through the scalar path.
 SI VT FN(vfz)(Cpu *c, VT a);
@@ -334,7 +346,7 @@ SI uint64_t FN(toint)(Cpu *c, T x, int rm, int fbits, int ib, int uns) {
 }
 
 // ---- integer -> FP (SCVTF/UCVTF, fixed point), rounded in the FPCR mode
-SN T FN(fromint_slow)(Cpu *c, uint64_t v, int ib, int uns, int fbits) {
+SI T FN(fromint_slow_b)(Cpu *c, uint64_t v, int ib, int uns, int fbits) {
 #pragma STDC FENV_ACCESS ON
     int old = fegetround();
     fesetround(simd_fe_mode(c->fpcr));
@@ -347,6 +359,8 @@ SN T FN(fromint_slow)(Cpu *c, uint64_t v, int ib, int uns, int fbits) {
     if (fbits) x = x / (T)(1ull << (fbits - 1)) / K(2);
     return x;
 }
+SN T FN(fromint_slow_v)(uint64_t fpcr, uint64_t v, int ib, int uns, int fbits) { SIMD_COLD_CPU(fpcr); return FN(fromint_slow_b)(&cc, v, ib, uns, fbits); }
+SI T FN(fromint_slow)(Cpu *c, uint64_t v, int ib, int uns, int fbits) { return FN(fromint_slow_v)(c->fpcr, v, ib, uns, fbits); }
 SI T FN(fromint)(Cpu *c, uint64_t v, int ib, int uns, int fbits) {
     if (__builtin_expect(SIMD_RMODE(c), 0)) return FN(fromint_slow)(c, v, ib, uns, fbits);
     T r;

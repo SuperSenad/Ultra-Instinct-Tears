@@ -55,6 +55,9 @@ GOTO = re.compile(r'goto (L_[0-9a-f]+|L_dispatch);')
 
 
 TAIL = '__attribute__((musttail)) return '
+# [UIT 0456] a line that reads or writes a V register (simd_c.py: c->v[n], the VS32 / VSF32 / VQ / VW / VREG views, the fp_ /
+# sv_ / sl_ / simd_ helpers)
+VREG_USE = re.compile(r'c->v\[|\bV(?:S|SF|Q|W|REG|HI)\d*\(|\b(?:fp|sv|sl|simd)_\w+\(c\b')
 SPLIT_MARK = '/* [UIT 0370] fast part of a split function: optimized (tools/build_game.py) */'   # = gen.py's
 
 
@@ -116,10 +119,12 @@ def apply(lines, hle_stub=False, loops=None):
         lines = loop_barriers(lines)
     if not ON:
         return lines
-    if not ALL and not any(l.strip() == BARRIER or 'rc_' in l for l in lines):
+    if not ALL and not any(l.strip() == BARRIER or 'rc_' in l or VREG_USE.search(l) for l in lines):
         # [UIT 0192] only where it pays: a function with a loop or the register cache. In a small straight-line function
         # restrict gains nothing and makes the compiler keep more values in callee-saved registers (a push / pop of
         # up to 7 around the cold FN_ENTER check), which made a call-heavy kernel 6% slower (tools/tests/bench_lift.py)
+        # [UIT 0456] and a function that uses the FP / SIMD registers: since the FP slow paths no longer take the Cpu
+        # (runtime/simd.h SIMD_COLD_CPU), restrict lets the compiler drop the V register stores each FP result made
         STATS['plain'] += 1
         return lines
     out = []

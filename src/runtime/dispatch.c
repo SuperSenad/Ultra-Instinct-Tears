@@ -122,6 +122,23 @@ static void hle_native_blocking(Cpu *c) {
     runtime_core_back(&away);
 }
 
+// [UIT 0457] Host functions in the dispatch cache. Every call to a host function (the NVN thunks the game's command
+// buffer code calls thousands of times a frame, nn:: and C library functions) used to miss the cache and go through
+// dispatch_slow, because the host function was handed over in a thread variable (t_native, t_track_fn) that the cached
+// pointer cannot carry. These two find the slot again from c->pc, which is still the call's target when a cache hit
+// runs (as host_tracked_override does), so a slot is cached like any lifted function. Blocking (nn::fs) and missing
+// host functions still take the old way every time. TOTK_DISPATCH_HLE_CACHE=0: as before (no host slot is cached).
+static int g_hle_cache = 1;
+static void hle_call_slot(Cpu *c) {
+    const HleSlot *s = &hle_slots[(c->pc - HLE_BASE) / 16];
+    if (s->native) { t_native = s; hle_native_thunk(c); return; }
+    s->fn(c);
+}
+__attribute__((noinline)) static void host_tracked_slot(Cpu *c) {
+    t_track_fn = hle_call_slot;
+    host_tracked(c);
+}
+
 static __thread uint64_t unimpl_pc;
 static void hle_unimplemented(Cpu *c) {
     int i = (int)((unimpl_pc - HLE_BASE) / 16);
@@ -180,6 +197,7 @@ int g_simd_nanvec = 1;
 
 void dispatch_init(void) {
     { const char *nv = getenv("TOTK_FP_NANVEC"); g_simd_nanvec = !(nv && *nv == '0'); }
+    { const char *hc = getenv("TOTK_DISPATCH_HLE_CACHE"); g_hle_cache = !(hc && *hc == '0'); }   // [UIT 0457]
     const uint64_t *addrs[] = {main_fn_addrs, subsdk0_fn_addrs, sdk_fn_addrs};
     const GuestFn *fns[] = {main_fn_ptrs, subsdk0_fn_ptrs, sdk_fn_ptrs};
     uint64_t counts[] = {main_fn_count, subsdk0_fn_count, sdk_fn_count};
@@ -271,6 +289,14 @@ __attribute__((noinline, cold)) static GuestFn dispatch_slow(Cpu *c) {
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
         int i = (int)((pc - HLE_BASE) / 16);
         if (i < hle_count) {
+            if (g_hle_cache && !(hle_slots[i].blocking && fs_yield_on()) && (hle_slots[i].native || hle_slots[i].fn)) {
+                // [UIT 0457] cached: found again by its address (c->pc)
+                GuestFn f = rt_host_track ? host_tracked_slot : hle_slots[i].native ? hle_call_slot : hle_slots[i].fn;
+                unsigned h = dc_slot(pc);
+                dcache[h].addr = pc;
+                dcache[h].fn = f;
+                return f;
+            }
             if (hle_slots[i].native) {
                 t_native = &hle_slots[i];
                 GuestFn f = hle_slots[i].blocking && fs_yield_on() ? hle_native_blocking : hle_native_thunk;
