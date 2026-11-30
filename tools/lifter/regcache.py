@@ -29,6 +29,8 @@ import pathlib
 import re
 from collections import Counter
 
+import abi_flags   # [UIT 0462]
+
 NREGS = 6
 # [UIT 0192] TOTK_LIFT_REGCACHE_CLEAN=0: write every cached register back at each call, as 0078 did
 CLEAN = os.environ.get('TOTK_LIFT_REGCACHE_CLEAN', '1') != '0'
@@ -211,10 +213,13 @@ def apply(lines):
             kinds.append('if' if m and _balanced(m.group(2)) and not _barrier(m.group(2)) else 'unit')
         else:
             kinds.append('plain')
-    uses, fl, bar = Counter(), 0, 0
-    for l, k, wt in zip(body, kinds, w):
+    # [UIT 0462] calls and returns where the flags need not be written back (abi_flags.py; all False when it is off)
+    abi = [k == 'unit' and FLAGS and abi_flags.droppable(l) for l, k in zip(body, kinds)]
+    uses, fl, bar, bar_f = Counter(), 0, 0, 0
+    for l, k, wt, ab in zip(body, kinds, w, abi):
         if k == 'unit' or k == 'if':
             bar += wt
+            bar_f += 0 if ab else wt
         text = l if k == 'plain' else (R_SIMPLE_IF.fullmatch(l).group(2) if k == 'if' else '')
         for r in R_X.findall(text):
             uses[int(r)] += wt
@@ -222,7 +227,10 @@ def apply(lines):
         fl += wt * len(R_FLAGS.findall(text))
     need = 2 * bar + 3
     regs = [r for r, n in sorted(uses.items(), key=lambda kv: -kv[1]) if n >= need][:NREGS]
-    flags = fl >= need
+    # [UIT 0462] a call or return that need not write the flags back costs them nothing (the read after a call is
+    # dead and the compiler drops it, as it drops the unused read at the entry): only the other barriers count against
+    # keeping them, and one compare-and-test is enough (in the Cpu struct each compare packs and stores NZCV)
+    flags = fl >= (2 * bar_f + 1 if FLAGS and abi_flags.ON and abi_flags.STATE['ready'] else need)
     if not regs and not flags:
         STATS['not_worth'] += 1
         return lines
@@ -257,6 +265,12 @@ def apply(lines):
         """[UIT 0192] the write-back before line i: every cached register that some path since the function entry or
         the last reload can have changed (the flags always; without the analysis, all)"""
         vs = allv if dirty is None else [v for v in allv if v == 'rc_nz' or v in dirty[i]]
+        if abi[i] and 'rc_nz' in vs:   # [UIT 0462]
+            vs = [v for v in vs if v != 'rc_nz']
+            abi_flags.STATS['dropped_ret' if body[i] == '    return;' else 'dropped_call'] += 1
+        elif 'rc_nz' in vs and kinds[i] == 'unit' and abi_flags.ON and abi_flags.STATE['ready'] and (
+                body[i] == '    return;' or abi_flags.R_BL.fullmatch(body[i]) or abi_flags.R_BLR.fullmatch(body[i])):
+            abi_flags.STATS['kept'] += 1
         STATS['spill_kept'] += len(vs)
         STATS['spill_dropped'] += len(allv) - len(vs)
         return ''.join(f'{m} = {v}; ' for v, m in cached if v in vs)

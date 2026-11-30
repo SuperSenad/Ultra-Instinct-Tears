@@ -802,8 +802,14 @@ class Module:
 
 
 from patches import APPLIED, OPTIONAL, PATCHES, table_flags
+# [UIT 0463] TOTK_LIFT_NO_ENTRY_CHECK=1 (launcher: Performance > CPU+ > Leave out the unused entry check): every function
+# starts with FN_ENTER, a check of g_fnprof for a function-entry profiler (runtime/cpu.h) that nothing in this version
+# turns on (runtime/dispatch.c: never set, fnprof_hit does nothing); with this on, file_text() defines UIT_NO_FN_ENTER
+# and the check is empty. The line stays in the C (the register cache finds the function body by it).
+NO_ENTRY_CHECK = os.environ.get('TOTK_LIFT_NO_ENTRY_CHECK', '0') == '1'
 import spins
 import regcache
+import abi_flags   # [UIT 0462]
 import zstd_sites
 import restrict
 import native_libc
@@ -891,6 +897,7 @@ def file_text(m, body, refs, fns, hle):
     """[UIT 0374] One generated file: the includes, a prototype of each function its code calls (refs) and of each
     HLE function in it, then the functions' lines (body). (tools/tests/test_lift_split.py writes its files with it.)"""
     text = [('#define SIMD_FPCR_HOST 1\n' if m.lifter.sc and regcache.FPCR_HOST else '')   # [UIT 0085] before cpu.h
+            + ('#define UIT_NO_FN_ENTER 1\n' if NO_ENTRY_CHECK else '')   # [UIT 0463] cpu.h FN_ENTER
             + '#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')
             + ('#include "regcache.h"\n' if m.lifter.sc and regcache.ON else '')]   # [UIT 0078]
     text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
@@ -1145,6 +1152,11 @@ def main():
         order = order[:args.limit]
         rc_fronts = {}
     nlibc = native_libc.find(m.nso, args.base)   # [UIT 0086] memcpy, strlen, ... on the PC's (TOTK_NATIVE_LIBC)
+    if abi_flags.ON and regcache.FLAGS and m.lifter.sc:   # [UIT 0462] abi_flags.py: check the calling rule on this code
+        t1 = time.time()
+        phase(args.name, 'checking the flags around calls')
+        abi_flags.exchange(m, entries, hle, aliases, args.name, args.outdir)
+        print(f'{args.name}: flags around calls checked in {time.time() - t1:.0f}s', file=sys.stderr, flush=True)
     nchunks = 0
     ci = 0
 
@@ -1244,6 +1256,11 @@ def main():
               file=sys.stderr)
         if regcache.FPCR_HOST:   # [UIT 0085]
             print(f'{args.name}: FP rounding follows FPCR in the host FP unit (SIMD_FPCR_HOST)', file=sys.stderr)
+        if abi_flags.ON and regcache.FLAGS:   # [UIT 0462]
+            print(abi_flags.summary(args.name), file=sys.stderr)
+        elif abi_flags.ON:   # on by default, but it only works with the operand flags: converted as before
+            print(f'{args.name}: flags across calls (0462): not used, Performance > CPU+ > Flags from the compared values is off; '
+                  'converted as before', file=sys.stderr)
         if regcache.FLAGS:   # [UIT 0084]
             print(f'{args.name}: operand flags: {st["flags_operands"]} functions, {st["flags_reads_direct"]} conditions from '
                   f'the compared values, {st["flags_pack_at_spill"]} packed at a write-back; '
@@ -1254,6 +1271,8 @@ def main():
               f'{STATS_SPLIT["insns"]} instructions, {STATS_SPLIT["regions"]} regions)'
               + (f'; {STATS_SPLIT["fallback"]} kept unsplit (see the WARNING lines)' if STATS_SPLIT['fallback'] else ''),
               file=sys.stderr)
+    if NO_ENTRY_CHECK:   # [UIT 0463]
+        print(f'{args.name}: the unused function-entry check is left out (UIT_NO_FN_ENTER)', file=sys.stderr)
     alone = f' ({nalone} of them a function with unresolved jumps on its own: TOTK_LIFT_ISOLATE_O0)' if nalone else ''  # [UIT 0126]
     print(f'{args.name}: wrote {nchunks} chunks{alone}, {time.time() - t0:.0f}s total', file=sys.stderr)
 

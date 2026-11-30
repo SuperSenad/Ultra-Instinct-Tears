@@ -656,11 +656,14 @@ def step_romfs(dump, state, cpus):
 LIFT_OPTIONS = ('TOTK_LIFT_REGCACHE', 'TOTK_LIFT_REGCACHE_FLAGS', 'TOTK_LIFT_FPCR_HOST', 'TOTK_LIFT_SPIN_GATES', 'TOTK_LIFT_ZSTD', 'TOTK_LIFT_NATIVE_LIBC',
                'TOTK_LIFT_ISOLATE_O0', 'TOTK_LIFT_RESTRICT',
                'TOTK_LIFT_RESTRICT_ALL', 'TOTK_LIFT_REGCACHE_CLEAN', 'TOTK_LIFT_OTHER_TABLES',
-               'TOTK_ROWCACHE', 'TOTK_LIFT_SPLIT_HUGE', 'TOTK_LIFT_SPLIT_REGION')   # read when the code is translated, not by the game
+               'TOTK_ROWCACHE', 'TOTK_LIFT_SPLIT_HUGE', 'TOTK_LIFT_SPLIT_REGION',
+               'TOTK_LIFT_ABI_FLAGS', 'TOTK_LIFT_NO_ENTRY_CHECK')   # read when the code is translated, not by the game
 # [UIT 0447] lift options on unless the settings file (or the environment) says otherwise: the launcher's default for
 # them (settings.ini "default = on"; its Off is written as 0, so a player's Off is kept). TOTK_LIFT_SPLIT_HUGE: b8 at
 # Lookout Landing, 78.1 FPS / 8.7% of frames over 16.7 ms with it, 73.5 / 13.5% without.
-LIFT_DEFAULTS = {'TOTK_LIFT_SPLIT_HUGE': '1'}
+# [UIT 0462, 0463] TOTK_LIFT_ABI_FLAGS (only used with TOTK_LIFT_REGCACHE_FLAGS=1; else converted as before) and
+# TOTK_LIFT_NO_ENTRY_CHECK: on by default from test build 5.
+LIFT_DEFAULTS = {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}
 
 
 def lift_options():

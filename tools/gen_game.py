@@ -3,6 +3,7 @@
 usage: python tools/gen_game.py <exefs dir> <output dir>
 Bases must match src/runtime/rt.h (MAIN_BASE, SUBSDK0_BASE, SDK_BASE).
 """
+import os
 import pathlib
 import re
 import subprocess
@@ -76,12 +77,14 @@ def main():
     exefs, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     t0 = time.time()
     procs = []
+    # [UIT 0462] tools/lifter/abi_flags.py: the modules hand each other what their code does with the flags around calls
+    env = dict(os.environ, TOTK_LIFT_ABI_PEERS=','.join(MODULES), TOTK_LIFT_ABI_RUN=f'{time.time_ns()}-{os.getpid()}')
     for name, base in MODULES.items():
         (out / name).mkdir(parents=True, exist_ok=True)
         log = open(out / f'{name}.log', 'w')
         procs.append((name, log, subprocess.Popen(
             [sys.executable, str(ROOT / 'tools/lifter/gen.py'), name, str(exefs / name), hex(base), str(out / name),
-             '--simd', 'c'], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)))
+             '--simd', 'c'], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)))
     watch_progress(out, procs)
     failed = False
     for name, log, p in procs:
