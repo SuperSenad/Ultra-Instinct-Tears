@@ -916,8 +916,8 @@ struct App {
         if (running) { flash("Close the game first"); return false; }
         mini::string tools = join(dir, "tools"), helper = join(tools, script);
         if (!file_exists(helper)) {
-            message(title, mini::string("tools\\") + script + " is not in the game folder. It comes with the source package, so this "
-                    "works in a game folder built from it (with setup.bat).");
+            message(title, "This needs the tools folder that comes with the source package, and this game folder does not have it. "
+                    "It works in a game folder built from that package with setup.bat.");
             return false;
         }
         save_now();
@@ -1473,7 +1473,7 @@ struct App {
         if (side_state == 1) return;
         if (inst.on) { inst_report_now(); return; }   // [UIT 0448] the installer's own report (its logs, no Python needed)
         mini::string helper = join(join(dir, "tools"), "report.py"), err;
-        if (!file_exists(helper)) { flash("tools\\report.py is not in the game folder"); return; }
+        if (!file_exists(helper)) { flash("Making a report needs the tools folder from the source package"); return; }
         side_out = join(join(dir, "logs"), "report-during-task.txt");
         if (!start_process(python_cmd() + " " + quote(helper), dir, side_out, &side_report, &err)) { flash("Could not start the report: " + err); return; }
         side_state = 1, side_zip.clear();

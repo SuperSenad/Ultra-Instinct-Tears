@@ -114,10 +114,34 @@ LiftFeatures parse_lift_features(const mini::string &text) {
     return f;
 }
 
+// [UIT 0466] the scan's note in player words: the launcher's path instead of the script, and no "(s)" plurals
+static mini::string note_words(mini::string n) {
+    static const char *kScript = "run tools/setup.py again";
+    for (size_t at; (at = n.find(kScript)) != mini::string::npos;)
+        n = n.substr(0, at) + "then use About > Rebuild the game" + n.substr(at + SDL_strlen(kScript));
+    for (size_t at; (at = n.find("(s)")) != mini::string::npos;) {
+        // the nearest number among the three words before it decides: "1 looser candidate", "2 looser candidates"
+        bool one = false;
+        size_t end = n.rfind(' ', at);
+        for (int k = 0; k < 3 && end != mini::string::npos && end > 0; k++) {
+            size_t st = n.rfind(' ', end - 1);
+            st = st == mini::string::npos ? 0 : st + 1;
+            mini::string w = n.substr(st, end - st);
+            bool digits = !w.empty();
+            for (char c : w) digits &= c >= '0' && c <= '9';
+            if (digits) { one = w == "1"; break; }
+            if (st == 0) break;
+            end = st - 1;
+        }
+        n = n.substr(0, at) + (one ? "" : "s") + n.substr(at + 3);
+    }
+    return n;
+}
+
 mini::string lift_unavailable(const Setting &s, const LiftFeatures &f) {
     if (s.lift.empty()) return {};
     if (!f.known)
-        return "Unavailable: this build's game code was translated before the feature scan (run tools/setup.py again)";
+        return "Unavailable: this build's game code was prepared before the feature scan. About > Rebuild the game makes it available";
     auto v = f.kv.find(s.lift);
     if (v != f.kv.end() && v->second == "1") return {};
     mini::string note;
@@ -127,9 +151,9 @@ mini::string lift_unavailable(const Setting &s, const LiftFeatures &f) {
         auto p = f.kv.find("shadow_probes");
         if (p != f.kv.end() && !p->second.empty() && p->second != "0")
             return "Not confirmed yet: the scan found " + p->second + " possible places. Play a minute outdoors with "
-                   "Advanced > Troubleshooting > Shadow-size check on, quit, then run tools/setup.py again";
+                   "Advanced > Troubleshooting > Shadow-size check on, quit, then use About > Rebuild the game";
     }
-    return "Unavailable in this build: " + (note.empty() ? mini::string("the game code was not found") : note);
+    return "Unavailable in this build: " + (note.empty() ? mini::string("the game code was not found") : note_words(note));
 }
 
 // ---------------------------------------------------------------- ultrainstincttears.cfg
