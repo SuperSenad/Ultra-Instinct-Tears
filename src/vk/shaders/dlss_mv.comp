@@ -14,6 +14,9 @@
 // used where it differs from the camera motion by more than gclear.w render pixels (moving things); the still world
 // keeps the camera motion. Its encoding (gfit: c = a * motion + b per channel; bit 2: channels z and w; bit 3: the first
 // channel is y motion; gclear.xy a "nothing moved" value when gclear.z > 0.5) was measured in the game, not assumed.
+// [UIT 0473] flags bit 4: the per-draw motion (dmv_redraw.*: 7 the motion, 8 the previous depth, -1 where no draw of
+// this frame paired with last frame's) wins over the game's buffer and the camera wherever a draw wrote it; the reactive
+// hint there compares the previous depth the draw had with last frame's depth where it was.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D depth_tex;
 layout(binding = 1, r32f) uniform readonly image2D prev_depth;
@@ -22,6 +25,8 @@ layout(binding = 3, r32f) uniform writeonly image2D depth_out;
 layout(binding = 4, r16f) uniform writeonly image2D mask_out;
 layout(binding = 5) uniform sampler2D game_mv;
 layout(binding = 6, rg16f) uniform writeonly image2D cam_out;   // [UIT 0465] with bit 1: the camera motion alone (for the check)
+layout(binding = 7, rg16f) uniform readonly image2D draw_mv;    // [UIT 0473] with bit 4
+layout(binding = 8, r32f) uniform readonly image2D draw_pdepth;
 layout(push_constant) uniform P { mat4 reproj; ivec2 size; int prev_valid; int flags; vec2 jitter; vec4 gfit; vec4 gclear; } p;
 
 float lin(float z) { return 1.0 / max(1.0 - z, 1e-7); }
@@ -61,6 +66,24 @@ void main() {
         vec2 gm = vec2((c.x - p.gfit.y) / p.gfit.x, (c.y - p.gfit.w) / p.gfit.z);
         if ((p.flags & 8) != 0) gm = gm.yx;
         if (!clr && !any(isnan(gm)) && !any(isinf(gm)) && distance(gm, m) > p.gclear.w) m = gm;
+    }
+    if ((p.flags & 16) != 0 && z < 1.0) {
+        float pd = imageLoad(draw_pdepth, g).r;
+        if (pd >= 0.0) {
+            m = imageLoad(draw_mv, g).xy;
+            r = 0.0;
+            vec2 puv = uv + m / size;
+            if (p.prev_valid != 0 && all(greaterThanEqual(puv, vec2(0.0))) && all(lessThan(puv, vec2(1.0)))) {
+                float le = lin(pd), best = 1e30;
+                ivec2 pc = ivec2(puv * size);
+                for (int y = -1; y <= 1; y++)
+                    for (int x = -1; x <= 1; x++) {
+                        ivec2 q = clamp(pc + ivec2(x, y), ivec2(0), p.size - 1);
+                        best = min(best, abs(lin(imageLoad(prev_depth, q).r) - le) / le);
+                    }
+                r = clamp((best - 0.04) / 0.06, 0.0, 1.0);
+            }
+        }
     }
     if ((p.flags & 1) != 0) { imageStore(mv_out, g, vec4(clamp(0.5 + m / 32.0, 0.0, 1.0), 0.0, 0.0)); return; }
     imageStore(mv_out, g, vec4(m, 0.0, 0.0));

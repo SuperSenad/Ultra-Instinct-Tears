@@ -133,9 +133,9 @@ int main(void) {
     vkAllocateCommandBuffers(dev, &cai, &cb);
 
     // ---- dlss_mv.comp: the same layout as vkb_dlss.c init_objects (0 and 5 samplers, 1..4 and 6 storage images)
-    VkDescriptorSetLayoutBinding b[7];
-    for (uint32_t i = 0; i < 7; i++) b[i] = (VkDescriptorSetLayoutBinding){i, i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 7, .pBindings = b};
+    VkDescriptorSetLayoutBinding b[9];   // [UIT 0473] 7, 8: the per-draw motion (flag 16, not set here)
+    for (uint32_t i = 0; i < 9; i++) b[i] = (VkDescriptorSetLayoutBinding){i, i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 9, .pBindings = b};
     VkDescriptorSetLayout dsl; vkCreateDescriptorSetLayout(dev, &di, NULL, &dsl);
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mv_push)};
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
@@ -187,13 +187,13 @@ int main(void) {
     static float out[W * H * 2];
     for (int test = 0; test < 3; test++) {
         img_t *gm = test == 0 ? &depth : test == 1 ? &game2 : &game4;
-        VkDescriptorImageInfo ii[7] = {{samp, depth.view, VK_IMAGE_LAYOUT_GENERAL}, {0, prevd.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mv.view, VK_IMAGE_LAYOUT_GENERAL},
+        VkDescriptorImageInfo ii[9] = {{samp, depth.view, VK_IMAGE_LAYOUT_GENERAL}, {0, prevd.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mv.view, VK_IMAGE_LAYOUT_GENERAL},
                                        {0, dout.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mask.view, VK_IMAGE_LAYOUT_GENERAL}, {samp, gm->view, VK_IMAGE_LAYOUT_GENERAL},
-                                       {0, cam.view, VK_IMAGE_LAYOUT_GENERAL}};
-        VkWriteDescriptorSet w[7];
-        for (uint32_t i = 0; i < 7; i++) w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+                                       {0, cam.view, VK_IMAGE_LAYOUT_GENERAL}, {0, cam.view, VK_IMAGE_LAYOUT_GENERAL}, {0, prevd.view, VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet w[9];
+        for (uint32_t i = 0; i < 9; i++) w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
             .descriptorType = b[i].descriptorType, .pImageInfo = &ii[i]};
-        vkUpdateDescriptorSets(dev, 7, w, 0, NULL);
+        vkUpdateDescriptorSets(dev, 9, w, 0, NULL);
         mv_push p; memset(&p, 0, sizeof p);
         for (int i = 0; i < 4; i++) p.reproj[i * 5] = 1;
         p.reproj[12] = 0.1f;   // column-major: x += 0.1 * w
@@ -293,13 +293,13 @@ int main(void) {
             for (int i = 0; i < 4; i++) p.reproj[i * 5] = 1;
             p.reproj[8] = kx; p.reproj[9] = ky; p.reproj[12] = tx;   // column 2 (z) rows 0, 1; column 3 row 0
             p.size[0] = W; p.size[1] = H; p.prev_valid = 1;
-            VkDescriptorImageInfo ii[7] = {{samp, depth.view, VK_IMAGE_LAYOUT_GENERAL}, {0, prevd.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mv.view, VK_IMAGE_LAYOUT_GENERAL},
+            VkDescriptorImageInfo ii[9] = {{samp, depth.view, VK_IMAGE_LAYOUT_GENERAL}, {0, prevd.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mv.view, VK_IMAGE_LAYOUT_GENERAL},
                                            {0, dout.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mask.view, VK_IMAGE_LAYOUT_GENERAL}, {samp, depth.view, VK_IMAGE_LAYOUT_GENERAL},
-                                           {0, cam.view, VK_IMAGE_LAYOUT_GENERAL}};
-            VkWriteDescriptorSet w[7];
-            for (uint32_t i = 0; i < 7; i++) w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+                                           {0, cam.view, VK_IMAGE_LAYOUT_GENERAL}, {0, cam.view, VK_IMAGE_LAYOUT_GENERAL}, {0, prevd.view, VK_IMAGE_LAYOUT_GENERAL}};
+            VkWriteDescriptorSet w[9];
+            for (uint32_t i = 0; i < 9; i++) w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
                 .descriptorType = b[i].descriptorType, .pImageInfo = &ii[i]};
-            vkUpdateDescriptorSets(dev, 7, w, 0, NULL);
+            vkUpdateDescriptorSets(dev, 9, w, 0, NULL);
             begin();
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, mvp);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, NULL);

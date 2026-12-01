@@ -308,6 +308,7 @@ static int create_device(void) {
     vk.vkGetPhysicalDeviceFeatures2(vkc.gpu, &f2);
     vkc.has_aniso = f2.features.samplerAnisotropy;   // [UIT 0066] (all supported core features are enabled below)
     vkc.has_wide_lines = f2.features.wideLines;   // [UIT 0203]
+    vkc.has_pos_store = f12.bufferDeviceAddress && f2.features.vertexPipelineStoresAndAtomics;   // [UIT 0473]
     vkc.has_pv_last = fpv.provokingVertexLast;   // [UIT 0205] (stays 0 when the extension is not available: not chained)
     // [UIT 0352] translated compute shaders that store to an image of unknown format declare this capability
     if (!f2.features.shaderStorageImageWriteWithoutFormat) LOG("no shaderStorageImageWriteWithoutFormat: shaders storing to images of unknown format may fail");

@@ -1395,6 +1395,51 @@ static void depth_bias_units(float *units, float *as_depth) {
 // DLSS (vkb_dlss.c): the draw's part. role 1: the walk, 0: a chunk's recording, 2: both. 1: the draw was replaced.
 static __thread int g_dl_jit;
 static __thread float g_dl_jx, g_dl_jy;
+// [UIT 0473] TOTK_DLSS_DRAW_MV: the walk's part for a jittered draw (vkb_dlss.c vkb_dmv_walk): what identifies it, what
+// its vertex indices can reach, and how it was drawn (the viewport as set_dynamic_state sets it, with the jitter).
+static VkPrimitiveTopology topology(int prim, int *ok);
+static int strip_topology(VkPrimitiveTopology t);
+static int vkb_restart_mode(void);
+static void dmv_walk(const uint8_t *a, int indexed) {
+    const vkb_shader *vs = S.sh[0], *fs = S.sh[1];
+    if (!vs || !vs->pos_store || S.nvp != 1 || S.raster_discard) return;
+    const p_draw_idx *di = (const p_draw_idx *)a;
+    const p_draw *dr = (const p_draw *)a;
+    int ok;
+    VkPrimitiveTopology topo = topology(indexed ? di->prim : dr->prim, &ok);
+    if (!ok || (topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)) return;
+    vkb_dmv_draw d = {.vs = (uint64_t)(uintptr_t)vs, .fs = (uint64_t)(uintptr_t)fs, .vbuf0 = S.vbuf[0].address, .topo = (int32_t)topo};
+    if (indexed) {
+        if (di->count <= 0 || di->itype < 0 || di->itype > 2) return;
+        d.ibuf = di->ibuf; d.count = (uint32_t)di->count; d.itype = (uint32_t)di->itype; d.first = di->base_vertex;
+        d.base_instance = (uint32_t)di->base_instance; d.ninst = di->instances > 0 ? (uint32_t)di->instances : 1;
+    } else {
+        if (dr->count <= 0) return;
+        d.count = (uint32_t)dr->count; d.itype = 3; d.first = dr->first;
+        d.base_instance = (uint32_t)dr->base_instance; d.ninst = dr->instances > 0 ? (uint32_t)dr->instances : 1;
+    }
+    uint64_t elems = 0;   // the per-vertex streams the shader reads: no vertex index past their end
+    for (int i = 0; i < S.nvattr && i < 16; i++) {
+        va_st at;
+        memcpy(&at, &S.vattr[i], sizeof at);
+        if (!at.fmt || !(vs->in_mask >> i & 1) || at.stream >= 16) continue;
+        const vs_st *st = &S.vstream[at.stream];
+        if (st->divisor || !st->stride) continue;
+        uint64_t n = S.vbuf[at.stream].size / st->stride;
+        if (!elems || n < elems) elems = n;
+    }
+    d.vb_elems = elems > 0xffffffffu ? 0xffffffffu : (uint32_t)elems;
+    d.restart = vkb_restart_for(vkb_restart_mode(), strip_topology(topo), S.restart_set, S.restart_on);
+    const float *v = S.vp[0];
+    float vp[6] = {v[0], v[1], v[2], v[3], v[4], v[5]};
+    if (S.has_dr) { vp[4] = S.dr[0]; vp[5] = S.dr[1]; }
+    if (vp[2] <= 0) vp[2] = 1;
+    if (vp[3] == 0) vp[3] = 1;
+    vp[0] += S.dl.jx; vp[1] += S.dl.jy;   // as set_dynamic_state: the jitter, then the flip
+    vp[1] += vp[3]; vp[3] = -vp[3];
+    memcpy(d.vp, vp, sizeof vp);
+    vkb_dmv_walk(&S.dl, a, &d);
+}
 static int dl_draw(const uint8_t *a, int indexed, int role) {
     g_dl_jit = 0;
     if (!vkb_dl_on()) return 0;
@@ -1419,7 +1464,9 @@ static int dl_draw(const uint8_t *a, int indexed, int role) {
     }
     d.cam = S.ubo[0][1];
     if (vkb_dl_draw(&S.dl, &d)) return 1;
-    if (role != 1 && vkb_dl_jittered(&S.dl, rt, d.count)) { g_dl_jit = 1; g_dl_jx = S.dl.jx; g_dl_jy = S.dl.jy; }
+    int jit = vkb_dl_jittered(&S.dl, rt, d.count);
+    if (role != 1 && jit) { g_dl_jit = 1; g_dl_jx = S.dl.jx; g_dl_jy = S.dl.jy; }
+    if (role != 0 && jit && S.dl.dmv_stamp) dmv_walk(a, indexed);   // [UIT 0473]
     return 0;
 }
 
@@ -3012,6 +3059,11 @@ void vkb_draw(const uint8_t *a, int indexed) {
     set_vertex_input(cb, int_inputs);
     vfetch_check(vs, indexed, di, dr);   // [UIT 0337]
     uint32_t inst = indexed ? (uint32_t)(di->instances ? di->instances : 1) : (uint32_t)(dr->instances ? dr->instances : 1);
+    if (vkb_dmv_on()) {   // [UIT 0473] the shaders read these whenever the setting is on (zeros: no position store)
+        uint32_t pc[8];
+        vkb_dmv_push(&S.dl, a, pc);
+        vk.vkCmdPushConstants(cb, vkb_pipeline_layout(0), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+    }
     vkb_checkpoint(indexed ? "draw indexed" : "draw", vs->key, fs ? fs->key : NULL);
     vkb_passprof_note(fs ? fs->key : vs->key);
     if (indexed) {

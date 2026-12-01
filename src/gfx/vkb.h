@@ -335,6 +335,7 @@ VkImageLayout vkb_layout(vkb_image *im);              // its layout as recorded 
 typedef struct {
     int gb_seen, has_gdepth, has_comp, jit_on; float jx, jy; tex_t gdepth, comp;
     int ncand; tex_t cand[6];    // [UIT 0464] this frame's render targets that could hold motion (vkb_mvfit.h)
+    uint32_t dmv_stamp;          // [UIT 0473] this frame's per-draw motion stamp (0: none this frame)
 } vkb_dl_state;
 typedef struct {
     int role;                    // 1: the walk (vkb_draw_prescan), 0: a chunk's recording, 2: both (one thread)
@@ -355,4 +356,19 @@ int vkb_dl_easu(const char *key);            // the game's upscale shader: 2 HDR
 int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d);   // 1: DLSS replaced this draw (skip it)
 int vkb_dl_jittered(const vkb_dl_state *st, const p_set_rt *rt, int count);   // jitter this draw's viewport
 void vkb_dl_failed(void);
+// [UIT 0473] TOTK_DLSS_DRAW_MV (vkb_dlss.c, vkb_dmv.h): motion vectors of each draw. The walk gives each jittered
+// draw whose vertex shader stores its positions a slot (vkb_dmv_walk); every graphics draw then pushes the 32 bytes
+// vkb_dmv_push gives (zeros: no store), as the shaders read them whenever the setting is on.
+int vkb_dmv_on(void);                        // decided once: the setting, DLSS available, the GPU's features
+const VkPushConstantRange *vkb_dmv_push_range(void);   // the graphics layout's push range (NULL when off)
+typedef struct {
+    uint64_t vs, fs, ibuf, vbuf0;            // shader identities, guest addresses (0: none)
+    uint32_t count, itype;                   // indices (itype 0..2: u8, u16, u32) or vertices (itype 3)
+    int32_t first;                           // base vertex (indexed) or first vertex
+    uint32_t base_instance, ninst, vb_elems; // vb_elems: vertices in the per-vertex streams the shader reads (0: unknown)
+    int32_t topo, restart;                   // VkPrimitiveTopology, primitive restart as drawn
+    float vp[6];                             // the viewport as drawn (jittered, flipped: x, y, w, h, min, max)
+} vkb_dmv_draw;
+void vkb_dmv_walk(const vkb_dl_state *st, const uint8_t *a, const vkb_dmv_draw *d);
+void vkb_dmv_push(const vkb_dl_state *st, const uint8_t *a, uint32_t pc[8]);
 void vkb_rec_invalidate(void);               // vkb_draw.c: forget the bound pipeline / sets (foreign commands were recorded)

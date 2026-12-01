@@ -69,6 +69,7 @@ typedef struct {
     VkPhysicalDeviceDescriptorBufferPropertiesEXT db;   // VK_EXT_descriptor_buffer: descriptor sizes, alignment, ranges
     int has_aniso;           // [UIT 0066] the samplerAnisotropy feature (enabled when supported)
     int has_wide_lines;      // [UIT 0203] the wideLines feature (enabled when supported); range: props.limits.lineWidthRange
+    int has_pos_store;       // [UIT 0473] bufferDeviceAddress + vertexPipelineStoresAndAtomics (TOTK_DLSS_DRAW_MV)
     int has_pv_last;         // [UIT 0205] VK_EXT_provoking_vertex provokingVertexLast (enabled when supported)
     int has_checkpoints;     // TOTK_VK_CHECKPOINTS=1: VK_NV_device_diagnostic_checkpoints (where a lost device stopped)
     // [UIT 0075] the loader entry (src/gfx/vkb_mem.c loads the budget query with it) and VK_EXT_memory_budget (enabled when the GPU

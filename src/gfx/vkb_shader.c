@@ -32,6 +32,8 @@
 static VkDescriptorSetLayout g_layout[2];   // 0 graphics, 1 compute
 static VkPipelineLayout g_playout[2];
 static uint64_t g_layout_fp[2];   // [UIT 0034] the layouts' fingerprint: part of the shader binary cache's key
+static _Atomic uint64_t g_pos_store[2];   // [UIT 0473] vertex shaders given the position store / left as they are
+void vkb_shader_pos_store_stats(uint64_t *given, uint64_t *left) { *given = g_pos_store[0]; *left = g_pos_store[1]; }
 
 static void make_layouts(void) {
     for (int compute = 0; compute < 2; compute++) {
@@ -52,12 +54,15 @@ static void make_layouts(void) {
                 }
         }
         g_layout_fp[compute] = shbin_fnv(b, n * sizeof *b, shbin_fnv(fl, n * sizeof *fl, (uint64_t)vkb_db_on() + 1));   // [UIT 0034] (pointers in b are NULL)
+        const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();   // [UIT 0473] TOTK_DLSS_DRAW_MV only
+        if (pr) g_layout_fp[compute] = shbin_fnv(pr, sizeof *pr, shbin_fnv("UIT-0473", 8, g_layout_fp[compute]));
         VkDescriptorSetLayoutBindingFlagsCreateInfo fi = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
                                                           .bindingCount = n, .pBindingFlags = fl};
         VkDescriptorSetLayoutCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &fi, .bindingCount = n, .pBindings = b};
         if (vkb_db_on()) { ci.pNext = NULL; ci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT; }   // vkb_desc.c
         if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &ci, NULL, &g_layout[compute]), "descriptor set layout")) die("layout");
-        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_layout[compute]};
+        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_layout[compute],
+                                         .pushConstantRangeCount = pr ? 1 : 0, .pPushConstantRanges = pr};
         if (!vk_check(vk.vkCreatePipelineLayout(vkc.device, &pi, NULL, &g_playout[compute]), "pipeline layout")) die("layout");
     }
     if (vkb_db_on()) vkb_db_layouts(g_layout);
@@ -322,6 +327,9 @@ static VkResult create_object_raw(VkShaderStageFlagBits stage, const uint32_t *s
         .nextStage = stage == VK_SHADER_STAGE_VERTEX_BIT ? VK_SHADER_STAGE_FRAGMENT_BIT : 0,
         .codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT, .codeSize = bytes, .pCode = spv, .pName = "main",
         .setLayoutCount = 1, .pSetLayouts = &layout};
+    // [UIT 0473] the vertex push constants of TOTK_DLSS_DRAW_MV: every graphics shader object has the same range
+    const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();
+    if (pr) { ci.pushConstantRangeCount = 1; ci.pPushConstantRanges = pr; }
     pthread_once(&g_bin_once, bin_init);
     if (g_bin_on <= 0) return vk.vkCreateShadersEXT(vkc.device, 1, &ci, NULL, obj);
     // [UIT 0135] binaries made on a device with robust buffer access (TOTK_VK_ROBUST=1) carry the driver's bounds checks
@@ -683,6 +691,18 @@ static int load(vkb_shader *s, const char *key, int nvn_stage, int defer, const 
                 VLOG("[depth compare clamp] %llu shaders so far, %llu compares (this one %.16s: %d)", (unsigned long long)ns,
                      (unsigned long long)nc, key, n);
         }
+    }
+    if (nvn_stage == 0 && vkb_dmv_on()) {   // [UIT 0473] TOTK_DLSS_DRAW_MV: the vertex shader also stores its clip positions
+        uint32_t *c = NULL;
+        size_t cw = 0;
+        if (vkb_spv_pos_store(spv, nspv / 4, &c, &cw)) {
+            free(spv);
+            spv = c;
+            nspv = cw * 4;
+            s->pos_store = 1;
+            atomic_fetch_add_explicit(&g_pos_store[0], 1, memory_order_relaxed);
+        } else if (atomic_fetch_add_explicit(&g_pos_store[1], 1, memory_order_relaxed) < 4)
+            VLOG("[UIT 0473] vertex shader %.16s: its positions are not stored (a form the rewrite does not handle): its draws keep the camera motion", key);
     }
     VkShaderStageFlagBits stage = nvn_stage == 0 ? VK_SHADER_STAGE_VERTEX_BIT : nvn_stage == 1 ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
     if (defer) {   // [UIT 0039] everything but the driver compile: async_compile makes the object

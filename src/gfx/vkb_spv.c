@@ -336,3 +336,234 @@ int vkb_spv_set_local_size(uint32_t *w, size_t nw, const uint32_t sz[3]) {
     w[at + 3] = sz[0]; w[at + 4] = sz[1]; w[at + 5] = sz[2];
     return 1;
 }
+
+// [UIT 0473] TOTK_DLSS_DRAW_MV (vkb_spv.h). The vertex shader stores its final clip position (gl_Position as the shader
+// leaves it: after the translator's z = (z + w) / 2, before the viewport, so without the DLSS jitter, which is a
+// viewport shift) into a buffer given by address in a push constant, one vec4 per vertex and instance of the draw:
+//   push uvec4 a = (address low, address high, span, vlo), uvec4 b = (ilo, ninst, stamp, 0)
+//   d = gl_VertexIndex - vlo, i = gl_InstanceIndex - ilo; if d < span && i < ninst:
+//       buf[1 + i * span + d] = gl_Position; if i == 0: buf[0] = (stamp, span, ninst, stamp) as raw bits
+// span 0 (every draw that is not given a slot) stores nothing. The buffer is reached through a PhysicalStorageBuffer
+// pointer made from the address (VK_KHR_buffer_device_address), so the descriptor layout stays as it is.
+// Written for this port; the idea of capturing each draw's positions comes from the Triforce project's notes.
+enum { OP_CAPABILITY = 17, OP_EXTENSION = 10, OP_TYPE_VOID = 19, OP_TYPE_BOOL = 20, OP_TYPE_STRUCT = 30, OP_TYPE_RUNTIME_ARRAY = 29,
+       OP_MEMBER_DECORATE = 72, OP_RETURN = 253, OP_FUNCTION_END = 56, OP_COMPOSITE_EXTRACT = 81, OP_COMPOSITE_CONSTRUCT = 80,
+       OP_VECTOR_SHUFFLE = 79, OP_ISUB = 130, OP_IADD = 128, OP_IMUL = 132, OP_ULESS_THAN = 176, OP_LOGICAL_AND = 167,
+       OP_SELECTION_MERGE = 247, OP_BRANCH = 249, OP_BRANCH_CONDITIONAL = 250, OP_IEQUAL = 170, OP_COPY_OBJECT = 83 };
+enum { CAP_PSB = 5347, ADDR_PSB64 = 5348, SC_PUSH = 9, SC_PSB = 5349, DEC_BLOCK = 2, DEC_BUILTIN = 11, DEC_OFFSET = 35,
+       DEC_ARRAY_STRIDE = 6, BI_POSITION = 0, BI_VERTEX_INDEX = 42, BI_INSTANCE_INDEX = 43 };
+
+static int pre_type_op(uint32_t op) {   // the sections before types: capabilities .. annotations
+    return op == OP_CAPABILITY || op == OP_EXTENSION || op == OP_EXT_INST_IMPORT || op == OP_MEMORY_MODEL || op == OP_ENTRY_POINT ||
+           op == 16 || op == 331 || (op >= 2 && op <= 7) || op == 330 || (op >= 71 && op <= 75) || op == 332 || op == 5632 || op == 5633;
+}
+static void put_str(words *o, uint32_t op, const char *s) {   // an instruction whose only operand is a literal string
+    size_t n = strlen(s) / 4 + 1;
+    put(o, (uint32_t)(n + 1) << 16 | op);
+    uint32_t w[16] = {0};
+    memcpy(w, s, strlen(s));
+    for (size_t k = 0; k < n; k++) put(o, w[k]);
+}
+
+int vkb_spv_pos_store(const uint32_t *in, size_t nw, uint32_t **out, size_t *outw) {
+    if (nw < 5 || in[0] != 0x07230203) return 0;
+    uint32_t ver = in[1], bound = in[3];
+    uint32_t entry = 0, pos_var = 0, pos_struct = 0, pos_member = 0, vi_var = 0, ii_var = 0;
+    uint32_t t_void = 0, t_bool = 0, t_u32 = 0, t_i32 = 0, t_f32 = 0, t_v4f = 0, t_uv2 = 0, t_uv4 = 0;
+    int has_cap = 0, has_ext = 0, n_entry = 0;
+    size_t first_type = 0, first_fn = 0, after_caps = 0, after_exts = 0, at_u32 = 0, at_f32 = 0;
+    uint32_t *ptr_sc = calloc(bound, sizeof *ptr_sc), *ptr_to = calloc(bound, sizeof *ptr_to), *var_ty = calloc(bound, sizeof *var_ty);
+    if (!ptr_sc || !ptr_to || !var_ty) abort();
+    int ok = 1;
+    for (size_t i = 5; i < nw && ok;) {
+        uint32_t op = in[i] & 0xffff, wc = in[i] >> 16;
+        if (!wc || i + wc > nw) { ok = 0; break; }
+        const uint32_t *a = in + i + 1;
+        if (!after_caps && op != OP_CAPABILITY) after_caps = i;
+        if (!after_exts && op != OP_CAPABILITY && op != OP_EXTENSION) after_exts = i;
+        if (op == OP_CAPABILITY && wc == 2 && a[0] == CAP_PSB) has_cap = 1;
+        else if (op == OP_EXTENSION && wc >= 2 && !strncmp((const char *)a, "SPV_KHR_physical_storage_buffer", (wc - 1) * 4)) has_ext = 1;
+        else if (op == OP_MEMORY_MODEL && wc == 3 && a[0] != 0 && a[0] != ADDR_PSB64) ok = 0;   // Logical (or already PSB64) only
+        else if (op == OP_ENTRY_POINT && wc >= 3) { n_entry++; if (a[0] == 0) entry = a[1]; else ok = 0; }
+        else if (op == OP_DECORATE && wc >= 4 && a[1] == DEC_BUILTIN && a[0] < bound) {
+            if (a[2] == BI_POSITION) pos_var = a[0];
+            else if (a[2] == BI_VERTEX_INDEX) vi_var = a[0];
+            else if (a[2] == BI_INSTANCE_INDEX) ii_var = a[0];
+        } else if (op == OP_MEMBER_DECORATE && wc >= 5 && a[2] == DEC_BUILTIN && a[3] == BI_POSITION) { pos_struct = a[0]; pos_member = a[1]; }
+        else if (op == OP_TYPE_VOID && !t_void) t_void = a[0];
+        else if (op == OP_TYPE_BOOL && !t_bool) t_bool = a[0];
+        else if (op == OP_TYPE_INT && wc == 4 && a[1] == 32) { if (a[2]) { if (!t_i32) t_i32 = a[0]; } else if (!t_u32) { t_u32 = a[0]; at_u32 = i; } }
+        else if (op == OP_TYPE_FLOAT && wc == 3 && a[1] == 32 && !t_f32) { t_f32 = a[0]; at_f32 = i; }
+        else if (op == OP_TYPE_VECTOR && wc == 4) {
+            if (t_f32 && a[1] == t_f32 && a[2] == 4 && !t_v4f) t_v4f = a[0];
+            else if (t_u32 && a[1] == t_u32 && a[2] == 2 && !t_uv2) t_uv2 = a[0];
+            else if (t_u32 && a[1] == t_u32 && a[2] == 4 && !t_uv4) t_uv4 = a[0];
+        } else if (op == OP_TYPE_POINTER && wc == 4 && a[0] < bound) { ptr_sc[a[0]] = a[1]; ptr_to[a[0]] = a[2]; }
+        else if (op == OP_VARIABLE && wc >= 4 && a[1] < bound && a[0] < bound) {
+            var_ty[a[1]] = ptr_to[a[0]];
+            if (a[2] == SC_PUSH) ok = 0;   // a push constant block of its own: not this translation
+        }
+        if (!first_type && !pre_type_op(op)) first_type = i;
+        if (!first_fn && op == OP_FUNCTION) first_fn = i;
+        i += wc;
+    }
+    // the position: an Output vec4 decorated Position, or a member of an Output block (gl_PerVertex)
+    uint32_t pos_block = 0;
+    if (ok && !pos_var && pos_struct) {
+        for (uint32_t id = 1; id < bound; id++) if (var_ty[id] == pos_struct) { pos_block = id; break; }
+        if (!pos_block) ok = 0;
+    } else if (ok && pos_var && (!t_v4f || var_ty[pos_var] != t_v4f)) ok = 0;
+    if (!pos_var && !pos_block) ok = 0;
+    uint32_t vi_ty = vi_var ? var_ty[vi_var] : 0, ii_ty = ii_var ? var_ty[ii_var] : 0;
+    if ((vi_var && ((vi_ty != t_i32 && vi_ty != t_u32) || !vi_ty)) || (ii_var && ((ii_ty != t_i32 && ii_ty != t_u32) || !ii_ty))) ok = 0;
+    if (!ok || n_entry != 1 || !entry || !t_void || !first_type || !first_fn || !after_caps || !after_exts) {
+        free(ptr_sc); free(ptr_to); free(var_ty);
+        return 0;
+    }
+    uint32_t next = bound;
+#define NEWID(v) do { if (!(v)) v = next++; } while (0)
+    uint32_t n_bool = t_bool ? 0 : 1, n_u32 = t_u32 ? 0 : 1, n_f32 = t_f32 ? 0 : 1, n_v4f = t_v4f ? 0 : 1, n_uv2 = t_uv2 ? 0 : 1, n_uv4 = t_uv4 ? 0 : 1;
+    int need_i32 = (!vi_var || !ii_var) && !t_i32;
+    NEWID(t_bool); NEWID(t_u32); NEWID(t_f32); NEWID(t_v4f); NEWID(t_uv2); NEWID(t_uv4);
+    if (need_i32) t_i32 = next++;
+    int new_vi = !vi_var, new_ii = !ii_var;
+    if (new_vi) { vi_var = next++; vi_ty = t_i32; }
+    if (new_ii) { ii_var = next++; ii_ty = t_i32; }
+    uint32_t p_in_i32 = (new_vi || new_ii) ? next++ : 0;
+    uint32_t t_pc = next++, p_pc = next++, v_pc = next++, p_pc_uv4 = next++;
+    uint32_t t_rta = next++, t_pos = next++, p_psb_pos = next++, p_psb_v4 = next++, p_out_v4 = pos_block ? next++ : 0;
+    uint32_t c0 = next++, c1 = next++, cmem = pos_block ? next++ : 0;
+    words o = {0};
+    for (int k = 0; k < 5; k++) put(&o, in[k]);
+    int in_main = 0, rets = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = in[i] & 0xffff, wc = in[i] >> 16;
+        const uint32_t *a = in + i + 1;
+        if (i == after_caps && !has_cap) put_ins(&o, OP_CAPABILITY, 1, (uint32_t[]){CAP_PSB});
+        if (i == after_exts && !has_ext && ver < 0x00010500) put_str(&o, OP_EXTENSION, "SPV_KHR_physical_storage_buffer");
+        if (i == first_type) {   // annotations end here
+            if (new_vi) put_ins(&o, OP_DECORATE, 3, (uint32_t[]){vi_var, DEC_BUILTIN, BI_VERTEX_INDEX});
+            if (new_ii) put_ins(&o, OP_DECORATE, 3, (uint32_t[]){ii_var, DEC_BUILTIN, BI_INSTANCE_INDEX});
+            put_ins(&o, OP_DECORATE, 2, (uint32_t[]){t_pc, DEC_BLOCK});
+            put_ins(&o, OP_MEMBER_DECORATE, 4, (uint32_t[]){t_pc, 0, DEC_OFFSET, 0});
+            put_ins(&o, OP_MEMBER_DECORATE, 4, (uint32_t[]){t_pc, 1, DEC_OFFSET, 16});
+            put_ins(&o, OP_DECORATE, 3, (uint32_t[]){t_rta, DEC_ARRAY_STRIDE, 16});
+            put_ins(&o, OP_DECORATE, 2, (uint32_t[]){t_pos, DEC_BLOCK});
+            put_ins(&o, OP_MEMBER_DECORATE, 4, (uint32_t[]){t_pos, 0, DEC_OFFSET, 0});
+        }
+        // New scalar and vector types go as early as they can: right after the scalar they are made of, else first of
+        // all types. (The integer-input variant, vkb_spv_int_inputs, may reuse the uvec4 for pointers it puts before the
+        // module's first input variable.)
+        if (i == first_type) {
+            if (n_bool) put_ins(&o, OP_TYPE_BOOL, 1, (uint32_t[]){t_bool});
+            if (n_u32) put_ins(&o, OP_TYPE_INT, 3, (uint32_t[]){t_u32, 32, 0});
+            if (need_i32) put_ins(&o, OP_TYPE_INT, 3, (uint32_t[]){t_i32, 32, 1});
+            if (n_f32) put_ins(&o, OP_TYPE_FLOAT, 2, (uint32_t[]){t_f32, 32});
+            if (n_f32 && n_v4f) put_ins(&o, OP_TYPE_VECTOR, 3, (uint32_t[]){t_v4f, t_f32, 4});
+            if (n_u32 && n_uv2) put_ins(&o, OP_TYPE_VECTOR, 3, (uint32_t[]){t_uv2, t_u32, 2});
+            if (n_u32 && n_uv4) put_ins(&o, OP_TYPE_VECTOR, 3, (uint32_t[]){t_uv4, t_u32, 4});
+        }
+        if (i == first_fn) {   // after every type of the module: the rest of what the store needs
+            if (p_in_i32) put_ins(&o, OP_TYPE_POINTER, 3, (uint32_t[]){p_in_i32, SC_INPUT, t_i32});
+            if (new_vi) put_ins(&o, OP_VARIABLE, 3, (uint32_t[]){p_in_i32, vi_var, SC_INPUT});
+            if (new_ii) put_ins(&o, OP_VARIABLE, 3, (uint32_t[]){p_in_i32, ii_var, SC_INPUT});
+            put_ins(&o, OP_TYPE_STRUCT, 3, (uint32_t[]){t_pc, t_uv4, t_uv4});
+            put_ins(&o, OP_TYPE_POINTER, 3, (uint32_t[]){p_pc, SC_PUSH, t_pc});
+            put_ins(&o, OP_VARIABLE, 3, (uint32_t[]){p_pc, v_pc, SC_PUSH});
+            put_ins(&o, OP_TYPE_POINTER, 3, (uint32_t[]){p_pc_uv4, SC_PUSH, t_uv4});
+            put_ins(&o, OP_TYPE_RUNTIME_ARRAY, 2, (uint32_t[]){t_rta, t_v4f});
+            put_ins(&o, OP_TYPE_STRUCT, 2, (uint32_t[]){t_pos, t_rta});
+            put_ins(&o, OP_TYPE_POINTER, 3, (uint32_t[]){p_psb_pos, SC_PSB, t_pos});
+            put_ins(&o, OP_TYPE_POINTER, 3, (uint32_t[]){p_psb_v4, SC_PSB, t_v4f});
+            if (p_out_v4) put_ins(&o, OP_TYPE_POINTER, 3, (uint32_t[]){p_out_v4, SC_OUTPUT, t_v4f});
+            put_ins(&o, OP_CONSTANT, 3, (uint32_t[]){t_u32, c0, 0});
+            put_ins(&o, OP_CONSTANT, 3, (uint32_t[]){t_u32, c1, 1});
+            if (cmem) put_ins(&o, OP_CONSTANT, 3, (uint32_t[]){t_u32, cmem, pos_member});
+        }
+        if (op == OP_MEMORY_MODEL && wc == 3) { put_ins(&o, OP_MEMORY_MODEL, 2, (uint32_t[]){ADDR_PSB64, a[1]}); i += wc; continue; }
+        if (op == OP_ENTRY_POINT && a[1] == entry) {   // the interface: new built-ins; from SPIR-V 1.4 every global used
+            uint32_t extra[3], ne = 0;
+            if (new_vi) extra[ne++] = vi_var;
+            if (new_ii) extra[ne++] = ii_var;
+            if (ver >= 0x00010400) extra[ne++] = v_pc;
+            put(&o, (wc + ne) << 16 | op);
+            for (uint32_t k = 1; k < wc; k++) put(&o, in[i + k]);
+            for (uint32_t k = 0; k < ne; k++) put(&o, extra[k]);
+            i += wc;
+            continue;
+        }
+        if (op == OP_FUNCTION && wc >= 5 && a[1] == entry) in_main = 1;
+        else if (op == OP_FUNCTION_END) in_main = 0;
+        if (in_main && op == OP_RETURN) {
+            uint32_t pa = next++, va = next++, pb = next++, vb = next++, span = next++, vlo = next++, ilo = next++, ninst = next++;
+            uint32_t vir = next++, vi = next++, iir = next++, ii = next++, d = next++, di = next++, k1 = next++, k2 = next++, k = next++;
+            uint32_t lt = next++, lm = next++;
+            put_ins(&o, OP_ACCESS_CHAIN, 4, (uint32_t[]){p_pc_uv4, pa, v_pc, c0});
+            put_ins(&o, OP_LOAD, 3, (uint32_t[]){t_uv4, va, pa});
+            put_ins(&o, OP_ACCESS_CHAIN, 4, (uint32_t[]){p_pc_uv4, pb, v_pc, c1});
+            put_ins(&o, OP_LOAD, 3, (uint32_t[]){t_uv4, vb, pb});
+            put_ins(&o, OP_COMPOSITE_EXTRACT, 4, (uint32_t[]){t_u32, span, va, 2});
+            put_ins(&o, OP_COMPOSITE_EXTRACT, 4, (uint32_t[]){t_u32, vlo, va, 3});
+            put_ins(&o, OP_COMPOSITE_EXTRACT, 4, (uint32_t[]){t_u32, ilo, vb, 0});
+            put_ins(&o, OP_COMPOSITE_EXTRACT, 4, (uint32_t[]){t_u32, ninst, vb, 1});
+            put_ins(&o, OP_LOAD, 3, (uint32_t[]){vi_ty, vir, vi_var});
+            if (vi_ty == t_u32) put_ins(&o, OP_COPY_OBJECT, 3, (uint32_t[]){t_u32, vi, vir}); else put_ins(&o, OP_BITCAST, 3, (uint32_t[]){t_u32, vi, vir});
+            put_ins(&o, OP_LOAD, 3, (uint32_t[]){ii_ty, iir, ii_var});
+            if (ii_ty == t_u32) put_ins(&o, OP_COPY_OBJECT, 3, (uint32_t[]){t_u32, ii, iir}); else put_ins(&o, OP_BITCAST, 3, (uint32_t[]){t_u32, ii, iir});
+            put_ins(&o, OP_ISUB, 4, (uint32_t[]){t_u32, d, vi, vlo});
+            put_ins(&o, OP_ISUB, 4, (uint32_t[]){t_u32, di, ii, ilo});
+            put_ins(&o, OP_ULESS_THAN, 4, (uint32_t[]){t_bool, k1, d, span});
+            put_ins(&o, OP_ULESS_THAN, 4, (uint32_t[]){t_bool, k2, di, ninst});
+            put_ins(&o, OP_LOGICAL_AND, 4, (uint32_t[]){t_bool, k, k1, k2});
+            put_ins(&o, OP_SELECTION_MERGE, 2, (uint32_t[]){lm, 0});
+            put_ins(&o, OP_BRANCH_CONDITIONAL, 3, (uint32_t[]){k, lt, lm});
+            put_ins(&o, OP_LABEL, 1, (uint32_t[]){lt});
+            uint32_t pos = next++, addr = next++, base = next++, m = next++, x0 = next++, x = next++, ep = next++;
+            if (pos_block) {
+                uint32_t pp = next++;
+                put_ins(&o, OP_ACCESS_CHAIN, 4, (uint32_t[]){p_out_v4, pp, pos_block, cmem});
+                put_ins(&o, OP_LOAD, 3, (uint32_t[]){t_v4f, pos, pp});
+            } else put_ins(&o, OP_LOAD, 3, (uint32_t[]){t_v4f, pos, pos_var});
+            put_ins(&o, OP_VECTOR_SHUFFLE, 6, (uint32_t[]){t_uv2, addr, va, va, 0, 1});
+            put_ins(&o, OP_BITCAST, 3, (uint32_t[]){p_psb_pos, base, addr});
+            put_ins(&o, OP_IMUL, 4, (uint32_t[]){t_u32, m, di, span});
+            put_ins(&o, OP_IADD, 4, (uint32_t[]){t_u32, x0, m, d});
+            put_ins(&o, OP_IADD, 4, (uint32_t[]){t_u32, x, x0, c1});
+            put_ins(&o, OP_ACCESS_CHAIN, 5, (uint32_t[]){p_psb_v4, ep, base, c0, x});
+            put_ins(&o, OP_STORE, 4, (uint32_t[]){ep, pos, 2, 16});   // Aligned 16
+            // the stamp: from instance 0's vertices
+            uint32_t z = next++, ht = next++, hm = next++, st = next++, fs = next++, fsp = next++, fni = next++, hv = next++, hp = next++;
+            put_ins(&o, OP_IEQUAL, 4, (uint32_t[]){t_bool, z, di, c0});
+            put_ins(&o, OP_SELECTION_MERGE, 2, (uint32_t[]){hm, 0});
+            put_ins(&o, OP_BRANCH_CONDITIONAL, 3, (uint32_t[]){z, ht, hm});
+            put_ins(&o, OP_LABEL, 1, (uint32_t[]){ht});
+            put_ins(&o, OP_COMPOSITE_EXTRACT, 4, (uint32_t[]){t_u32, st, vb, 2});
+            put_ins(&o, OP_BITCAST, 3, (uint32_t[]){t_f32, fs, st});
+            put_ins(&o, OP_BITCAST, 3, (uint32_t[]){t_f32, fsp, span});
+            put_ins(&o, OP_BITCAST, 3, (uint32_t[]){t_f32, fni, ninst});
+            put_ins(&o, OP_COMPOSITE_CONSTRUCT, 6, (uint32_t[]){t_v4f, hv, fs, fsp, fni, fs});
+            put_ins(&o, OP_ACCESS_CHAIN, 5, (uint32_t[]){p_psb_v4, hp, base, c0, c0});
+            put_ins(&o, OP_STORE, 4, (uint32_t[]){hp, hv, 2, 16});
+            put_ins(&o, OP_BRANCH, 1, (uint32_t[]){hm});
+            put_ins(&o, OP_LABEL, 1, (uint32_t[]){hm});
+            put_ins(&o, OP_BRANCH, 1, (uint32_t[]){lm});
+            put_ins(&o, OP_LABEL, 1, (uint32_t[]){lm});
+            put(&o, in[i]);   // OpReturn
+            rets++;
+            i += wc;
+            continue;
+        }
+        for (uint32_t k = 0; k < wc; k++) put(&o, in[i + k]);
+        if (i == at_f32 && n_v4f) put_ins(&o, OP_TYPE_VECTOR, 3, (uint32_t[]){t_v4f, t_f32, 4});
+        if (i == at_u32 && n_uv2) put_ins(&o, OP_TYPE_VECTOR, 3, (uint32_t[]){t_uv2, t_u32, 2});
+        if (i == at_u32 && n_uv4) put_ins(&o, OP_TYPE_VECTOR, 3, (uint32_t[]){t_uv4, t_u32, 4});
+        i += wc;
+    }
+#undef NEWID
+    free(ptr_sc); free(ptr_to); free(var_ty);
+    if (!rets) { free(o.w); return 0; }
+    o.w[3] = next;
+    *out = o.w;
+    *outw = o.n;
+    return rets;
+}

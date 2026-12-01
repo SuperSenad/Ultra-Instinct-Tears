@@ -116,6 +116,7 @@ typedef struct {
     int jit_on; float jx, jy;                                   // R_GB
     int ok, reset, why; float reproj[16], inv[16], nz, fz, fov; // R_EASU (why: DLR_*, 0 when ok)
     float ejx, ejy;
+    uint32_t dmv_stamp, dmv_n;                                  // [UIT 0473] R_GB: the frame's stamp; R_EASU: and its redraws
 } ring_e;
 static ring_e g_ring[RING];
 static unsigned g_ring_next;
@@ -196,6 +197,7 @@ static int camera_cut(void) {   // more than 8 units or 25 degrees in one frame
 static int jitter_wanted(void) { static int v = -1; if (v < 0) v = env_int("TOTK_DLSS_JITTER", 1) != 0; return v; }
 static float jitter_sign(void) { static int v; if (!v) v = env_int("TOTK_DLSS_JITTER_SIGN", 1) < 0 ? -1 : 1; return (float)v; }
 
+static uint32_t dmv_walk_frame(int jittered);   // [UIT 0473] (below)
 static void walk_gb(const vkb_dl_in *d, ring_e *e) {   // the first G-buffer draw of a frame
     W.gen++;
     float c[84] = {0};
@@ -232,6 +234,7 @@ static void walk_gb(const vkb_dl_in *d, ring_e *e) {   // the first G-buffer dra
         dlm_jitter(W.jit_i, &W.jx, &W.jy);
     } else W.jx = W.jy = 0;
     e->kind = R_GB; e->jit_on = W.jit_now; e->jx = (float)W.jx; e->jy = (float)W.jy;
+    e->dmv_stamp = dmv_walk_frame(W.jit_now);   // [UIT 0473]
 }
 
 static void walk_easu(uint32_t cw, uint32_t ch, uint32_t ow, uint32_t oh, ring_e *e) {
@@ -344,10 +347,11 @@ static int make_img(own_img *t, uint32_t w, uint32_t h, VkFormat f, VkImageUsage
 
 static int init_objects(void) {
     // 0 and 5 ([UIT 0465] the game's motion buffer, else the depth again) sampled, 1..4 and 6 storage images
-    VkDescriptorSetLayoutBinding b[7];
-    for (uint32_t i = 0; i < 7; i++)
+    // [UIT 0473] 7, 8: the per-draw motion and its previous depth (else any images of those formats; flag 16 off)
+    VkDescriptorSetLayoutBinding b[9];
+    for (uint32_t i = 0; i < 9; i++)
         b[i] = (VkDescriptorSetLayoutBinding){i, i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 7, .pBindings = b};
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 9, .pBindings = b};
     if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &di, NULL, &g_dsl), "DLSS set layout")) return 0;
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mv_push)};
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dsl,
@@ -366,7 +370,7 @@ static int init_objects(void) {
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0};
     if (!vk_check(vk.vkCreateSampler(vkc.device, &si, NULL, &g_samp), "DLSS sampler")) return 0;
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS * 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS * 5}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS * 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS * 7}};
     VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS, .poolSizeCount = 2, .pPoolSizes = ps};
     if (!vk_check(vk.vkCreateDescriptorPool(vkc.device, &pi, NULL, &g_pool), "DLSS descriptor pool")) return 0;
     VkDescriptorSetLayout ls[SETS];
@@ -664,6 +668,269 @@ static int easu_site(const vkb_dl_in *d, int images, vkb_image **dst_out, uint32
     return 0;
 }
 
+// ---------------------------------------------------------------- [UIT 0473] per-draw motion (TOTK_DLSS_DRAW_MV)
+// Off by default (Advanced > DLSS internals). With it every game vertex shader is loaded with a store of its final clip
+// positions (vkb_spv_pos_store); the walk gives each draw DLSS jitters a slot in the positions buffer and pairs it with
+// the same draw in the last frame (vkb_dmv.h); at the upscale draw the paired draws are drawn again from the two
+// frames' positions (src/vk/shaders/dmv_redraw.*) into a motion target that dlss_mv.comp prefers to the game's motion
+// buffer ([UIT 0465]) and to the camera motion. Positions are stored before the viewport, so the jitter is not in them.
+//   TOTK_DLSS_DRAW_MV_BUDGET=<MiB>: the positions buffer (both frames; default 64, 8..1024). A draw past it keeps the
+//   camera motion (counted in the 300-frame line of TOTK_DLSS_DEBUG_MV).
+#include "vkb_dmv.h"
+#include "../vk/dmv_spv.h"
+#include "vkb_shader.h"
+
+static atomic_int g_dmv_on = -1;
+static int dmv_env(void) { return env_int("TOTK_DLSS_DRAW_MV", 0) == 1; }
+int vkb_dmv_on(void) {
+    int v = atomic_load(&g_dmv_on);
+    if (v >= 0) return v;
+    int want = dmv_env(), ok = want && vkc.has_pos_store && dlss_available();
+    int expect = -1;
+    if (atomic_compare_exchange_strong(&g_dmv_on, &expect, ok) && want)
+        DLOG("[UIT 0473] TOTK_DLSS_DRAW_MV=1: %s", ok ? "motion vectors of each draw on (vertex shaders store their positions)"
+             : !dlss_available() ? "off: DLSS is not available" : "off: the GPU lacks bufferDeviceAddress or vertexPipelineStoresAndAtomics");
+    return atomic_load(&g_dmv_on);
+}
+static const VkPushConstantRange k_dmv_range = {VK_SHADER_STAGE_VERTEX_BIT, 0, 32};
+const VkPushConstantRange *vkb_dmv_push_range(void) { return vkb_dmv_on() ? &k_dmv_range : NULL; }
+
+enum { DMV_PD = 16384 };
+typedef struct { _Atomic(const uint8_t *) a; _Atomic uint32_t stamp; uint32_t pc[8]; } dmv_pd;   // payload -> push
+typedef struct { vkb_dmv_draw d; uint32_t off, prev, span, vlo, ilo, ninst, stamp; } dmv_rd;    // a draw to draw again
+typedef struct { uint32_t cur[2], prev[2], r[4], s[4]; float v[4], d[4]; } dmv_rpush;   // dmv_redraw.vert
+_Static_assert(sizeof(dmv_rpush) == 80, "dmv_redraw push constants");
+static struct {
+    pthread_mutex_t mu;
+    dmv_state *s;                        // the walk's (one thread)
+    VkBuffer buf; VkDeviceMemory mem; VkDeviceAddress addr; uint64_t bytes;
+    int tried;                           // the buffer: 0 not tried, 1 made, -1 failed (the walk)
+    atomic_int made;                     // the buffer is there (the recording reads this)
+    atomic_int zeroed;                   // the recording cleared it (headers 0): the walk may hand out slots
+    dmv_pd pd[2][DMV_PD];                // [stamp & 1]
+    dmv_rd rd[2][DMV_MAX_DRAWS]; uint32_t nrd[2];
+    // the redraw (recording, under g_mu)
+    int ready; VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe; VkDescriptorPool pool; VkDescriptorSet sets[SETS]; unsigned set_i;
+    own_img mv, pd_img; int imgs_new;
+    // statistics (TOTK_DLSS_DEBUG_MV, every 300 frames)
+    unsigned frames; uint64_t redrawn, no_index;
+} D = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static uint32_t pd_hash(const uint8_t *a) { uint64_t h = dmv_mix(7, (uint64_t)(uintptr_t)a); return (uint32_t)h & (DMV_PD - 1); }
+
+static int dmv_buffer(void) {   // the walk: the positions buffer, made once (cleared by the next recording of the upscale)
+    if (D.tried) return D.tried > 0;
+    D.tried = -1;
+    int mib = env_int("TOTK_DLSS_DRAW_MV_BUDGET", 64);
+    if (mib < 8) mib = 8;
+    if (mib > 1024) mib = 1024;
+    D.bytes = (uint64_t)mib << 20;
+    D.s = calloc(1, sizeof *D.s);
+    if (!D.s) return 0;
+    dmv_init(D.s, (uint32_t)(D.bytes / 32));   // vec4 per half
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = D.bytes,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    if (!vk_check(vk.vkCreateBuffer(vkc.device, &bi, NULL, &D.buf), "per-draw motion buffer")) { D.buf = VK_NULL_HANDLE; return 0; }
+    VkMemoryRequirements req;
+    vk.vkGetBufferMemoryRequirements(vkc.device, D.buf, &req);
+    VkMemoryAllocateFlagsInfo fi = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, .allocationSize = req.size,
+                               .memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    if (ai.memoryTypeIndex == UINT32_MAX || !vk_check(vk.vkAllocateMemory(vkc.device, &ai, NULL, &D.mem), "per-draw motion memory")) {
+        vk.vkDestroyBuffer(vkc.device, D.buf, NULL); D.buf = VK_NULL_HANDLE; return 0;
+    }
+    vk.vkBindBufferMemory(vkc.device, D.buf, D.mem, 0);
+    VkBufferDeviceAddressInfo dai = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = D.buf};
+    D.addr = vk.vkGetBufferDeviceAddress(vkc.device, &dai);
+    if (!D.addr) return 0;
+    uint64_t given, left;
+    vkb_shader_pos_store_stats(&given, &left);
+    DLOG("[UIT 0473] per-draw motion: positions buffer %d MiB (%u vertices a frame); vertex shaders with the store so far %llu, "
+         "without %llu", mib, D.s->cap, (unsigned long long)given, (unsigned long long)left);
+    D.tried = 1;
+    atomic_store(&D.made, 1);
+    return 1;
+}
+
+// the walk, at the first G-buffer draw of a frame: a new stamp when this frame is jittered (0: no per-draw motion)
+static uint32_t dmv_walk_frame(int jittered) {
+    if (!vkb_dmv_on()) return 0;
+    if (!jittered || !dmv_buffer() || !atomic_load(&D.zeroed)) { if (D.s) dmv_forget(D.s); return 0; }
+    dmv_frame_begin(D.s);
+    D.nrd[D.s->stamp & 1] = 0;
+    if (debug_mv() && ++D.frames >= 300) {
+        dmv_state *s = D.s;
+        DLOG("[debug-mv] per-draw motion, %u frames: %llu candidate draws, %llu with a slot (pairs: key 1 %llu, key 2 %llu, none %llu), "
+             "no slot: budget %llu, unbounded %llu, too many %llu; %.0f vertices a frame; drawn again %llu, index buffer not found %llu",
+             D.frames, (unsigned long long)s->n_cand, (unsigned long long)s->n_slot, (unsigned long long)s->n_k1, (unsigned long long)s->n_k2,
+             (unsigned long long)s->n_none, (unsigned long long)s->n_budget, (unsigned long long)s->n_span, (unsigned long long)s->n_draws_full,
+             (double)s->verts / D.frames, (unsigned long long)D.redrawn, (unsigned long long)D.no_index);
+        s->n_cand = s->n_slot = s->n_k1 = s->n_k2 = s->n_none = s->n_budget = s->n_span = s->n_draws_full = s->verts = 0;
+        D.frames = 0; D.redrawn = D.no_index = 0;
+    }
+    return D.s->stamp;
+}
+
+void vkb_dmv_walk(const vkb_dl_state *st, const uint8_t *a, const vkb_dmv_draw *d) {
+    if (!st->dmv_stamp || !D.s || st->dmv_stamp != D.s->stamp) return;
+    dmv_in in = {.vs = d->vs, .fs = d->fs, .ibuf = d->ibuf, .vbuf0 = d->vbuf0, .count = d->count, .itype = d->itype,
+                 .first = d->first, .base_instance = d->base_instance, .ninst = d->ninst, .vb_elems = d->vb_elems};
+    dmv_out o;
+    if (!dmv_assign(D.s, &in, &o)) return;
+    uint32_t par = D.s->stamp & 1;
+    uint64_t ad = D.addr + (uint64_t)o.off * 16;
+    dmv_pd *t = D.pd[par];
+    for (uint32_t i = pd_hash(a), n = 0; n < 64; i = (i + 1) & (DMV_PD - 1), n++) {
+        if (atomic_load_explicit(&t[i].stamp, memory_order_relaxed) == D.s->stamp && atomic_load_explicit(&t[i].a, memory_order_relaxed) != a) continue;
+        atomic_store_explicit(&t[i].stamp, 0, memory_order_relaxed);   // (a reader sees no entry while it is written)
+        uint32_t pc[8] = {(uint32_t)ad, (uint32_t)(ad >> 32), o.span, o.vlo, o.ilo, o.ninst, o.stamp, 0};
+        memcpy(t[i].pc, pc, sizeof pc);
+        atomic_store_explicit(&t[i].a, a, memory_order_relaxed);
+        atomic_store_explicit(&t[i].stamp, D.s->stamp, memory_order_release);
+        break;
+    }
+    if (o.prev != DMV_NONE && D.nrd[par] < DMV_MAX_DRAWS)
+        D.rd[par][D.nrd[par]++] = (dmv_rd){*d, o.off, o.prev, o.span, o.vlo, o.ilo, o.ninst, o.stamp};
+}
+
+// the recording: what a draw pushes (every graphics draw while the setting is on; zeros: no store)
+void vkb_dmv_push(const vkb_dl_state *st, const uint8_t *a, uint32_t pc[8]) {
+    memset(pc, 0, 32);
+    uint32_t stamp = st->dmv_stamp;
+    if (!stamp || !D.addr) return;
+    dmv_pd *t = D.pd[stamp & 1];
+    for (uint32_t i = pd_hash(a), n = 0; n < 64; i = (i + 1) & (DMV_PD - 1), n++) {
+        if (atomic_load_explicit(&t[i].stamp, memory_order_acquire) != stamp) return;
+        if (atomic_load_explicit(&t[i].a, memory_order_relaxed) != a) continue;
+        uint32_t c[8];
+        memcpy(c, t[i].pc, sizeof c);
+        if (atomic_load_explicit(&t[i].stamp, memory_order_acquire) != stamp) return;
+        // whatever happened, never a store outside the buffer
+        uint64_t ad = (uint64_t)c[0] | (uint64_t)c[1] << 32, need = 16 * (1 + (uint64_t)c[2] * c[5]);
+        if (ad < D.addr || ad + need > D.addr + D.bytes || c[6] != stamp) return;
+        memcpy(pc, c, sizeof c);
+        return;
+    }
+}
+
+static int dmv_objects(void) {   // under g_mu
+    if (D.ready) return D.ready > 0;
+    D.ready = -1;
+    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
+    if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &di, NULL, &D.dsl), "per-draw motion set layout")) return 0;
+    VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(dmv_rpush)};
+    VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &D.dsl,
+                                     .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    if (!vk_check(vk.vkCreatePipelineLayout(vkc.device, &li, NULL, &D.pl), "per-draw motion layout")) return 0;
+    VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof dmv_redraw_vert_spv, .pCode = dmv_redraw_vert_spv};
+    VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof dmv_redraw_frag_spv, .pCode = dmv_redraw_frag_spv};
+    VkShaderModule m[2] = {0};
+    if (!vk_check(vk.vkCreateShaderModule(vkc.device, &mv, NULL, &m[0]), "per-draw motion shader") ||
+        !vk_check(vk.vkCreateShaderModule(vkc.device, &mf, NULL, &m[1]), "per-draw motion shader")) {
+        if (m[0]) vk.vkDestroyShaderModule(vkc.device, m[0], NULL);
+        return 0;
+    }
+    VkPipelineShaderStageCreateInfo stg[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = m[0], .pName = "main"},
+                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = m[1], .pName = "main"}};
+    VkPipelineVertexInputStateCreateInfo vis = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ias = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    VkPipelineViewportStateCreateInfo vps = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .cullMode = VK_CULL_MODE_NONE, .lineWidth = 1};
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    // the scene's depth read-only: what is hidden is not shaded (the fragment shader then keeps only the visible surface)
+    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = 1, .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL};
+    VkPipelineColorBlendAttachmentState cba[2] = {{.colorWriteMask = 3}, {.colorWriteMask = 1}};
+    VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 2, .pAttachments = cba};
+    VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE};
+    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 4, .pDynamicStates = dyn};
+    VkFormat cf[2] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R32_SFLOAT};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 2, .pColorAttachmentFormats = cf,
+                                        .depthAttachmentFormat = VK_FORMAT_D32_SFLOAT};
+    VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, .stageCount = 2, .pStages = stg, .pVertexInputState = &vis,
+        .pInputAssemblyState = &ias, .pViewportState = &vps, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
+        .pColorBlendState = &cbs, .pDynamicState = &dys, .layout = D.pl};
+    int ok = vk_check(vk.vkCreateGraphicsPipelines(vkc.device, VK_NULL_HANDLE, 1, &gi, NULL, &D.pipe), "per-draw motion pipeline");
+    vk.vkDestroyShaderModule(vkc.device, m[0], NULL); vk.vkDestroyShaderModule(vkc.device, m[1], NULL);
+    if (!ok) return 0;
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS, .poolSizeCount = 1, .pPoolSizes = &ps};
+    if (!vk_check(vk.vkCreateDescriptorPool(vkc.device, &pi, NULL, &D.pool), "per-draw motion pool")) return 0;
+    VkDescriptorSetLayout ls[SETS];
+    for (int i = 0; i < SETS; i++) ls[i] = D.dsl;
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = D.pool, .descriptorSetCount = SETS, .pSetLayouts = ls};
+    if (!vk_check(vk.vkAllocateDescriptorSets(vkc.device, &ai, D.sets), "per-draw motion sets")) return 0;
+    D.ready = 1;
+    return 1;
+}
+static int dmv_images(uint32_t cw, uint32_t ch) {
+    if (D.mv.img && D.mv.w == cw && D.mv.h == ch) return 1;
+    free_img(&D.mv); free_img(&D.pd_img);
+    const VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (!make_img(&D.mv, cw, ch, VK_FORMAT_R16G16_SFLOAT, u) || !make_img(&D.pd_img, cw, ch, VK_FORMAT_R32_SFLOAT, u)) {
+        free_img(&D.mv); free_img(&D.pd_img);
+        return 0;
+    }
+    D.imgs_new = 1;
+    return 1;
+}
+
+// the recording of the upscale draw, under g_mu, the scene's depth in DEPTH_READ_ONLY_OPTIMAL: the paired draws of
+// this frame drawn again into D.mv / D.pd_img. Returns 1 when the targets hold this frame's per-draw motion.
+static int dmv_redraw(VkCommandBuffer cb, uint32_t stamp, uint32_t n, vkb_image *depth, uint32_t cw, uint32_t ch) {
+    if (!stamp || !D.addr || !dmv_objects() || !dmv_images(cw, ch)) return 0;
+    VkImageView sv = vkb_view(depth, NULL, 0, VK_IMAGE_VIEW_TYPE_2D), av = vkb_view(depth, NULL, 1, VK_IMAGE_VIEW_TYPE_2D);
+    if (!sv || !av) return 0;
+    if (D.imgs_new) { img_barrier(cb, D.mv.img, VK_IMAGE_LAYOUT_UNDEFINED); img_barrier(cb, D.pd_img.img, VK_IMAGE_LAYOUT_UNDEFINED); D.imgs_new = 0; }
+    VkDescriptorSet set = D.sets[D.set_i++ % SETS];
+    VkDescriptorImageInfo ii = {g_samp, sv, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    vk.vkUpdateDescriptorSets(vkc.device, 1, &w, 0, NULL);
+    VkRenderingAttachmentInfo ra[2] = {{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = D.mv.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE},
+                                       {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = D.pd_img.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue.color.float32 = {-1, 0, 0, 0}}};
+    VkRenderingAttachmentInfo rda = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = av, .imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_NONE};
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {cw, ch}}, .layerCount = 1, .colorAttachmentCount = 2,
+                          .pColorAttachments = ra, .pDepthAttachment = &rda};
+    vk.vkCmdBeginRendering(cb, &ri);
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pipe);
+    vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pl, 0, 1, &set, 0, NULL);
+    VkRect2D sc = {{0, 0}, {cw, ch}};
+    vk.vkCmdSetScissor(cb, 0, 1, &sc);
+    const dmv_rd *rd = D.rd[stamp & 1];
+    if (n > DMV_MAX_DRAWS) n = DMV_MAX_DRAWS;
+    uint32_t drawn = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const dmv_rd *r = &rd[i];
+        if (r->stamp != stamp) continue;
+        const vkb_dmv_draw *d = &r->d;
+        if (d->itype < 3) {   // the index buffer as the draw found it (this submission's copy, else the game's memory)
+            uint32_t isz = d->itype == 0 ? 1 : d->itype == 1 ? 2 : 4;
+            VkBuffer ib; VkDeviceSize io;
+            if (!d->ibuf || !(vkb_ucap_range(d->ibuf, (uint64_t)d->count * isz, &ib, &io) || vkb_gpu_addr(d->ibuf, (uint64_t)d->count * isz, &ib, &io))) { D.no_index++; continue; }
+            vk.vkCmdBindIndexBuffer(cb, ib, io, d->itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        }
+        VkViewport vp = {d->vp[0], d->vp[1], d->vp[2], d->vp[3], d->vp[4], d->vp[5]};
+        vk.vkCmdSetViewport(cb, 0, 1, &vp);
+        vk.vkCmdSetPrimitiveTopology(cb, (VkPrimitiveTopology)d->topo);
+        vk.vkCmdSetPrimitiveRestartEnable(cb, d->restart ? VK_TRUE : VK_FALSE);
+        uint64_t ca = D.addr + (uint64_t)r->off * 16, pa = D.addr + (uint64_t)r->prev * 16;
+        dmv_rpush p = {{(uint32_t)ca, (uint32_t)(ca >> 32)}, {(uint32_t)pa, (uint32_t)(pa >> 32)}, {r->span, r->vlo, r->ilo, r->ninst}, {stamp, 0, 0, 0},
+                       {d->vp[2], d->vp[3], 4e-6f, 96}, {d->vp[4], d->vp[5], 0, 0}};
+        vk.vkCmdPushConstants(cb, D.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
+        if (d->itype < 3) vk.vkCmdDrawIndexed(cb, d->count, r->ninst, 0, d->first, d->base_instance);
+        else vk.vkCmdDraw(cb, d->count, r->ninst, (uint32_t)d->first, d->base_instance);
+        drawn++;
+    }
+    vk.vkCmdEndRendering(cb);
+    vkb_rec_invalidate();   // our own pipeline and dynamic state
+    D.redrawn += drawn;
+    return 1;
+}
+
 static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vkb_image *dst, uint32_t cw, uint32_t ch) {
     vkb_image *depth = st->has_gdepth ? vkb_image_of(&st->gdepth) : NULL;
     if (!depth || depth->width < cw || depth->height < ch || depth->format != VK_FORMAT_D32_SFLOAT) return 0;
@@ -680,6 +947,22 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     VkImageView dview = vkb_view(depth, NULL, 0, VK_IMAGE_VIEW_TYPE_2D), cview = vkb_view(color, NULL, 0, VK_IMAGE_VIEW_TYPE_2D);
     if (!dview || !cview) { pthread_mutex_unlock(&g_mu); return 0; }
     vkb_pass_end_r(PE_OTHER);
+    // [UIT 0473] the per-draw motion: the positions buffer cleared once (the walk hands out slots from the next frame on),
+    // then each frame the paired draws drawn again on the scene's depth
+    int dmv = 0;
+    if (vkb_dmv_on() && atomic_load(&D.made)) {
+        if (!atomic_load(&D.zeroed)) {
+            vk.vkCmdFillBuffer(cb, D.buf, 0, VK_WHOLE_SIZE, 0);
+            mem_barrier(cb);
+            atomic_store(&D.zeroed, 1);
+        } else if (e->dmv_stamp && e->dmv_n) {
+            vkb_image_use(cb, depth, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+            mem_barrier(cb);   // the positions the vertex shaders stored
+            dmv = dmv_redraw(cb, e->dmv_stamp, e->dmv_n, depth, cw, ch);
+            mem_barrier(cb);
+        }
+    }
     vkb_image_use(cb, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     vkb_image_use(cb, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     if (g_imgs_new) {
@@ -701,15 +984,16 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     VkDescriptorSet set = g_sets[g_set_i++ % SETS];
     own_img *prev = &g_dc[g_dc_i ^ 1], *cur = &g_dc[g_dc_i];
     g_dc_i ^= 1;
-    VkDescriptorImageInfo ii[7] = {{g_samp, dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, prev->view, VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo ii[9] = {{g_samp, dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, prev->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, g_mv.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, cur->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, g_mask.view, VK_IMAGE_LAYOUT_GENERAL}, {g_samp, gview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, g_mvcam.view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet w[7];
-    for (uint32_t i = 0; i < 7; i++)
+        {VK_NULL_HANDLE, g_mvcam.view, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, dmv ? D.mv.view : g_mvcam.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, dmv ? D.pd_img.view : prev->view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet w[9];
+    for (uint32_t i = 0; i < 9; i++)
         w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
             .descriptorType = i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[i]};
-    vk.vkUpdateDescriptorSets(vkc.device, 7, w, 0, NULL);
+    vk.vkUpdateDescriptorSets(vkc.device, 9, w, 0, NULL);
     mv_push p = {.size = {(int32_t)cw, (int32_t)ch}, .prev_valid = !e->reset, .jitter = {e->ejx, e->ejy}};
     for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) p.reproj[c * 4 + r] = e->reproj[r * 4 + c];   // GLSL mat4: column major
     if (gimg && g_mvcam.w == cw && g_mvcam.h == ch) {   // [UIT 0465]
@@ -717,6 +1001,7 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
         p.gfit[0] = gu.a0; p.gfit[1] = gu.b0; p.gfit[2] = gu.a1; p.gfit[3] = gu.b1;
         p.gclear[0] = gu.clear_x; p.gclear[1] = gu.clear_y; p.gclear[2] = gu.has_clear ? 1.0f : 0.0f; p.gclear[3] = MVF_MERGE_PX;
     }
+    if (dmv) p.flags |= 16;   // [UIT 0473] the per-draw motion first, then the game's (0465), then the camera's
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipe);
     vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &set, 0, NULL);
     vk.vkCmdPushConstants(cb, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
@@ -739,7 +1024,7 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     vkb_rec_invalidate();   // Streamline bound its own pipeline and descriptors
     if (ok && debug_mv() >= 2) {   // the motion vectors as a picture in place of the DLSS output
         mem_barrier(cb);
-        p.flags = 1 | (p.flags & 14);   // the picture shows the motion DLSS got ([UIT 0465] with the game's, when merging)
+        p.flags = 1 | (p.flags & 30);   // the picture shows the motion DLSS got ([UIT 0465] with the game's, when merging)
         vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipe);
         vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &set, 0, NULL);
         vk.vkCmdPushConstants(cb, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
@@ -783,7 +1068,7 @@ int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d) {
             ring_e e = {0};
             if (walk) { walk_gb(d, &e); e.a = d->a; e.gen = W.gen; if (d->role == 1) ring_put(&e); }
             else if (!ring_take(d->a, R_GB, &e)) e.jit_on = 0;
-            st->jit_on = e.jit_on; st->jx = e.jx; st->jy = e.jy;
+            st->jit_on = e.jit_on; st->jx = e.jx; st->jy = e.jy; st->dmv_stamp = e.jit_on ? e.dmv_stamp : 0;
         }
     }
     if (st->gb_seen && !d->easu && mv_check()) mvc_add_targets(st, rt);   // [UIT 0464]
@@ -797,10 +1082,11 @@ int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d) {
         if (!why) walk_easu(cw, ch, ow, oh, &e);
         else { W.prev_ok = 0; W.easu_live = 0; e.why = why; }
         e.a = d->a; e.gen = W.gen; e.kind = R_EASU;
+        if (st->dmv_stamp && D.s && st->dmv_stamp == D.s->stamp) { e.dmv_stamp = st->dmv_stamp; e.dmv_n = D.nrd[st->dmv_stamp & 1]; }   // [UIT 0473]
         if (d->role == 1) ring_put(&e);
         status_line();
     } else if (!ring_take(d->a, R_EASU, &e)) { e.ok = 0; e.why = DLR_UNPAIRED; }
-    st->gb_seen = 0; st->jit_on = 0; st->ncand = 0;
+    st->gb_seen = 0; st->jit_on = 0; st->ncand = 0; st->dmv_stamp = 0;
     if (!rec) return 0;
     int reason = why ? why : !e.ok ? (e.why ? e.why : DLR_UNPAIRED) : !dlss_active() ? DLR_OFF : 0;
     // the walk accepted what the recording cannot do (or the two lost each other): the frame was jittered for nothing, so

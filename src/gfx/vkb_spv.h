@@ -27,3 +27,7 @@ int vkb_spv_dref_clamp(const uint32_t *in, size_t nwords, uint32_t **out, size_t
 // Returns 1 when changed, 0 when it already was sz, -1 when the module has no LocalSize literal (none, or only
 // LocalSizeId) and -2 when a WorkgroupSize built-in overrides it (both left as they are).
 int vkb_spv_set_local_size(uint32_t *w, size_t nwords, const uint32_t sz[3]);
+// [UIT 0473] TOTK_DLSS_DRAW_MV: a vertex module that also stores its final gl_Position, per vertex and instance, at an
+// address given in a 32-byte vertex push constant (layout and rules in vkb_spv.c). *out: a new module (malloc) of
+// *outw words. Returns the number of returns given the store (0: a shape not handled - keep the original).
+int vkb_spv_pos_store(const uint32_t *in, size_t nwords, uint32_t **out, size_t *outw);

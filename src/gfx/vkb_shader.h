@@ -40,6 +40,7 @@ typedef struct {
     uint32_t frag_outputs;               // colour outputs written (bit per target)
     int stores;                          // writes storage buffers or images (later work must wait for it)
     int unsupported;                     // a resource outside the layout: draws with it are skipped
+    int pos_store;                       // [UIT 0473] vertex: stores its clip positions (vkb_spv_pos_store, TOTK_DLSS_DRAW_MV)
     const char *key;                     // SHA-256 key of the translation (traces)
     uint32_t *spv; size_t nspv_words;    // vertex shaders: the module as loaded (bindings rewritten), for variants
     uint32_t in_mask, out_mask;          // input / output locations
@@ -74,4 +75,5 @@ VkShaderEXT vkb_shader_variant(const vkb_shader *vs, uint32_t intmask, uint32_t 
                                uint32_t *int_given, uint32_t *def_given);
 VkDescriptorSetLayout vkb_set_layout(int compute);
 VkPipelineLayout vkb_pipeline_layout(int compute);
+void vkb_shader_pos_store_stats(uint64_t *given, uint64_t *left);   // [UIT 0473] vertex shaders given the store / not
 void vkb_shader_stats(uint64_t *loaded, uint64_t *missing);
