@@ -73,6 +73,7 @@ int mtl_fence_early_on(void) {
 }
 static int fw_times_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_SYNC_LOG") != NULL || mtl_fence_early_on(); return on; }
 int mtl_fence_times(uint64_t f, uint64_t t[FW_T_N]) { return fw_times_on() && fw_times(&g_fw, f, t); }
+int mtl_fence_flags(uint64_t f, uint64_t *fl) { return fw_times_on() && fw_flags(&g_fw, f, fl); }   // [UIT 0469] (hle_nvn.c, the tail frames' waits)
 static __thread uint64_t t_fw_begin;   // [UIT 0442] the submission number when this thread's recording began
 // [UIT 0442] a GPU access to game memory is being recorded (for the submission after the last one committed);
 // [UIT 0449] counted by what it is, for the log line (FWG_*)
@@ -832,8 +833,38 @@ void mtl_wb_held_present(uint64_t present) {   // [UIT 0439] the game thread, af
     wb_held_take(want, 0);
 }
 uint64_t mtl_done(void);
+// [UIT 0468] TOTK_VK_READBACK_RESET_WAIT (vkb_wbreset.h; off by default, only with TOTK_VK_FENCE_EARLY): what each
+// buffer copy back brought (results or zeros), for the early wait's reset test. The in-run A/B (TOTK_AB=fencereset)
+// flips it (vkb_wb_reset_set); the table keeps being filled while it is on.
+#include "vkb_wbreset.h"
+static rst_tab g_rst;
+static pthread_mutex_t g_rst_mu = PTHREAD_MUTEX_INITIALIZER;   // a leaf lock
+static _Atomic int g_rst_want = -1;
+static _Atomic uint64_t g_rst_n[RST_N_WHY];   // the early wait's answers for CPU-written ranges (the log line)
+static int wb_reset_on(void) {
+    int v = atomic_load_explicit(&g_rst_want, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("TOTK_VK_READBACK_RESET_WAIT");
+        int asked = e && e[0] == '1' && !e[1], want = asked && mtl_fence_early_on(), init = -1;
+        if (atomic_compare_exchange_strong(&g_rst_want, &init, want))
+            VLOG("[UIT 0468] TOTK_VK_READBACK_RESET_WAIT %s", want ? "on: an early fence return waits for a buffer copy back the CPU wrote only when the game "
+                 "cleared it to zero after earlier GPU results (or it is unknown); other CPU-written ranges keep the last copy back until the submission retires"
+                 : asked ? "off (it needs TOTK_VK_FENCE_EARLY)" : "off (the default)");
+        v = atomic_load_explicit(&g_rst_want, memory_order_relaxed);
+    }
+    return v;
+}
+int vkb_wb_reset_on(void) { return wb_reset_on(); }
+void vkb_wb_reset_set(int on) { wb_reset_on(); atomic_store(&g_rst_want, on && mtl_fence_early_on() ? 1 : 0); }
+void vkb_wb_reset_stats(uint64_t v[RST_N_WHY]) { for (int i = 0; i < RST_N_WHY; i++) v[i] = atomic_load(&g_rst_n[i]); }
+static void wb_reset_note(const uint64_t *r, int n, const uint8_t *src) {   // the copy backs of a submission, as they land
+    pthread_mutex_lock(&g_rst_mu);
+    for (int k = 0; k < n; k++, r += 4) rst_note(&g_rst, r[0], r[1], src + r[3]);
+    pthread_mutex_unlock(&g_rst_mu);
+}
 static void wb_merge(const uint64_t *r, int n, const uint8_t *src, const wb3_snap *m3, uint64_t frame) {
     int hold = frame && wb_hold_on();
+    if (wb_reset_on()) wb_reset_note(r, n, src);   // [UIT 0468]
     for (int k = 0; k < n; k++, r += 4) {
         if (hold) {   // [UIT 0439] (above)
             int gpu_only = !nvn_dirty_since((const void *)(uintptr_t)r[0], r[1], r[2]);
@@ -1734,10 +1765,18 @@ int mtl_fence_early_wait(uint64_t f, uint64_t timeout_ns, int act, int *why) {
         uint64_t sum = held;
         for (int k = 0; ok && k < j->nwb; k += WBN) {   // in groups (fe_wb_ok), the held total carried over
             int n = j->nwb - k < WBN ? j->nwb - k : WBN, ov = 0;
+            int rs = wb_reset_on();
             for (int i = 0; i < n; i++) {
                 const uint64_t *w = j->wb + 4 * (size_t)(k + i);
                 go[i] = !nvn_dirty_since((const void *)(uintptr_t)w[0], w[1], w[2]);
                 len[i] = w[1];
+                if (!go[i] && rs) {   // [UIT 0468] the CPU wrote it: wait only for a reset (vkb_wbreset.h)
+                    pthread_mutex_lock(&g_rst_mu);
+                    int why = rst_rule(&g_rst, w[0], w[1], (const uint8_t *)(uintptr_t)w[0]);
+                    pthread_mutex_unlock(&g_rst_mu);
+                    atomic_fetch_add_explicit(&g_rst_n[why], 1, memory_order_relaxed);
+                    if (why == RST_GO) { go[i] = 1; len[i] = 0; }   // not held: it lands at retirement, merged as before
+                }
                 for (int q = 0; q < j->niw && !ov; q++) {
                     uint64_t a = (uint64_t)(uintptr_t)j->iw[q].storage;
                     ov = a < w[0] + w[1] && w[0] < a + j->iw[q].size;
@@ -3660,7 +3699,7 @@ static void chunk_close(int hidx, const uint8_t *p) {   // the open chunk ends b
 static int early_parts(void);
 // [UIT 0241] TOTK_VK_CHUNK_RAMP (vkb_chunk_ramp.h): with the stream on, the first 6 chunks are cut at 200 draws, the next at
 // 400, then at the usual split
-static int chunk_ramp(void) {
+static int chunk_ramp_cfg(void) {
     static int v = -1;
     if (v < 0) {
         int r = vkb_ramp_parse(getenv("TOTK_VK_CHUNK_RAMP"));
@@ -3673,13 +3712,55 @@ static int chunk_ramp(void) {
     }
     return v;
 }
+// [UIT 0470] the in-run A/B (TOTK_AB=ramp) switches the ramp between submissions: g_ramp_now is this submission's
+// (set with g_pc_now before the walk), g_ramp_want the next ones'
+static _Atomic int g_ramp_want = -1;
+static int g_ramp_now;
+static int chunk_ramp_want(void) {
+    int v = atomic_load_explicit(&g_ramp_want, memory_order_relaxed);
+    if (v < 0) { int init = -1; atomic_compare_exchange_strong(&g_ramp_want, &init, chunk_ramp_cfg()); v = atomic_load(&g_ramp_want); }
+    return v;
+}
+static int chunk_ramp(void) { return g_ramp_now; }
+int vkb_chunk_ramp_on(void) { return chunk_ramp_want() > 0; }
+void vkb_chunk_ramp_set(int on) {
+    int cfg = chunk_ramp_cfg(), r = vkb_ramp_parse(getenv("TOTK_VK_CHUNK_RAMP"));
+    atomic_store(&g_ramp_want, on && g_early_stream && mt_split_draws() ? (cfg ? cfg : r ? r : VKB_RAMP_DEFAULT) : 0);
+}
+// [UIT 0467] TOTK_VK_PASS_PARTS (vkb_passcut.h; off by default): with the stream, chunks are cut at the game's pass ends
+// from 32 draws (the first) / 120 (the others), inside a pass at 512 at most, and parts go from 32 / 120 draws. The
+// setting is read once; the in-run A/B (uit_ab.h, TOTK_AB=passparts) flips it between submissions (vkb_pass_parts_set):
+// g_pc_now is what this submission uses (set by the translation thread before its walk, read by the recording threads
+// only while its parts may be sent).
+#include "vkb_passcut.h"
+_Static_assert(MT_DRAWS == VKB_PC_OLD_RT, "the old cut rule at a target change");
+static _Atomic int g_pc_want = -1;
+static int g_pc_now;
+static int pass_parts_cfg(void) {
+    int v = atomic_load_explicit(&g_pc_want, memory_order_relaxed);
+    if (v < 0) {
+        int want = vkb_pc_parse(getenv("TOTK_VK_PASS_PARTS")), init = -1;
+        early_parts();   // (sets g_early_stream)
+        if (want && !g_early_stream) want = 0;
+        if (atomic_compare_exchange_strong(&g_pc_want, &init, want))
+            VLOG("[UIT 0467] TOTK_VK_PASS_PARTS %s", want ? "on: chunks cut at the game's pass ends (32 draws first, then 120; 512 at most inside a pass), "
+                 "parts from 32 / 120 draws, up to 24 a submission" : vkb_pc_parse(getenv("TOTK_VK_PASS_PARTS")) ? "off (it needs TOTK_VK_EARLY_STREAM)" : "off (the default)");
+        v = atomic_load_explicit(&g_pc_want, memory_order_relaxed);
+    }
+    return v;
+}
+void vkb_pass_parts_set(int on) {   // [UIT 0467] the in-run A/B: from the next submission (only with the stream)
+    pass_parts_cfg();
+    atomic_store_explicit(&g_pc_want, on && g_early_stream ? 1 : 0, memory_order_relaxed);
+}
+int vkb_pass_parts_on(void) { return pass_parts_cfg(); }
 static int walk_op(const uint8_t *p, int hidx) {   // before a command at depth 0: a new chunk at a render target change
     op_hdr h;
     memcpy(&h, p, sizeof h);
     int split = mt_split_draws();
     uint64_t lim = vkb_chunk_limit(g_nch, split, chunk_ramp());   // [UIT 0241] split, or less for the first chunks
-    if (g_nch < MT_MAXCH - 1 && ((h.op == OP_SET_RT && g_mt_draws >= MT_DRAWS) ||
-                                 (split && (h.op == OP_DRAW || h.op == OP_DRAW_IDX) && g_mt_draws >= lim))) {
+    // the old rule (pass parts off): at a target change from MT_DRAWS draws, inside a pass at lim; [UIT 0467] on: vkb_pc_cut
+    if (vkb_pc_cut(g_nch, MT_MAXCH, h.op == OP_SET_RT, h.op == OP_DRAW || h.op == OP_DRAW_IDX, g_mt_draws, g_pc_now, split, lim)) {
         chunk_close(hidx, p);
         chunk_open(hidx, p);
     }
@@ -3785,7 +3866,7 @@ static uint64_t g_early_parts_n, g_early_chunks_n, g_early_ns, g_early_rec_n;   
 // submission is about to take (vkb_subq.h keeps it before that fence's last part); before, it went to the driver here
 // and was skipped while the submit thread still held an earlier submission.
 static void early_try(int wait) {
-    int parts = vkb_ramp_parts(early_parts(), g_early_stream, chunk_ramp());   // [UIT 0241] 6 more parts with the ramp
+    int parts = vkb_pc_parts(g_pc_now, g_early_stream, vkb_ramp_parts(early_parts(), g_early_stream, chunk_ramp()));   // [UIT 0241] 6 more parts with the ramp; [UIT 0467] 24 with pass parts
     if (parts <= 1) return;
     if (!vkb_early_enter(&g_early_gate, wait)) return;
     if (g_early_sent >= parts - 1) { vkb_early_leave(&g_early_gate); return; }
@@ -3795,7 +3876,7 @@ static void early_try(int wait) {
     int nch = g_nch;
     for (int k = 0; k < nch; k++) { done[k] = g_ch[k].done; draws[k] = g_ch[k].draws; }
     pthread_mutex_unlock(&g_mt_mu);
-    int to = g_early_stream ? vkb_early_stream_plan(g_early_next, nch, done, draws, parts, g_early_sent, VKB_EARLY_MIN_DRAWS)
+    int to = g_early_stream ? vkb_early_stream_plan(g_early_next, nch, done, draws, parts, g_early_sent, vkb_pc_min_draws(g_pc_now, g_early_sent, VKB_EARLY_MIN_DRAWS))
                             : vkb_early_plan(g_early_next, nch, done, draws, g_early_total, parts, g_early_sent, VKB_EARLY_MIN_DRAWS);
     if (to <= g_early_next) { vkb_early_leave(&g_early_gate); return; }
     uint64_t t0 = runtime_now_ns();
@@ -3867,6 +3948,8 @@ void vkb_mt_submit(const uint64_t *h, int n) {   // after mtl_sub_begin and the 
     }
     g_mt_h = h; g_mt_n = n;
     pthread_mutex_lock(&g_mt_mu);
+    g_pc_now = pass_parts_cfg();   // [UIT 0467] this submission's cut rule (published to the recording threads by g_mt_mu)
+    g_ramp_now = chunk_ramp_want();   // [UIT 0470]
     g_mt_avail = g_mt_next = g_mt_done = 0;
     g_nch = 0;
     pthread_mutex_unlock(&g_mt_mu);

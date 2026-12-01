@@ -696,6 +696,7 @@ int mtl_fence_early_on(void);
 int mtl_fence_early_wait(uint64_t f, uint64_t timeout_ns, int act, int *why);
 void mtl_fence_early_stats(uint64_t v[15]);
 _Atomic uint64_t g_fe_n, g_fe_early, g_fe_early_vis, g_fe_poll, g_fe_why[FE_N + 1], g_fe_save_ns, g_fe_save_n, g_fe_long, g_fe_long_fixed;
+static _Atomic int g_ab_fence_off;   // [UIT 0470] TOTK_AB=fence: 1 in the phases where the early return is off (full waits)
 static int gpu_fence_wait(uint64_t f, uint64_t timeout_ns, int fe) {   // fe: 0 plain, 1 the rules asked (logged), 2 they apply
     t_fw_f = f; t_fe_why = FE_N; t_fe_early = 0;
     if (fe && f) {
@@ -754,6 +755,17 @@ static void fw_note(uint64_t t0, uint64_t t1, uint64_t tx, uint64_t f) {
     for (int i = 0; i < FW_SEG_N; i++) { atomic_fetch_add_explicit(&g_fw_seg_ns[i], seg[i], memory_order_relaxed); if (seg[i] > seg[big]) big = i; }
     atomic_fetch_add_explicit(&g_fw_crit[big], 1, memory_order_relaxed);
 }
+/* [UIT 0469] TOTK_SYNC_LOG: each blocked fence wait also goes to its frame with the rule's answer and its submission's
+   flags (vkb_ftail.h); hitch_end puts the frame in its band once its length is known. Under g_hw_mu (blocked waits only). */
+#include "vkb_ftail.h"
+int mtl_fence_flags(uint64_t f, uint64_t *fl);   // backend_vk.c
+static ft_frame g_ftf[HWN];
+static ft_win g_ftw;
+static void ft_note(uint64_t d, uint64_t f) {
+    uint64_t fl = 0, fr = g_frame;
+    int have = f && mtl_fence_flags(f, &fl);
+    pthread_mutex_lock(&g_hw_mu); ft_frame_add(&g_ftf[fr % HWN], fr, d, t_fe_why, have, fl); pthread_mutex_unlock(&g_hw_mu);
+}
 static int synclog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_SYNC_LOG") != NULL; return on; }
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     NVN_BLOCKING();
@@ -764,7 +776,7 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     uint64_t lag = 0;
     if (lg) { int t2; uint64_t newest = tok ? fence_now(&t2) : mtl_last_fence(); lag = newest > o->fence ? newest - o->fence : 0;
               atomic_fetch_add(&g_sw_calls[k], 1); if (!lag) atomic_fetch_add(&g_sw_newest[k], 1); }
-    int fe = k ? 0 : mtl_fence_early_on() ? 2 : lg ? 1 : 0;   // [UIT 0449] fence syncs only (not the window's)
+    int fe = k ? 0 : mtl_fence_early_on() ? (atomic_load_explicit(&g_ab_fence_off, memory_order_relaxed) ? 1 : 2) : lg ? 1 : 0;   // [UIT 0449] fence syncs only (not the window's); [UIT 0470] the A/B's full-wait phases
     if (tok ? fence_wait(o->fence, 0, fe) : gpu_fence_wait(o->fence, 0, fe)) { survey_after_wait(s); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = lg ? now_ns() : 0;
     totk_tl(TL_WAIT_IN, o->fence, o->fence == mtl_last_fence());
@@ -780,7 +792,8 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     if (lg) { uint64_t t1 = now_ns(), d = t1 - t0; atomic_fetch_add(&g_sw_blocked[k], 1); atomic_fetch_add(&g_sw_ns[k], d);
               if (!k && ok) { uint64_t tx = tok ? t0 + t_fw_x_ns : t0;
                               fw_note(t0, t1, tx, t_fw_f);   // [UIT 0441]
-                              fe_note(t0, t1, tx, fe == 2); }   // [UIT 0449]
+                              fe_note(t0, t1, tx, fe == 2);   // [UIT 0449]
+                              ft_note(d, t_fw_f); }   // [UIT 0469]
               if (d > 4000000ull) atomic_fetch_add(&g_sw_long[k], 1);
               if (!lag) atomic_fetch_add(&g_sw_bnewest[k], 1);
               atomic_fetch_add(&g_sw_lag[k], lag);
@@ -2872,6 +2885,7 @@ static void hitch_end(uint64_t f, double gpu, const lf_rec *r) {
         h->fl_n = w->long_n[0] + w->long_n[1] + w->long_n[2];
         h->fl_ms = (float)(w->long_ns / 1e6); h->fl_who = w->long_who; h->fl_rec = w->long_rec; memcpy(h->fl_seg, w->long_seg, sizeof h->fl_seg);
     }
+    ft_frame_end(&g_ftw, f, h->fr, &g_ftf[f % HWN]);   // [UIT 0469]
     pthread_mutex_unlock(&g_hw_mu);
     uit_h_frame(&g_hs, h);
     if (g_hs.w_frames >= 300) {
@@ -2882,6 +2896,8 @@ static void hitch_end(uint64_t f, double gpu, const lf_rec *r) {
             for (int i = 0; i < n; i++) { char tg[8]; snprintf(tg, sizeof tg, "w%d", i + 1); uit_h_fmt_rec(top[i], tg, b, (int)sizeof b); LOG("%s", b); }
         }
         uit_h_window_reset(&g_hs);
+        for (int band = 0; band < FT_BANDS; band++) if (ft_fmt(&g_ftw, band, f, b, (int)sizeof b)) LOG("[nvn] %s", b);   // [UIT 0469]
+        memset(&g_ftw, 0, sizeof g_ftw);
         static unsigned nw;
         if (++nw % 10 == 0 && g_hs.ntop) {
             LOG("[hitch] run through frame %llu: %llu of %llu frames over 16.7 ms; the worst %d:", (unsigned long long)f,
@@ -3005,6 +3021,12 @@ static void tsummary(uint64_t frame) {
                     frame, db[2] / 1048576.0 / nf, db[3] / nf, db[4] / 1e6 / nf, db[5] / nf, db[6] / 1048576.0 / nf, db[7] / nf, db[8] / nf, db[9] / nf,
                     db[10] / nf, db[11] / nf, db[12] / nf, db[13] / nf, db[14] / nf,
                     on ? "" : " (switch off: pool copies read game memory on the GPU, as before)"); } }
+        { static uint64_t pr[4]; uint64_t v[4]; void vkb_wb_reset_stats(uint64_t[4]); int vkb_wb_reset_on(void); vkb_wb_reset_stats(v);   // [UIT 0468]
+          if (vkb_wb_reset_on() || memcmp(v, pr, sizeof pr))
+              LOG("[nvn] [UIT 0468] early fence returns, buffer copy backs the CPU wrote, through frame %llu: kept the last copy back %llu, waited for a reset "
+                  "(cleared to zero after GPU results) %llu, waited because unknown %llu, waited because large %llu", frame,
+                  (unsigned long long)(v[0] - pr[0]), (unsigned long long)(v[1] - pr[1]), (unsigned long long)(v[2] - pr[2]), (unsigned long long)(v[3] - pr[3]));
+          memcpy(pr, v, sizeof pr); }
         { static uint64_t pv[6]; uint64_t v[6]; void mtl_blit_stats(uint64_t[6]); mtl_blit_stats(v);
           if (pf && frame > pf) { double nf = (double)(frame - pf);
             LOG("[nvn] copy encoders through frame %llu: %.1f/frame (%.1f interrupted render passes); uniform updates %.1f (%.1f interrupted), buffer copies %.1f (%.1f interrupted)", frame,
@@ -3307,6 +3329,75 @@ static void present_exec(win_t *o, int idx, double period, const int crop[4], ui
     if (frame) mtl_set_frame(frame);
     gfx_leave();
 }
+/* [UIT 0470] TOTK_AB: the in-run A/B (uit_ab.h), driven here at each present on the frame thread: it switches one
+   setting between phases (each where it is read: the next submission, the next call, the next fence wait), one log
+   line a phase, the summary at the end and on F7 (window_sdl.c log_mark -> uit_ab_mark). */
+#include "uit_ab.h"
+void vkb_pass_parts_set(int on); int vkb_pass_parts_on(void); void vkb_chunk_ramp_set(int on); int vkb_chunk_ramp_on(void);
+void vkb_wb_reset_set(int on); int vkb_wb_reset_on(void);
+void runtime_thread_waits(uint64_t v[8]);   // src/host/threads.c (the calling thread's waits; weak in uit_prof.c)
+static uit_ab g_ab;
+static int g_ab_state;   // 0 not looked at yet, 1 running, 2 off or done
+static _Atomic int g_ab_mark;
+void uit_ab_mark(void) { atomic_store(&g_ab_mark, 1); }
+static int ab_get(int k) {
+    switch (k) {
+    case AB_COPY: return cmd_copy_fast();
+    case AB_PASSPARTS: return vkb_pass_parts_on();
+    case AB_RAMP: return vkb_chunk_ramp_on();
+    case AB_FENCE: return !atomic_load(&g_ab_fence_off);
+    case AB_FENCERESET: return vkb_wb_reset_on();
+    }
+    return 0;
+}
+static void ab_set(int k, int v) {
+    switch (k) {
+    case AB_COPY: cmd_copy_fast(); atomic_store(&g_cmd_copy_fast, v != 0); atomic_store(&g_inline_bulk_on, v != 0); break;   // (each use reads it once: same bytes either way)
+    case AB_PASSPARTS: vkb_pass_parts_set(v); break;
+    case AB_RAMP: vkb_chunk_ramp_set(v); break;
+    case AB_FENCE: atomic_store(&g_ab_fence_off, !v); break;
+    case AB_FENCERESET: vkb_wb_reset_set(v); break;
+    }
+}
+static void ab_present(uint64_t f, double fr) {
+    if (g_ab_state == 2) return;
+    char b[1024];
+    if (!g_ab_state) {
+        g_ab_state = 2;
+        const char *e = getenv("TOTK_AB");
+        int k = uit_ab_parse(e);
+        if (!k) {
+            if (e && *e && strcmp(e, "-")) LOG("[A/B] TOTK_AB=%s is not one of copy, passparts, ramp, fence, fencereset: no A/B test", e);
+            return;
+        }
+        const char *need = NULL;
+        if ((k == AB_FENCE || k == AB_FENCERESET) && !mtl_fence_early_on()) need = "Performance > CPU+ > Shorter waits for the GPU (test) on";
+        if (k == AB_PASSPARTS || k == AB_RAMP) {   // can it switch? (needs the stream)
+            int was = ab_get(k); ab_set(k, !was); int ok = ab_get(k) != was; ab_set(k, was);
+            if (!ok) need = "Performance > CPU+ > Stream each frame's GPU work to the card as it is prepared on";
+        }
+        if (need) { LOG("[A/B] %s needs %s: no A/B test", uit_ab_key[k], need); return; }
+        uit_ab_init(&g_ab, k, ab_get(k), getenv("TOTK_AB_PHASE_S"), getenv("TOTK_AB_PHASES"));
+        g_ab_state = 1;
+        LOG("[A/B] %s (%s): %d phases of %llu s, A = %s (as set), B = %s, starting with A; the first %d s of each phase are not counted; F7 writes the summary so far",
+            uit_ab_key[k], uit_ab_what[k], g_ab.nph, (unsigned long long)(g_ab.ph_ns / 1000000000ull), g_ab.a_val ? "on" : "off", g_ab.a_val ? "off" : "on", AB_SETTLE_S);
+    }
+    static uint64_t pblk; static int have;
+    uint64_t w[8]; runtime_thread_waits(w);
+    double blk = have && w[1] != ~0ull && w[1] >= pblk ? (double)(w[1] - pblk) / 1e6 : 0;
+    pblk = w[1]; have = 1;
+    int ended, v = uit_ab_frame(&g_ab, now_ns(), f, fr, blk, &ended);
+    if (ended >= 0) { uit_ab_fmt_phase(&g_ab, ended, b, (int)sizeof b); LOG("%s", b); }
+    if (v >= 0) {
+        ab_set(g_ab.knob, v);
+        if (!g_ab.done) LOG("[A/B] %s: phase %d of %d (%c, %s) from frame %llu", uit_ab_key[g_ab.knob], g_ab.phase + 1, g_ab.nph, g_ab.phase & 1 ? 'B' : 'A',
+                            v ? "on" : "off", (unsigned long long)f);
+    }
+    if (g_ab.done || atomic_exchange(&g_ab_mark, 0)) {
+        uit_ab_fmt_summary(&g_ab, b, (int)sizeof b); LOG("%s", b);
+        if (g_ab.done) { LOG("[A/B] %s: all phases done; back to A (%s) for the rest of the run", uit_ab_key[g_ab.knob], g_ab.a_val ? "on" : "off"); g_ab_state = 2; }
+    }
+}
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     NVN_BLOCKING();
     (void)q; win_t *o = (win_t *)w; o->presents++;
@@ -3422,12 +3513,14 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         }
         plib = lib_; ppso = pso_;
         if (synclog_env()) hitch_take(f, fr, (unsigned)(dr - prev_draw));   // [UIT 0443]
+        ab_present(f, fr);   // [UIT 0470] TOTK_AB
+        { void runtime_wait_chain_present(void); runtime_wait_chain_present(); }   // [UIT 0472] TOTK_WAIT_CHAIN (threads.c)
         trow(f, "@t_s", (now_ns() - g_t0_ns) / 1e9);
         trow(f, "@drawable_ms", mtl_drawable_ns_take() / 1e6);
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
-    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; }   // GPU 时间滞后 8 帧取（已完成） | GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; if (g_ab_state == 1) uit_ab_gpu(&g_ab, f - 8, g); }   // GPU 时间滞后 8 帧取（已完成） | GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // 长帧日志（缺省开，DM_LONGFRAME=0 关）：整帧 > 20 ms 或 GPU > 16.7 ms、且明显高于近况，才打一行 | long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
           // 「长」是相对近况说的：稳定跑在 30 帧（菜单 / 无窗口宿主）或持续过载时每帧都 > 20 ms，那不是长帧，不刷屏——要比近 16 帧的滑动均值高出四成才算

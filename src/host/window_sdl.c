@@ -401,6 +401,7 @@ static void log_mark(void) {
     const struct tm *lt = localtime(&now);
     fprintf(stderr, "[mark] %d: F7 at %02d:%02d:%02d local, %.2f s after start\n", ++marks, lt ? lt->tm_hour : 0,
             lt ? lt->tm_min : 0, lt ? lt->tm_sec : 0, (double)SDL_GetTicks() / 1000.0);
+    { void uit_ab_mark(void); uit_ab_mark(); }   // [UIT 0470] TOTK_AB: the summary so far, at the next present
 }
 
 // Game frame rate and shown frame rate in the title, twice a second.

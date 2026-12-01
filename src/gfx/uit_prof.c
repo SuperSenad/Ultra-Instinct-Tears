@@ -96,6 +96,7 @@ void uit_prof_present(uint64_t now) {
 // [UIT 0238] src/host/threads.c (absent in graphics-only builds: then the split is not shown)
 __attribute__((weak)) void runtime_thread_waits(uint64_t v[8]) { for (int i = 0; i < 8; i++) v[i] = ~0ull; }
 __attribute__((weak)) void runtime_glock_stats(uint64_t v[3]) { v[0] = v[1] = v[2] = ~0ull; }   // [UIT 0246]
+__attribute__((weak)) void runtime_wait_chain_present(void) {}   // [UIT 0472] src/host/threads.c
 __attribute__((weak)) int runtime_frame_wakers(double frames, char *out, int cap) { (void)frames; if (cap > 0) out[0] = 0; return 0; }   // [UIT 0369]
 __attribute__((weak)) int runtime_thread_report(uint32_t h, double frames, double frame_ms, char *out, int cap, uint32_t *next) {   // [UIT 0388]
     (void)h; (void)frames; (void)frame_ms; if (cap > 0) out[0] = 0; if (next) *next = 0; return 0;

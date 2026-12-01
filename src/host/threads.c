@@ -90,6 +90,8 @@ typedef struct thr {
     uint32_t waker;            // [UIT 0369] handle of the game thread that ended this thread's last wait (wake / core_grant), 0 none
     uint64_t *tw; void *wk;    // [UIT 0388] its t_tw / t_wk (thread-locals) for runtime_thread_report; NULL before it runs and after it exits (set under G)
     void *hf;                  // [UIT 0443] its t_hf (runtime_frame_waits), the same way
+    uint64_t waker_lr, sig_ns; // [UIT 0472] TOTK_WAIT_CHAIN: the waker's guest address and when it ended the wait (set under G, only when on)
+    void *wc;                  // [UIT 0472] its wc_ring (uit_wchain.h), made at its first recorded wait; freed with the thread
 } thr_t;
 static thr_t *g_all;
 
@@ -188,7 +190,11 @@ static thr_t *pick(int kind, uint64_t a) {
     }
     return b;
 }
-static void wake(thr_t *t, int64_t res) { wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; t->waker = t_self ? t_self->handle : 0; tw_signal(&t->cv); }   // [UIT 0369] waker
+// [UIT 0472] TOTK_WAIT_CHAIN (uit_wchain.h; off by default): the waker's guest address and the time, for the chain
+static int g_wc_on = -1;
+static int wc_on(void) { if (__builtin_expect(g_wc_on < 0, 0)) { const char *e = getenv("TOTK_WAIT_CHAIN"); g_wc_on = e && *e == '1'; } return g_wc_on; }
+static inline void wc_mark(thr_t *t) { if (__builtin_expect(wc_on() > 0, 0)) { t->waker_lr = t_self ? t_self->last_lr : 0; t->sig_ns = now_ns(); } }
+static void wake(thr_t *t, int64_t res) { wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; wc_mark(t); t->waker = t_self ? t_self->handle : 0; tw_signal(&t->cv); }   // [UIT 0369] waker
 // 挂起直到被唤醒或超时（ns<0 无限、0 立即超时）；返回 wres 或 R_TIMEOUT
 // Suspend until woken or timed out (ns<0 infinite, 0 immediate timeout); returns wres or R_TIMEOUT
 static int64_t block_inner(thr_t *t, int kind, int64_t ns);
@@ -305,6 +311,7 @@ static void core_grant(int c) {   // holding G: give free core c to the best wai
     if (!b) return;
     *bp = b->cnext; b->cnext = NULL; b->cur_core = c; b->core_since = now_ns(); g_core_owner[c] = b;
     b->waker = t_self ? t_self->handle : 0;   // [UIT 0369] the thread that let the core go
+    wc_mark(b);   // [UIT 0472]
     tw_signal(&b->cv);
 }
 // TOTK_ASYNC_PREEMPT: waiter w interrupts the worst owner worse than itself on a core it may run on, if that owner
@@ -382,6 +389,13 @@ static void hf_note(hf_acc *a, uint32_t h, int kind, uint64_t obj, uint64_t d) {
     a->w[i].h = h; a->w[i].ns += d;
     if (d > a->big_ns) { a->big_ns = d; a->big_obj = obj; a->big_kind = (uint32_t)kind; a->big_h = h; }
 }
+#include "uit_wchain.h"   // [UIT 0472]
+static void wc_rec(thr_t *t, int kind, uint64_t t0, uint64_t obj) {   // holding G: t's wait from t0 to now ended by t->waker
+    if (!t->waker || t != t_self) return;
+    if (!t->wc && !(t->wc = calloc(1, sizeof(wc_ring)))) return;
+    wc_ev e = {t0, now_ns(), t->sig_ns, t->last_lr, t->waker_lr, obj, t->waker, (uint8_t)kind};
+    wc_put((wc_ring *)t->wc, &e);
+}
 static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask is handed over
     if (!cores_enabled() || t->cur_core >= 0) return;
     if (!(t->mask & ((1u << NCORE) - 1))) die("thread %#x core mask %#llx has no application core", t->handle, (unsigned long long)t->mask);
@@ -393,6 +407,7 @@ static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask
     if (!g_points) {   // the old wait, exactly
         while (t->cur_core < 0) tw_wait(&t->cv, &G, NULL);
         if (t == t_self) { uint64_t d = now_ns() - cw0; t_tw[0] += d; t_tw[4]++; wk_note(0, t->waker, d); }
+        if (wc_on() > 0) wc_rec(t, 0, cw0, 0);   // [UIT 0472]
         return;
     }
     int tp = prio_of(t);
@@ -417,6 +432,7 @@ static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask
         } else tw_wait(&t->cv, &G, NULL);
     }
     if (t == t_self) { uint64_t d = now_ns() - cw0; t_tw[0] += d; t_tw[4]++; wk_note(0, t->waker, d); }   // [UIT 0238], [UIT 0369]
+    if (wc_on() > 0) wc_rec(t, 0, cw0, 0);   // [UIT 0472]
 }
 static thr_t *me_or_null(void) { return t_self; }
 // [UIT 0238] where a game thread's time goes besides running: cumulative, per thread (the [critical path] lines read the
@@ -681,6 +697,7 @@ static int64_t block(thr_t *t,int kind,int64_t ns) {
     core_put(t); int64_t r = block_inner(t, kind, ns);
     if (t == t_self) { uint64_t d = now_ns() - b0; t_tw[1] += d; t_tw[5]++; wk_note(1, t->woke ? t->waker : 0, d); }   // [UIT 0238] the game's own blocking wait; [UIT 0369] who ended it
     if (t == t_self && hf_on() > 0) hf_note(&t_hf, t->woke ? t->waker : 0, kind, hobj, now_ns() - b0);   // [UIT 0443]
+    if (wc_on() > 0 && t->woke) wc_rec(t, kind, b0, hobj);   // [UIT 0472] (before core_take: a core wait after it is its own link)
     core_take(t); return r;
 }
 static int64_t block_inner(thr_t *t, int kind, int64_t ns) {
@@ -753,7 +770,7 @@ static void *thread_main(void *p) {
 static void thr_free(thr_t *t) {   // 持 G；从全部线程链摘下并释放 | Holding G; unlink from the all-threads chain and free
     for (thr_t **p = &g_all; *p; p = &(*p)->all) if (*p == t) { *p = t->all; break; }
     if (t->hthr) uit_ap_close(t->hthr);
-    tw_destroy(&t->cv); free(t);
+    tw_destroy(&t->cv); free(t->wc); free(t);   // [UIT 0472] wc
 }
 
 static void wake_sync_waiters(const void *obj);   // [UIT 0247]
@@ -1231,3 +1248,43 @@ void runtime_event_signal(uint32_t hw) {
 // MacNativeGames dumps every guest thread's wait state and guest return chain through Mach APIs (TOTK_DUMP_AFTER).
 // TODO(port): a Windows version for hang diagnosis.
 void runtime_dump_threads(void) { LOG("thread dump not ported yet"); }
+
+// [UIT 0472] TOTK_WAIT_CHAIN: at each present (hle_nvn.c, on the frame thread) its path back to the previous present
+// (uit_wchain.h); every 300 presents the most common paths and how busy G was. G is held for the walk (a few dozen
+// ring entries); the lines are written after it is let go.
+static const wc_ring *wc_lookup(void *ctx, uint32_t h) {   // holding G
+    (void)ctx;
+    thr_t *t = h_peek(h, O_THREAD);
+    return t ? (const wc_ring *)t->wc : NULL;
+}
+static wc_tab g_wct;   // (G)
+void runtime_wait_chain_present(void) {
+    if (wc_on() <= 0 || !t_self) return;
+    static uint64_t prev, n, plk[4];
+    static int said;
+    char *b = NULL;
+    uint64_t lk[4];
+    g_lock();
+    uint64_t now = now_ns();
+    if (prev) { wc_path p; wc_walk(&p, t_self->handle, now, prev, wc_lookup, NULL); wc_add(&g_wct, &p); n++; }
+    prev = now;
+    if (n >= 300 && (b = malloc(4096))) {
+        wc_fmt(&g_wct, (uint64_t)n, b, 4096);
+        memset(&g_wct, 0, sizeof g_wct);
+    }
+    g_unlock();
+    if (!said++) LOG("[UIT 0472] TOTK_WAIT_CHAIN on: each present's path back through the game threads it waited on, every 300 presents ([wait chain] lines)");
+    if (!b) return;
+    n = 0;
+    for (char *l = b, *e; l && *l; l = e ? e + 1 : NULL) { e = strchr(l, '\n'); if (e) *e = 0; LOG("%s", l); }
+    free(b);
+    lk[0] = 1; lk[1] = __atomic_load_n(&g_lk_won, __ATOMIC_RELAXED); lk[2] = __atomic_load_n(&g_lk_slept, __ATOMIC_RELAXED);
+    lk[3] = __atomic_load_n(&g_lk_slept_ns, __ATOMIC_RELAXED);
+    if (plk[0]) {   // (the takes themselves are not counted: g_lock stays as it is)
+        double won = (double)(lk[1] - plk[1]) / 300, slept = (double)(lk[2] - plk[2]) / 300, ms = (lk[3] - plk[3]) / 1e6 / 300;
+        LOG("[wait chain] guest scheduling lock (threads.c G) over the 300 frames: taken after retrying %.1f times a frame, slept for %.1f times "
+            "a frame, %.3f ms a frame asleep: %s", won, slept, ms,
+            ms < 0.05 && slept < 5 ? "not contended" : ms < 0.2 ? "lightly contended" : "contended");
+    }
+    memcpy(plk, lk, sizeof plk);
+}
