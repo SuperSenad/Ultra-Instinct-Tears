@@ -31,6 +31,7 @@
 #include "../vk/dlss_mv_spv.h"
 #include "vkb_mvprobe.h"
 #include "vkb_dlss_math.h"
+#include "vkb_mvfit.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -55,10 +56,37 @@ int vkb_dl_easu(const char *key) {
 static int env_int(const char *n, int def) { const char *e = getenv(n); return e && *e ? atoi(e) : def; }
 // TOTK_DLSS_DEBUG_MV=1: a line every 300 frames (camera source, history resets and why, camera speed, jitter);
 // 2: also shows the motion vectors in place of the DLSS picture (0.5 + motion / 32 px in red / green, see dlss_mv.comp)
-static int debug_mv(void) { static int v = -1; if (v < 0) { v = env_int("TOTK_DLSS_DEBUG_MV", 0); if (v) DLOG("TOTK_DLSS_DEBUG_MV=%d", v); } return v; }
+static int mv_capture(void);
+static int debug_mv(void) {
+    static int v = -1;
+    if (v < 0) {
+        v = env_int("TOTK_DLSS_DEBUG_MV", 0);
+        if (!v && mv_capture()) v = 1;   // [UIT 0464] the capture logs the [debug-mv] lines too
+        if (v) DLOG("TOTK_DLSS_DEBUG_MV=%d", v);
+    }
+    return v;
+}
+
+// [UIT 0464] TOTK_DLSS_MV_CAPTURE=1 (Advanced > DLSS internals > DLSS motion capture): the check of the game's render
+// targets for a motion buffer (vkb_mvfit.h) runs on every second DLSS frame and logs every step ("motion check"), with
+// the render target survey and the [debug-mv] lines; nothing on screen changes.
+// [UIT 0465] TOTK_DLSS_GAME_MV=1 (Advanced > DLSS internals > Game motion buffer for DLSS): the check runs quietly (every
+// fourth DLSS frame) and, once a target is confirmed in this run, dlss_mv.comp takes moving things' motion from it; the
+// camera-only vectors stay everywhere else, and whenever nothing is confirmed (or a confirmed target stops matching).
+static int mv_capture(void) {
+    static int v = -1;
+    if (v < 0) { v = env_int("TOTK_DLSS_MV_CAPTURE", 0) == 1; if (v) DLOG("TOTK_DLSS_MV_CAPTURE=1: the game's render targets are checked for motion data on every second DLSS frame (log only; \"motion check\" lines)"); }
+    return v;
+}
+static int game_mv(void) {
+    static int v = -1;
+    if (v < 0) { v = env_int("TOTK_DLSS_GAME_MV", 0) == 1; if (v) DLOG("TOTK_DLSS_GAME_MV=1: a game motion buffer is used for moving things once the check confirms one in this run; until then camera motion only"); }
+    return v;
+}
+static int mv_check(void) { return mv_capture() || game_mv(); }
 
 // [perf-mt] TOTK_DLSS_MV_PROBE=1: log the frame's render target sets on a few frames (vkb_mvprobe.h); log only
-static int mv_probe(void) { static int v = -1; if (v < 0) { v = env_int("TOTK_DLSS_MV_PROBE", 0) == 1; if (v) DLOG("TOTK_DLSS_MV_PROBE=1: the render targets of frames 600, 601 and every 3600th are logged (log only)"); } return v; }
+static int mv_probe(void) { static int v = -1; if (v < 0) { v = env_int("TOTK_DLSS_MV_PROBE", 0) == 1 || mv_capture(); if (v) DLOG("TOTK_DLSS_MV_PROBE=1: the render targets of frames 600, 601 and every 3600th are logged (log only)"); } return v; }
 static mvp_state g_probe;
 static pthread_mutex_t g_probe_mu = PTHREAD_MUTEX_INITIALIZER;
 static void probe_draw(const vkb_dl_state *st, const vkb_dl_in *d) {
@@ -275,11 +303,12 @@ static VkSampler g_samp;
 static VkDescriptorPool g_pool;
 static VkDescriptorSet g_sets[SETS];
 static unsigned g_set_i;
-static own_img g_mv, g_mask, g_dc[2], g_out;
+static own_img g_mv, g_mask, g_dc[2], g_out, g_mvcam;   // g_mvcam: [UIT 0465] the camera motion alone while merging
 static int g_dc_i, g_imgs_new;
-// flags bit 0: the debug picture; jitter [UIT 0161]: this frame's viewport shift (render pixels, x right, y down)
-typedef struct { float reproj[16]; int32_t size[2]; int32_t prev_valid, flags; float jitter[2]; } mv_push;
-_Static_assert(sizeof(mv_push) == 88, "dlss_mv.comp push constants");
+// flags bit 0: the debug picture; jitter [UIT 0161]: this frame's viewport shift (render pixels, x right, y down);
+// [UIT 0465] bits 1..3, gfit, gclear: the game's motion buffer (dlss_mv.comp)
+typedef struct { float reproj[16]; int32_t size[2]; int32_t prev_valid, flags; float jitter[2], pad[2]; float gfit[4], gclear[4]; } mv_push;
+_Static_assert(sizeof(mv_push) == 128, "dlss_mv.comp push constants (gfit at 96)");
 
 static uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) {
     for (uint32_t i = 0; i < vkc.memory.memoryTypeCount; i++)
@@ -314,9 +343,11 @@ static int make_img(own_img *t, uint32_t w, uint32_t h, VkFormat f, VkImageUsage
 }
 
 static int init_objects(void) {
-    VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    for (uint32_t i = 1; i < 5; i++) b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = b};
+    // 0 and 5 ([UIT 0465] the game's motion buffer, else the depth again) sampled, 1..4 and 6 storage images
+    VkDescriptorSetLayoutBinding b[7];
+    for (uint32_t i = 0; i < 7; i++)
+        b[i] = (VkDescriptorSetLayoutBinding){i, i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 7, .pBindings = b};
     if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &di, NULL, &g_dsl), "DLSS set layout")) return 0;
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mv_push)};
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dsl,
@@ -335,7 +366,7 @@ static int init_objects(void) {
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0};
     if (!vk_check(vk.vkCreateSampler(vkc.device, &si, NULL, &g_samp), "DLSS sampler")) return 0;
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS * 4}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS * 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS * 5}};
     VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS, .poolSizeCount = 2, .pPoolSizes = ps};
     if (!vk_check(vk.vkCreateDescriptorPool(vkc.device, &pi, NULL, &g_pool), "DLSS descriptor pool")) return 0;
     VkDescriptorSetLayout ls[SETS];
@@ -346,12 +377,13 @@ static int init_objects(void) {
 
 static int size_images(uint32_t cw, uint32_t ch, uint32_t ow, uint32_t oh) {
     if (g_mv.img && g_mv.w == cw && g_mv.h == ch && g_out.w == ow && g_out.h == oh) return 1;
-    free_img(&g_mv); free_img(&g_mask); free_img(&g_dc[0]); free_img(&g_dc[1]); free_img(&g_out);
+    free_img(&g_mv); free_img(&g_mask); free_img(&g_dc[0]); free_img(&g_dc[1]); free_img(&g_out); free_img(&g_mvcam);
     const VkImageUsageFlags su = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!make_img(&g_mv, cw, ch, VK_FORMAT_R16G16_SFLOAT, su | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !make_img(&g_mask, cw, ch, VK_FORMAT_R16_SFLOAT, su) ||
         !make_img(&g_dc[0], cw, ch, VK_FORMAT_R32_SFLOAT, su) || !make_img(&g_dc[1], cw, ch, VK_FORMAT_R32_SFLOAT, su) ||
-        !make_img(&g_out, ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, su | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
-        free_img(&g_mv); free_img(&g_mask); free_img(&g_dc[0]); free_img(&g_dc[1]); free_img(&g_out);
+        !make_img(&g_out, ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, su | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        !make_img(&g_mvcam, mv_check() ? cw : 8, mv_check() ? ch : 8, VK_FORMAT_R16G16_SFLOAT, su)) {
+        free_img(&g_mv); free_img(&g_mask); free_img(&g_dc[0]); free_img(&g_dc[1]); free_img(&g_out); free_img(&g_mvcam);
         return 0;
     }
     g_imgs_new = 1;
@@ -380,6 +412,217 @@ static dlss_image as_dl(VkImage img, VkImageView view, VkDeviceMemory mem, VkFor
     return (dlss_image){img, view, mem, f, w, h, l, u};
 }
 static dlss_image own_dl(const own_img *t) { return as_dl(t->img, t->view, t->mem, t->fmt, t->w, t->h, VK_IMAGE_LAYOUT_GENERAL, t->usage); }
+
+// ---------------------------------------------------------------- [UIT 0464, 0465] the motion check
+// Which of the game's render targets hold motion (vkb_mvfit.h)? The draws of a frame from its G-buffer pass to the
+// upscale name up to six targets in a format that could (mvc_add_targets, any thread: they ride in the draw state like
+// the depth). At the upscale draw, after dlss_mv.comp, dlss_mvstat.comp copies one target's samples next to the camera
+// motion into a host-visible buffer (MVC_SLOTS of them, read back MVC_LAG frames later, when the GPU is long done);
+// each target is judged over many frames. With TOTK_DLSS_GAME_MV a confirmed target is then merged by dlss_mv.comp.
+enum { MVC_SLOTS = 8, MVC_LAG = 6, MVC_SKIP = 32 };
+typedef struct {
+    VkBuffer buf; VkDeviceMemory mem; void *map; VkDescriptorSet set;
+    int busy; uint64_t frame, key; uint32_t seq, fmt, w, h, sw, sh;
+} mvc_slot;
+static struct {
+    int ready;                    // 0 not tried, 1 ready, -1 failed
+    VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe; VkDescriptorPool pool;
+    mvc_slot slot[MVC_SLOTS];
+    mvf_cand cand[MVF_CANDS];
+    uint32_t seq; unsigned rr, samples, frames; uint64_t last_summary;
+    uint64_t in_use;              // the key merged last (0: none), for the log
+} M;
+static _Atomic uint64_t g_skip[MVC_SKIP];   // serials judged "not a motion buffer": not collected again
+static atomic_uint g_skip_n;
+typedef struct { int32_t size[2], grid[2]; int32_t pair; uint32_t seq; } mvstat_push;
+
+static int mvc_skipped(uint64_t serial) {
+    unsigned n = atomic_load_explicit(&g_skip_n, memory_order_relaxed);
+    for (unsigned i = 0; i < n && i < MVC_SKIP; i++) if (atomic_load_explicit(&g_skip[i], memory_order_relaxed) == serial) return 1;
+    return 0;
+}
+static void mvc_skip(uint64_t serial) {
+    if (mvc_skipped(serial)) return;
+    unsigned n = atomic_load(&g_skip_n);
+    if (n < MVC_SKIP) { atomic_store(&g_skip[n], serial); atomic_store(&g_skip_n, n + 1); }
+}
+
+// any thread: this draw's colour targets that could hold motion (the composed scene and the depth's size class only)
+static void mvc_add_targets(vkb_dl_state *st, const p_set_rt *rt) {
+    uint32_t sw = st->gdepth.d.width, sh = st->gdepth.d.height;
+    for (int i = 0; i < rt->n && i < 8 && st->ncand < (int)(sizeof st->cand / sizeof st->cand[0]); i++) {
+        const tex_t *t = rt->color[i];
+        if (!t) continue;
+        uint32_t f = (uint32_t)t->d.format, w = t->d.width, h = t->d.height;
+        if (!mvf_format(f) || w * 2 < sw || h * 2 < sh || w > sw || h > sh) continue;
+        if (st->has_comp && t->serial == st->comp.serial) continue;
+        int dup = 0;
+        for (int j = 0; j < st->ncand; j++) dup |= st->cand[j].serial == t->serial;
+        if (dup || mvc_skipped(t->serial)) continue;
+        st->cand[st->ncand++] = *t;
+    }
+}
+
+// a Vulkan image the shaders can sample as floats (no integer formats)
+static int mvc_vk_ok(const vkb_image *im) {
+    switch (im->format) {
+    case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R32G32_SFLOAT:
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SNORM: case VK_FORMAT_R32G32B32A32_SFLOAT: break;
+    default: return 0;
+    }
+    return (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) && im->depth <= 1 && !(im->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
+static int mvc_init(void) {
+    VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = b};
+    if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &di, NULL, &M.dsl), "motion check set layout")) return 0;
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mvstat_push)};
+    VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &M.dsl,
+                                     .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    if (!vk_check(vk.vkCreatePipelineLayout(vkc.device, &li, NULL, &M.pl), "motion check pipeline layout")) return 0;
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof dlss_mvstat_spv, .pCode = dlss_mvstat_spv};
+    VkShaderModule m;
+    if (!vk_check(vk.vkCreateShaderModule(vkc.device, &mi, NULL, &m), "motion check shader")) return 0;
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}, .layout = M.pl};
+    int ok = vk_check(vk.vkCreateComputePipelines(vkc.device, VK_NULL_HANDLE, 1, &ci, NULL, &M.pipe), "motion check pipeline");
+    vk.vkDestroyShaderModule(vkc.device, m, NULL);
+    if (!ok) return 0;
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MVC_SLOTS}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MVC_SLOTS},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MVC_SLOTS}};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = MVC_SLOTS, .poolSizeCount = 3, .pPoolSizes = ps};
+    if (!vk_check(vk.vkCreateDescriptorPool(vkc.device, &pi, NULL, &M.pool), "motion check descriptor pool")) return 0;
+    const VkDeviceSize size = 16 + (VkDeviceSize)MVF_N * sizeof(mvf_s);
+    for (int i = 0; i < MVC_SLOTS; i++) {
+        mvc_slot *sl = &M.slot[i];
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+        if (!vk_check(vk.vkCreateBuffer(vkc.device, &bi, NULL, &sl->buf), "motion check buffer")) return 0;
+        VkMemoryRequirements req;
+        vk.vkGetBufferMemoryRequirements(vkc.device, sl->buf, &req);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size,
+            .memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+        if (ai.memoryTypeIndex == UINT32_MAX || !vk_check(vk.vkAllocateMemory(vkc.device, &ai, NULL, &sl->mem), "motion check memory")) return 0;
+        vk.vkBindBufferMemory(vkc.device, sl->buf, sl->mem, 0);
+        if (!vk_check(vk.vkMapMemory(vkc.device, sl->mem, 0, size, 0, &sl->map), "motion check map")) return 0;
+        VkDescriptorSetAllocateInfo sa = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = M.pool, .descriptorSetCount = 1, .pSetLayouts = &M.dsl};
+        if (!vk_check(vk.vkAllocateDescriptorSets(vkc.device, &sa, &sl->set), "motion check descriptor set")) return 0;
+    }
+    return 1;
+}
+
+static mvf_cand *mvc_cand(uint64_t key, int add) {
+    mvf_cand *c = mvf_find(M.cand, MVF_CANDS, key, add);
+    if (c || !add) return c;
+    for (int i = 0; i < MVF_CANDS; i++)   // full: a target judged "not motion" makes room
+        if (M.cand[i].state == -1) { memset(&M.cand[i], 0, sizeof M.cand[i]); M.cand[i].key = key; return &M.cand[i]; }
+    return NULL;
+}
+
+// under g_mu: the samples of finished slots
+static void mvc_collect(void) {
+    if (M.ready != 1) return;
+    uint64_t now = vkb_frame();
+    for (int i = 0; i < MVC_SLOTS; i++) {
+        mvc_slot *sl = &M.slot[i];
+        if (!sl->busy || now < sl->frame + MVC_LAG) continue;
+        sl->busy = 0;
+        if (*(const volatile uint32_t *)sl->map != sl->seq) continue;   // not written (the frame was dropped)
+        mvf_fit fit;
+        mvf_fit_frame((const mvf_s *)((const char *)sl->map + 16), MVF_N, &fit);
+        mvf_cand *c = mvc_cand(sl->key, 1);
+        if (!c) continue;
+        int fresh = !c->moving && !c->still;
+        c->fmt = sl->fmt; c->w = sl->w; c->h = sl->h;
+        mvf_add(c, &fit);
+        char line[640];
+        if (fresh && mv_capture())
+            DLOG("motion check: looking at target %s %ux%u (serial %llu, channels %s); scene %ux%u", mvp_fmt_name(c->fmt, line, 16), c->w, c->h,
+                 (unsigned long long)(c->key >> 1), (c->key & 1) ? "zw" : "xy", sl->sw, sl->sh);
+        if (mvf_judge(c)) {
+            mvf_describe(c, sl->sw, sl->sh, line, sizeof line);
+            DLOG("motion check: %s%s", line,
+                 c->state == 1 ? (game_mv() ? "; used for moving things from now on" : "; Advanced > DLSS internals > Game motion buffer for DLSS would use it")
+                 : c->state == -2 ? "; camera motion only again" : "");
+            if (c->state == -1) mvc_skip(c->key >> 1);
+        } else if (mv_capture() && (c->moving + c->still) % 300 == 0) {
+            mvf_describe(c, sl->sw, sl->sh, line, sizeof line);
+            DLOG("motion check: %s", line);
+        }
+    }
+    if (mv_capture() && now >= M.last_summary + 3600) {   // about once a minute
+        M.last_summary = now;
+        int n = 0, yes = 0, no = 0;
+        for (int i = 0; i < MVF_CANDS; i++) if (M.cand[i].key) { n++; yes += M.cand[i].state == 1; no += M.cand[i].state < 0; }
+        DLOG("motion check: %d targets looked at (%d confirmed, %d not motion or lost, %d undecided), %u samples taken; game motion buffer %s",
+             n, yes, no, n - yes - no, M.samples, M.in_use ? "in use" : game_mv() ? "not in use (none confirmed)" : "not used (setting off)");
+    }
+}
+
+// under g_mu: a confirmed target in this frame's list (TOTK_DLSS_GAME_MV)
+static int mvc_pick_use(const vkb_dl_state *st, const vkb_image *color, vkb_image **img, mvf_use *u, int *flags) {
+    for (int i = 0; i < st->ncand; i++)
+        for (int pair = 0; pair < mvf_pairs((uint32_t)st->cand[i].d.format); pair++) {
+            uint64_t key = st->cand[i].serial * 2 + (uint64_t)pair;
+            mvf_cand *c = mvc_cand(key, 0);
+            if (!c || c->state != 1 || !mvf_use_of(c, u)) continue;
+            vkb_image *im = vkb_image_of(&st->cand[i]);
+            if (!im || im == color || !mvc_vk_ok(im)) continue;
+            *img = im; *flags = 2 | (pair ? 4 : 0) | (u->swap ? 8 : 0);
+            if (M.in_use != key) { M.in_use = key; DLOG("game motion buffer in use for moving things (serial %llu, channels %s)", (unsigned long long)(key >> 1), pair ? "zw" : "xy"); }
+            return 1;
+        }
+    if (M.in_use) { M.in_use = 0; DLOG("game motion buffer no longer in use: camera motion only"); }
+    return 0;
+}
+
+// under g_mu, after dlss_mv.comp: one target's samples into a free slot (every 2nd frame with the capture, else every 4th)
+static void mvc_sample(VkCommandBuffer cb, const vkb_dl_state *st, const vkb_image *color, own_img *mv, uint32_t cw, uint32_t ch) {
+    if (!st->ncand || vkb_frame() % (mv_capture() ? 2 : 4)) return;
+    if (!M.ready) {
+        M.ready = mvc_init() ? 1 : -1;
+        if (M.ready < 0) DLOG("motion check: could not set up its Vulkan objects (logged above): off for this run");
+    }
+    if (M.ready != 1) return;
+    mvc_slot *sl = NULL;
+    for (int i = 0; i < MVC_SLOTS && !sl; i++) if (!M.slot[i].busy) sl = &M.slot[i];
+    if (!sl) return;
+    // round robin over the targets (and channel pairs) not judged "not motion"
+    int total = 0, idx[12], prs[12];
+    for (int i = 0; i < st->ncand; i++)
+        for (int pair = 0; pair < mvf_pairs((uint32_t)st->cand[i].d.format) && total < 12; pair++) {
+            mvf_cand *c = mvc_cand(st->cand[i].serial * 2 + (uint64_t)pair, 0);
+            if (c && (c->state == -1 || c->state == -2)) continue;
+            idx[total] = i; prs[total] = pair; total++;
+        }
+    if (!total) return;
+    int k = (int)(M.rr++ % (unsigned)total), i = idx[k], pair = prs[k];
+    vkb_image *im = vkb_image_of(&st->cand[i]);
+    if (!im || im == color || !mvc_vk_ok(im)) { if (im && !mvc_vk_ok(im)) mvc_skip(st->cand[i].serial); return; }
+    VkImageView v = vkb_view(im, NULL, 0, VK_IMAGE_VIEW_TYPE_2D);
+    if (!v) return;
+    vkb_image_use(cb, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    VkDescriptorImageInfo i0 = {g_samp, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, i1 = {VK_NULL_HANDLE, mv->view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo b2 = {sl->buf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[3] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sl->set, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &i0},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sl->set, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &i1},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sl->set, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b2}};
+    vk.vkUpdateDescriptorSets(vkc.device, 3, w, 0, NULL);
+    mvstat_push p = {{(int32_t)cw, (int32_t)ch}, {MVF_GX, MVF_GY}, pair, ++M.seq};
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, M.pipe);
+    vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, M.pl, 0, 1, &sl->set, 0, NULL);
+    vk.vkCmdPushConstants(cb, M.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    vk.vkCmdDispatch(cb, (MVF_GX + 7) / 8, (MVF_GY + 3) / 4, 1);
+    mem_barrier(cb);
+    *(volatile uint32_t *)sl->map = 0;
+    sl->busy = 1; sl->frame = vkb_frame(); sl->key = st->cand[i].serial * 2 + (uint64_t)pair; sl->seq = M.seq;
+    sl->fmt = (uint32_t)st->cand[i].d.format; sl->w = st->cand[i].d.width; sl->h = st->cand[i].d.height; sl->sw = cw; sl->sh = ch;
+    M.samples++;
+}
 
 // ---------------------------------------------------------------- the upscale draw
 // The checks of MacNativeGames' easu_site: one colour target (level 0, layer 0), no blending, a 2D source, a full
@@ -440,29 +683,46 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     vkb_image_use(cb, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     vkb_image_use(cb, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     if (g_imgs_new) {
-        own_img *all[] = {&g_mv, &g_mask, &g_dc[0], &g_dc[1], &g_out};
-        for (unsigned i = 0; i < 5; i++) img_barrier(cb, all[i]->img, VK_IMAGE_LAYOUT_UNDEFINED);
+        own_img *all[] = {&g_mv, &g_mask, &g_dc[0], &g_dc[1], &g_out, &g_mvcam};
+        for (unsigned i = 0; i < 6; i++) img_barrier(cb, all[i]->img, VK_IMAGE_LAYOUT_UNDEFINED);
         g_imgs_new = 0;
     } else mem_barrier(cb);
+    // [UIT 0464, 0465] the motion check: last frames' samples first; then this frame's confirmed game motion buffer
+    vkb_image *gimg = NULL; VkImageView gview = dview; mvf_use gu; int gflags = 0;
+    if (mv_check()) {
+        mvc_collect();
+        if (game_mv() && mvc_pick_use(st, color, &gimg, &gu, &gflags)) {
+            vkb_image_use(cb, gimg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+            gview = vkb_view(gimg, NULL, 0, VK_IMAGE_VIEW_TYPE_2D);
+            if (!gview) { gview = dview; gimg = NULL; gflags = 0; }
+        }
+    }
     // motion vectors, this frame's depth copy and the reactive hint
     VkDescriptorSet set = g_sets[g_set_i++ % SETS];
     own_img *prev = &g_dc[g_dc_i ^ 1], *cur = &g_dc[g_dc_i];
     g_dc_i ^= 1;
-    VkDescriptorImageInfo ii[5] = {{g_samp, dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, prev->view, VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo ii[7] = {{g_samp, dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, prev->view, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, g_mv.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, cur->view, VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, g_mask.view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet w[5];
-    for (uint32_t i = 0; i < 5; i++)
+        {VK_NULL_HANDLE, g_mask.view, VK_IMAGE_LAYOUT_GENERAL}, {g_samp, gview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {VK_NULL_HANDLE, g_mvcam.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet w[7];
+    for (uint32_t i = 0; i < 7; i++)
         w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
-            .descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[i]};
-    vk.vkUpdateDescriptorSets(vkc.device, 5, w, 0, NULL);
+            .descriptorType = i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[i]};
+    vk.vkUpdateDescriptorSets(vkc.device, 7, w, 0, NULL);
     mv_push p = {.size = {(int32_t)cw, (int32_t)ch}, .prev_valid = !e->reset, .jitter = {e->ejx, e->ejy}};
     for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) p.reproj[c * 4 + r] = e->reproj[r * 4 + c];   // GLSL mat4: column major
+    if (gimg && g_mvcam.w == cw && g_mvcam.h == ch) {   // [UIT 0465]
+        p.flags = gflags;
+        p.gfit[0] = gu.a0; p.gfit[1] = gu.b0; p.gfit[2] = gu.a1; p.gfit[3] = gu.b1;
+        p.gclear[0] = gu.clear_x; p.gclear[1] = gu.clear_y; p.gclear[2] = gu.has_clear ? 1.0f : 0.0f; p.gclear[3] = MVF_MERGE_PX;
+    }
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipe);
     vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &set, 0, NULL);
     vk.vkCmdPushConstants(cb, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
     vk.vkCmdDispatch(cb, (cw + 7) / 8, (ch + 7) / 8, 1);
     mem_barrier(cb);
+    if (mv_check() && !e->reset) mvc_sample(cb, st, color, p.flags & 2 ? &g_mvcam : &g_mv, cw, ch);   // [UIT 0464]
     // DLSS
     dlss_frame f = {0};
     f.cb = cb; f.frame = (uint32_t)vkb_frame();
@@ -479,7 +739,7 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     vkb_rec_invalidate();   // Streamline bound its own pipeline and descriptors
     if (ok && debug_mv() >= 2) {   // the motion vectors as a picture in place of the DLSS output
         mem_barrier(cb);
-        p.flags = 1;
+        p.flags = 1 | (p.flags & 14);   // the picture shows the motion DLSS got ([UIT 0465] with the game's, when merging)
         vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pipe);
         vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pl, 0, 1, &set, 0, NULL);
         vk.vkCmdPushConstants(cb, g_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
@@ -526,6 +786,7 @@ int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d) {
             st->jit_on = e.jit_on; st->jx = e.jx; st->jy = e.jy;
         }
     }
+    if (st->gb_seen && !d->easu && mv_check()) mvc_add_targets(st, rt);   // [UIT 0464]
     if (!d->easu) return 0;
     // the upscale draw: the frame's scene is over
     vkb_image *dst = NULL;
@@ -539,7 +800,7 @@ int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d) {
         if (d->role == 1) ring_put(&e);
         status_line();
     } else if (!ring_take(d->a, R_EASU, &e)) { e.ok = 0; e.why = DLR_UNPAIRED; }
-    st->gb_seen = 0; st->jit_on = 0;
+    st->gb_seen = 0; st->jit_on = 0; st->ncand = 0;
     if (!rec) return 0;
     int reason = why ? why : !e.ok ? (e.why ? e.why : DLR_UNPAIRED) : !dlss_active() ? DLR_OFF : 0;
     // the walk accepted what the recording cannot do (or the two lost each other): the frame was jittered for nothing, so

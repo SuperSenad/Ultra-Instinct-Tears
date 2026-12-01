@@ -10,8 +10,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEADERS = [
     ("src/vk/fsr1_spv.h", "src/vk/shaders/fsr1_*.comp", "FSR 1 (EASU, RCAS): AMD FidelityFX Super Resolution 1.0, MIT (notice in fsr1_easu.comp).",
      [("fsr1_easu_spv", "src/vk/shaders/fsr1_easu.comp"), ("fsr1_rcas_spv", "src/vk/shaders/fsr1_rcas.comp")]),
-    ("src/vk/dlss_mv_spv.h", "src/vk/shaders/dlss_mv.comp", "Camera motion vectors for DLSS (src/gfx/vkb_dlss.c).",
-     [("dlss_mv_spv", "src/vk/shaders/dlss_mv.comp")]),
+    ("src/vk/dlss_mv_spv.h", "src/vk/shaders/dlss_mv*.comp", "Camera motion vectors for DLSS and the motion-buffer check (src/gfx/vkb_dlss.c).",
+     [("dlss_mv_spv", "src/vk/shaders/dlss_mv.comp"), ("dlss_mvstat_spv", "src/vk/shaders/dlss_mvstat.comp")]),
     ("src/vk/overlay_spv.h", "src/vk/shaders/overlay.*", "The in-game overlay's quads (src/vk/overlay_vk.c) [UIT 0172].",
      [("overlay_vert_spv", "src/vk/shaders/overlay.vert"), ("overlay_frag_spv", "src/vk/shaders/overlay.frag")]),
 ]

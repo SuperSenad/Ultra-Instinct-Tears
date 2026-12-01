@@ -332,7 +332,10 @@ int vkb_layout_is(vkb_image *im, VkImageLayout l);   // the image is in l as rec
 VkImageLayout vkb_layout(vkb_image *im);              // its layout as recorded so far
 
 // ---- vkb_dlss.c: DLSS in place of the game's upscale draw (src/vk/dlss.h); the draw state's part of it
-typedef struct { int gb_seen, has_gdepth, has_comp, jit_on; float jx, jy; tex_t gdepth, comp; } vkb_dl_state;
+typedef struct {
+    int gb_seen, has_gdepth, has_comp, jit_on; float jx, jy; tex_t gdepth, comp;
+    int ncand; tex_t cand[6];    // [UIT 0464] this frame's render targets that could hold motion (vkb_mvfit.h)
+} vkb_dl_state;
 typedef struct {
     int role;                    // 1: the walk (vkb_draw_prescan), 0: a chunk's recording, 2: both (one thread)
     const uint8_t *a;            // the draw's payload (identifies the draw between the walk and the recording)
