@@ -178,7 +178,9 @@ CASES = [
     ("report", True, USER_CFG + "TOTK_LAUNCHER_REPORT_DIR={OUT}\n", "press:report;waittask;title:Problem report saved;ok", None),
     # [UIT 0149] About > Faster game code (PGO): a stand-in tools/setup.py answers --pgo-guide --pgo-tsv from data/pgo-state.txt
     ("pgo normal", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Profiling version built;ok;check:TOTK_FPS=60", None),
-    ("pgo normal close", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);cancel;title:", None),
+    ("pgo normal close", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
+    # [UIT 0466] three long buttons (step 3 waiting): they wrap to stay inside the dialog
+    ("pgo buttons fit", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     ("pgo profiling", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Fast version built;ok", None),
     ("pgo profiling none", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);alt;waittask;title:Back on the normal build;ok", None),
     ("pgo fast", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;title:", None),
@@ -376,7 +378,7 @@ def helper_setup(name, d):
     ph = {"OUT": os.path.join(os.path.dirname(d), "out"), "PKG": ""}
     os.makedirs(ph["OUT"])
     if name.startswith("pgo"):   # [UIT 0149]
-        state = {"pgo normal": "normal 0", "pgo normal close": "normal 0", "pgo profiling": "profiling 2",
+        state = {"pgo normal": "normal 0", "pgo normal close": "normal 0", "pgo buttons fit": "normal 2", "pgo profiling": "profiling 2",
                  "pgo profiling none": "profiling 0", "pgo fast": "fast 1", "pgo fail": "normal 0"}[name]
         open(os.path.join(d, "data", "pgo-state.txt"), "w").write(state)
         open(os.path.join(d, "tools", "setup.py"), "w").write(

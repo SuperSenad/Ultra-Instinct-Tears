@@ -31,7 +31,8 @@ Speed (the game is CPU-bound; these change only how the C is compiled, nothing i
   --pgo-profile   step 1 of profile-guided optimization: builds a profiling UltraInstinctTears.exe (slower while it
                   counts). Play 10+ minutes the way you normally do (exploring, fights, Ultrahand, the sky, a cave);
                   the counts are saved to build\\pgo\\*.profraw every 30 s and when the game closes.
-  --pgo           step 2: merges build\\pgo\\*.profraw into build\\pgo\\uit.profdata and builds the fast exe with it
+  --pgo           step 3: merges build\\pgo\\*.profraw into build\\pgo\\uit.profdata and builds the fast exe with it
+                  (only sessions saved by the profiling build of the code built now; older ones go to build\\pgo\\older)
                   (later runs keep using it; --no-pgo goes back to a normal build). The two LLVM files PGO needs
                   (the profile runtime and llvm-profdata, MSYS2 CLANG64 23.1.3, pinned SHA-256) are downloaded once.
   --pgo-guide     prints where you are in the three PGO steps and what to do next (builds nothing)
@@ -468,10 +469,74 @@ def resolve_speed(state, flags):
     return speed, notes
 
 
-def pgo_state(state, home=ROOT):
-    """[UIT 0149] (step, saved sessions) for the launcher: 'normal', 'profiling' or 'fast', as pgo_guide reads it."""
+def plural(n, one, many=None):
+    """'1 play session', '2 play sessions' (no '(s)')."""
+    return f'{n} {one if n == 1 else (many or one + "s")}'
+
+
+def pgo_code_key(state, home=ROOT):
+    """[UIT 0466] What the PGO counts are about: the translated game code (the lift stamp), the port's version and its
+    own C sources. Counts recorded with one key do not describe a build with another."""
+    v, commit = version.current()
+    src = [p for p in (home / 'src').rglob('*') if p.suffix in ('.c', '.h', '.cpp', '.inc') and p.is_file()] \
+        if (home / 'src').is_dir() else []
+    h = hashlib.sha256()
+    for p in sorted(src):
+        h.update(str(p.relative_to(home)).encode() + b'\0' + p.read_bytes())
+    return hashlib.sha256(f'{state.get("lift")}|{v}|{commit}|{h.hexdigest()}'.encode()).hexdigest()[:16]
+
+
+def pgo_note_build(state, key):
+    """[UIT 0466] After a compile that finished: the build's code key, and for a profiling build the key its play
+    sessions belong to and when it was made (sessions saved before that are from an earlier profiling build)."""
+    state['build-key'] = key
+    if SPEED.get('pgo') == 'gen' and (state.get('pgo-gen-key') != key or not state.get('pgo-gen-at')):
+        state['pgo-gen-key'], state['pgo-gen-at'] = key, time.time()
+
+
+def pgo_sessions(state, home=ROOT):
+    """[UIT 0466] build\\pgo\\*.profraw split into (current, stale): current ones were saved by the profiling build of
+    the code that is built now. Without a record (sessions from before this check), only a profiling build that is
+    installed now can have saved them, and only after its exe was made."""
     pgo = home / 'build/pgo'
-    raws = len(list(pgo.glob('*.profraw'))) if pgo.is_dir() else 0
+    raws = sorted(pgo.glob('*.profraw')) if pgo.is_dir() else []
+    gen_key, cur = state.get('pgo-gen-key'), state.get('build-key')
+    if gen_key:
+        since = float(state.get('pgo-gen-at') or 0) - 2
+        ok = (lambda r: r.stat().st_mtime >= since) if gen_key == cur else (lambda r: False)
+    else:
+        exe = home / GAME_EXE
+        mode = (state.get('speed') or {}).get('pgo', 'off')
+        since = exe.stat().st_mtime - 2 if exe.is_file() else None
+        ok = (lambda r: r.stat().st_mtime >= since) if mode == 'gen' and since is not None else (lambda r: False)
+    cur_l, stale = [], []
+    for r in raws:
+        try:
+            (cur_l if ok(r) else stale).append(r)
+        except OSError:
+            stale.append(r)
+    return cur_l, stale
+
+
+def pgo_set_aside(stale, home=ROOT):
+    """[UIT 0466] Stale sessions go to build\\pgo\\older\\ (kept, never merged); one that cannot be moved is just left
+    out. Returns how many were moved."""
+    moved = 0
+    for r in stale:
+        try:
+            dst = home / 'build/pgo/older'
+            dst.mkdir(parents=True, exist_ok=True)
+            os.replace(r, dst / r.name)
+            moved += 1
+        except OSError:
+            pass
+    return moved
+
+
+def pgo_state(state, home=ROOT):
+    """[UIT 0149] (step, saved sessions) for the launcher: 'normal', 'profiling' or 'fast', as pgo_guide reads it.
+    [UIT 0466] Only sessions of the current build count."""
+    raws = len(pgo_sessions(state, home)[0])
     mode = (state.get('speed') or {}).get('pgo', 'off')
     prof = state.get('pgo-profile')
     if mode == 'gen':
@@ -481,33 +546,42 @@ def pgo_state(state, home=ROOT):
     return 'normal', raws
 
 
-def pgo_guide(state, home=ROOT):
-    """[UIT] --pgo-guide: the three steps of profile-guided optimization in plain words, and which one is next."""
-    pgo = home / 'build/pgo'
-    raws = sorted(pgo.glob('*.profraw')) if pgo.is_dir() else []
+def pgo_guide(state, home=ROOT, commands=True):
+    """[UIT] --pgo-guide: the three steps of profile-guided optimization in plain words, and which one is next.
+    [UIT 0466] One paragraph per line (the launcher wraps them to its dialog; a terminal wraps them too), the steps named
+    as the launcher's buttons; commands=False (the launcher) leaves out the command lines."""
+    cur, stale = pgo_sessions(state, home)
     mode = (state.get('speed') or {}).get('pgo', 'off')
     prof = state.get('pgo-profile')
     have_prof = bool(prof) and (home / prof).is_file()
-    lines = ['Profile-guided optimization (PGO): the compiler learns from your own play which code paths are hot and',
-             'lays the game code out for them. Three steps, about 15-20 minutes of play plus two builds:',
-             '  1. Profiling build:   py -3 tools\\setup.py --pgo-profile',
-             '     (builds a slower exe that counts what runs; this compiles all of the game\'s C again)',
-             '  2. Play 10+ minutes the way you normally do: explore, a fight, Ultrahand, the sky, a cave, a town.',
-             '     Then close the game normally (the counts are saved every 30 s and at exit to build\\pgo\\).',
-             '  3. Fast build:        py -3 tools\\setup.py --pgo',
-             '     (merges the counts and builds the fast exe; later setup runs keep using it, --no-pgo goes back)',
-             'You can repeat step 2 more than once before step 3; every session adds its counts.',
+    lines = ['Faster game code (PGO) learns from your own play which parts of the game\'s code matter most, and builds '
+             'the game around them. It takes three steps:',
+             '1. Build the profiling version. It runs slower while it counts what the game does.',
+             '2. Play the way you normally do: explore, have a fight, use Ultrahand, visit the sky, a cave and a town. '
+             'Then close the game normally. You can play more than once; every session adds to the counts.',
+             '3. Build the fast version from your play. Later updates keep using it.',
              '']
+    old = ''
+    if stale and not cur:
+        old = ('Your saved play session is from an older build, so it will not be used.' if len(stale) == 1 else
+               f'Your {len(stale)} saved play sessions are from an older build, so they will not be used.')
     if mode == 'gen':
-        mb = sum(r.stat().st_size for r in raws) / 2**20
-        lines.append(f'Now: the PROFILING build is installed (slower). {len(raws)} session file(s) saved so far ({mb:.0f} MiB).')
-        lines.append('Next: ' + ('play (step 2), then run step 3.' if not raws else
-                                 'play more if you like, or run step 3: py -3 tools\\setup.py --pgo'))
+        lines.append('Now: the profiling version is installed, so the game runs slower than usual.'
+                     + (f' You have {plural(len(cur), "saved play session")}.' if cur else ''))
+        lines.append(('Next: play some more if you like, or go on to step 3.' if cur else
+                      (old + ' ' if old else '') + 'Next: play (step 2), then come back for step 3.'))
     elif mode == 'use' and have_prof:
-        lines.append(f'Now: the fast PGO build is in use ({prof}). Nothing to do; after big updates you can redo steps 1-3.')
+        lines.append('Now: the fast version is in use. Nothing to do. After a big update you can go through the steps again.')
+    elif cur:
+        lines.append(f'Now: the normal version is installed. You have {plural(len(cur), "saved play session")} from this '
+                     'build, so you can go straight to step 3.')
+    elif old:
+        lines.append(f'Now: the normal version is installed. {old} Start again with step 1.')
     else:
-        lines.append('Now: a normal build (no PGO).' + (f' {len(raws)} saved session file(s) are waiting: step 3 uses them.'
-                                                       if raws else ' Next: step 1.'))
+        lines.append('Now: the normal version is installed. Next: step 1.')
+    if commands:
+        lines += ['', 'From a command prompt in the game folder: step 1 is py -3 tools\\setup.py --pgo-profile, step 3 '
+                  'is py -3 tools\\setup.py --pgo, and py -3 tools\\setup.py --no-pgo goes back to the normal version.']
     return '\n'.join(lines)
 
 
@@ -860,19 +934,23 @@ def pgo_merge(state):
     """build\\pgo\\*.profraw (the profiling build's counts, one file per game session) -> build\\pgo\\uit-<hash>.profdata.
     The name carries the content hash, so a new profile changes the compile commands and ninja rebuilds with it."""
     pgo = ROOT / 'build/pgo'
-    raws = sorted(pgo.glob('*.profraw'))
+    raws, stale = pgo_sessions(state, ROOT)   # [UIT 0466] sessions saved by an older build are set aside, never merged
+    if stale:
+        n = pgo_set_aside(stale, ROOT)
+        say(f'  PGO: {plural(len(stale), "play session")} from an older build left out'
+            + (f' (moved to build\\pgo\\older)' if n else ''))
     key = hashlib.sha256(repr([(r.name, r.stat().st_size, r.stat().st_mtime_ns) for r in raws]).encode()).hexdigest()
     old = state.get('pgo-profile')
     if old and (ROOT / old).is_file() and (state.get('pgo-key') == key or not raws):
         return old
     if not raws:
-        raise Fail('--pgo: no build\\pgo\\*.profraw yet: build with --pgo-profile first, play 10+ minutes, '
-                   'close the game, then run --pgo')
+        raise Fail('--pgo: there is no play session from this build yet' + (' (the saved ones are from an older build)' if stale else '')
+                   + ': build the profiling version first (--pgo-profile), play, close the game, then run --pgo again')
     prof = toolchain.CLANG64 / 'llvm-profdata.exe'
     if not prof.is_file():
         raise Fail(f'{prof} is missing: run setup.py --pgo from the Git checkout with Python 3.14+ (it downloads it)')
     mb = sum(r.stat().st_size for r in raws) / 2**20
-    say(f'  PGO: merging {len(raws)} profile file(s) ({mb:.0f} MiB)')
+    say(f'  PGO: merging {plural(len(raws), "play session")} ({mb:.0f} MiB)')
     part = pgo / 'uit.profdata.part'
     # --failure-mode=all: a damaged file is skipped with a warning (only all of them failing is an error)
     run([prof, 'merge', '--failure-mode=all', '-o', part] + raws, 'merging the PGO profile')
@@ -930,6 +1008,14 @@ def step_compile(dump, state, cpus):
         fell_back = True
     elif rc:
         raise Fail(f'compiling failed (exit code {rc}); the lines above say why')
+    try:   # [UIT 0466] which code this build is, so play sessions of an older profiling build are told apart
+        pgo_note_build(state, pgo_code_key(state, ROOT))
+        if SPEED['pgo'] == 'gen':
+            stale = pgo_sessions(state, ROOT)[1]
+            if stale and pgo_set_aside(stale, ROOT):
+                say(f'  PGO: {plural(len(stale), "play session")} from an older build moved to build\\pgo\\older')
+    except Exception as e:   # noqa: BLE001 (never fails the build)
+        say(f'  note: could not note which build this is for PGO ({e})')
     # the settings launcher (tools/build_launcher.py): a few seconds; the game works without it, so a failure only warns
     # [UIT 0150] setup.py run from the launcher (About > Faster game code (PGO)): Windows lets the running launcher .exe be
     # renamed, not overwritten, so move it aside first (as tools/update.py does); a copy stays if the link fails
@@ -1171,7 +1257,7 @@ def main():
             st = json.loads((home / 'data/setup.json').read_text())
         except (OSError, ValueError):
             st = {}
-        say(pgo_guide(st, home))
+        say(pgo_guide(st, home, commands=not a.pgo_tsv))
         if a.pgo_tsv:
             say('pgo-state\t%s\t%d' % pgo_state(st, home))
         sys.exit(0)

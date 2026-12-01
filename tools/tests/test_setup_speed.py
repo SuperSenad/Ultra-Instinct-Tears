@@ -1,6 +1,6 @@
 """Box test for the speed options of tools/setup.py (ThinLTO default, one-time migration, chosen options, the
 ThinLTO-failed fallback, --pgo-guide) and tools/build_game.py's compile-then-link with its LTO retry."""
-import pathlib, sys, tempfile, types
+import os, pathlib, sys, time, tempfile, types
 HERE = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HERE / 'tools'))
 import setup, build_game  # noqa: E402
@@ -94,8 +94,9 @@ with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)
     check(setup.pgo_state({}, d) == ('normal', 0), '[0149] pgo_state: new folder normal')
     (d / 'build/pgo').mkdir(parents=True); (d / 'build/pgo/a.profraw').write_text('x'); (d / 'build/pgo/uit.profdata').write_text('x')
-    check(setup.pgo_state({'speed': {'pgo': 'gen'}}, d) == ('profiling', 1), '[0149] pgo_state: profiling with 1 session')
-    check(setup.pgo_state({'speed': {'pgo': 'use'}, 'pgo-profile': 'build/pgo/uit.profdata'}, d) == ('fast', 1), '[0149] pgo_state: fast')
+    keyed = {'build-key': 'K', 'pgo-gen-key': 'K', 'pgo-gen-at': 1}   # [UIT 0466] sessions of the build that is there
+    check(setup.pgo_state({'speed': {'pgo': 'gen'}, **keyed}, d) == ('profiling', 1), '[0149] pgo_state: profiling with 1 session')
+    check(setup.pgo_state({'speed': {'pgo': 'use'}, 'pgo-profile': 'build/pgo/uit.profdata', **keyed}, d) == ('fast', 1), '[0149] pgo_state: fast')
     check(setup.pgo_state({'speed': {'pgo': 'use'}, 'pgo-profile': 'gone'}, d)[0] == 'normal', '[0149] pgo_state: profile missing = normal')
 
 # build_game: compile first, then link, retry the ThinLTO link once with fewer jobs, then exit code 3
@@ -135,10 +136,66 @@ sp, notes = R(st, {}); check(sp['lto'] == 'off' and notes, 'next run: stays on t
 # --pgo-guide
 with tempfile.TemporaryDirectory() as d:
     h = pathlib.Path(d)
-    g = setup.pgo_guide({}, h); check('Next: step 1' in g and '--pgo-profile' in g, 'guide: normal build -> step 1')
+    g = setup.pgo_guide({}, h); check('Next: step 1' in g and '--pgo-profile' in g, 'guide: normal build -> step 1 (the terminal gets the commands)')
+    g = setup.pgo_guide({}, h, commands=False)
+    check('py -3' not in g and '--pgo' not in g and 'setup.py' not in g, '[0466] guide for the launcher: no commands')
+    check(not any(c.isdigit() and 'minute' in g for c in g) and 'minutes' not in g and '30 s' not in g, '[0466] guide: no time estimates')
+    check('\\)' not in g and '(s)' not in g, '[0466] guide: no stray escape, no (s)')
+    paras = [l for l in g.split('\n') if l]
+    check(all(l[-1] in '.:' for l in paras), '[0466] guide: every line ends a sentence (no hard breaks mid-sentence)')
+    check(all(f'{n}. ' in g for n in (1, 2, 3)) and 'Build the profiling version' in g and 'Build the fast version' in g,
+          '[0466] guide: the three steps in the buttons\' words')
     (h / 'build/pgo').mkdir(parents=True); (h / 'build/pgo/a.profraw').write_bytes(b'x' * 10)
-    g = setup.pgo_guide({'speed': {'pgo': 'gen'}}, h); check('PROFILING build' in g and '1 session' in g and 'step 3' in g, 'guide: profiling build with counts -> step 3')
+    st = {'speed': {'pgo': 'gen'}, 'build-key': 'K', 'pgo-gen-key': 'K', 'pgo-gen-at': time.time() - 60}
+    g = setup.pgo_guide(st, h); check('profiling version is installed' in g and '1 saved play session.' in g and 'step 3' in g, 'guide: profiling build with counts -> step 3')
+    (h / 'build/pgo/b.profraw').write_bytes(b'x' * 10)
+    g = setup.pgo_guide(st, h, commands=False); check('2 saved play sessions.' in g, '[0466] guide: plural')
     (h / 'build/pgo/uit-1.profdata').write_bytes(b'x')
-    g = setup.pgo_guide({'speed': {'pgo': 'use'}, 'pgo-profile': 'build/pgo/uit-1.profdata'}, h); check('fast PGO build is in use' in g, 'guide: PGO in use')
+    g = setup.pgo_guide({'speed': {'pgo': 'use'}, 'pgo-profile': 'build/pgo/uit-1.profdata'}, h); check('fast version is in use' in g, 'guide: PGO in use')
+
+# [UIT 0466] play sessions of an older build: told apart, reported plainly, not counted, set aside at step 1 / step 3
+with tempfile.TemporaryDirectory() as d:
+    h = pathlib.Path(d)
+    pg = h / 'build/pgo'; pg.mkdir(parents=True)
+    old = pg / 'uit-11.profraw'; old.write_bytes(b'x'); os.utime(old, (time.time() - 7200,) * 2)
+    (h / setup.GAME_EXE).write_bytes(b'x')   # the normal build made after that session (0462/0463)
+    legacy = {'speed': {'pgo': 'off'}}   # no record from before this check
+    check(setup.pgo_sessions(legacy, h) == ([], [old]), '[0466] legacy session with a normal build installed: stale')
+    check(setup.pgo_state(legacy, h) == ('normal', 0), '[0466] stale sessions do not offer step 3')
+    g = setup.pgo_guide(legacy, h, commands=False)
+    check('Your saved play session is from an older build, so it will not be used. Start again with step 1.' in g, '[0466] said plainly')
+    check(setup.pgo_sessions({'speed': {'pgo': 'gen'}}, h)[1] == [old], '[0466] legacy profiling build: a session older than its exe is stale')
+    new = pg / 'uit-12.profraw'; new.write_bytes(b'x')
+    check(setup.pgo_sessions({'speed': {'pgo': 'gen'}}, h) == ([new], [old]), '[0466] legacy profiling build: a session after its exe counts')
+    st = {'speed': {'pgo': 'off'}, 'build-key': 'B', 'pgo-gen-key': 'A', 'pgo-gen-at': time.time() - 9000}
+    check(setup.pgo_sessions(st, h) == ([], [old, new]), '[0466] code changed since the profiling build: all stale')
+    st = {'speed': {'pgo': 'off'}, 'build-key': 'A', 'pgo-gen-key': 'A', 'pgo-gen-at': time.time() - 3600}
+    check(setup.pgo_sessions(st, h) == ([new], [old]), '[0466] back on the normal build of the same code: its sessions still count')
+    check(setup.pgo_state(st, h) == ('normal', 1) and 'straight to step 3' in setup.pgo_guide(st, h), '[0466] ... and step 3 is offered')
+    g = setup.pgo_guide({'speed': {'pgo': 'off'}, 'build-key': 'B', 'pgo-gen-key': 'A'}, h, commands=False)
+    check('Your 2 saved play sessions are from an older build, so they will not be used.' in g, '[0466] plural of the stale note')
+    # pgo_note_build: a new profiling build of new code starts a new set; the same code keeps its time
+    setup.SPEED['pgo'] = 'gen'
+    st = {}; setup.pgo_note_build(st, 'K1'); t1 = st['pgo-gen-at']
+    check(st['build-key'] == st['pgo-gen-key'] == 'K1', '[0466] profiling build noted')
+    setup.pgo_note_build(st, 'K1'); check(st['pgo-gen-at'] == t1, '[0466] the same code again: sessions kept')
+    setup.SPEED['pgo'] = 'off'; setup.pgo_note_build(st, 'K2'); check(st['build-key'] == 'K2' and st['pgo-gen-key'] == 'K1', '[0466] a normal build of new code')
+    # pgo_merge (step 3) with only stale sessions: set aside, a plain error, nothing merged
+    saved_root = setup.ROOT; setup.ROOT = h
+    try:
+        setup.pgo_merge({'speed': {'pgo': 'use'}, 'build-key': 'B', 'pgo-gen-key': 'A'})
+        check(False, '[0466] pgo_merge with only stale sessions must stop')
+    except setup.Fail as e:
+        check('older build' in str(e), '[0466] pgo_merge: says the saved sessions are from an older build')
+    finally:
+        setup.ROOT = saved_root
+    check(not list(pg.glob('*.profraw')) and len(list((pg / 'older').glob('*.profraw'))) == 2, '[0466] stale sessions moved to build/pgo/older')
+    check(setup.pgo_set_aside([pg / 'missing.profraw'], h) == 0, '[0466] a session that cannot be moved is left out quietly')
+    # the code key follows the translated code and the sources
+    (h / 'src').mkdir(); (h / 'src/a.c').write_text('int a;')
+    k1 = setup.pgo_code_key({'lift': 'L1'}, h); k2 = setup.pgo_code_key({'lift': 'L2'}, h)
+    (h / 'src/a.c').write_text('int b;'); k3 = setup.pgo_code_key({'lift': 'L1'}, h)
+    check(len({k1, k2, k3}) == 3 and setup.pgo_code_key({'lift': 'L1'}, h) == k3, '[0466] code key: lift stamp and sources')
+check(setup.plural(1, 'play session') == '1 play session' and setup.plural(3, 'file') == '3 files', '[0466] plural')
 
 print('all ok' if ok else 'FAILURES'); sys.exit(0 if ok else 1)

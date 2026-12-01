@@ -719,7 +719,7 @@ def install_one(src, md, name, say, results, take=False):
             note = []
             if loose:
                 note.append('placed by file name: ' + ', '.join(loose[1][:3]) + (' and more' if len(loose[1]) > 3 else ''))
-                if loose[2]: note.append(f'{len(loose[2])} loose file(s) left out (the game has none, or several, of that name)')
+                if loose[2]: note.append(f'{len(loose[2])} loose {"file" if len(loose[2]) == 1 else "files"} left out (the game has none, or several, of that name)')
             if extra: note.append(f'its {" and ".join(extra)} cannot load here (shown in the list)')
             if not en: note.append('off: it replaces the same files as another variant from this archive; turn on the one you want')
             if up: note.append('replaced the installed copy; its place in the load order kept')
