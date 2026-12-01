@@ -105,6 +105,66 @@ static const char *default_exefs(void) {
     return exefs;
 }
 
+/* [UIT 0471] TOTK_NV_SHADER_CACHE (launcher: Performance > Stutter > Shaders > Keep NVIDIA's shader cache with the game; on by
+   default; =0 leaves the driver's own place): NVIDIA's driver keeps the shaders it compiled for the game in its own
+   cache folder, shared with every other program and limited in size (1 GB by default), so other games and a small
+   limit push the game's shaders out and they are compiled again in play. Before the Vulkan driver is loaded (it reads
+   them when it starts), __GL_SHADER_DISK_CACHE_PATH points that cache at data\nvidia-shader-cache in the game folder
+   (made here, empty: the driver fills it; nothing is shipped or downloaded) and __GL_SHADER_DISK_CACHE_SIZE raises
+   its limit to 10 GiB. A value the player set already is kept. Other drivers do not read these names. If the folder
+   cannot be made, nothing is set (the driver turns its cache off for a path that does not exist). The idea comes from
+   the Triforce project's notes; written anew. */
+#ifdef _WIN32
+#include <direct.h>
+#define NVC_MKDIR(p) _mkdir(p)
+#define NVC_SEP "\\"
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define NVC_MKDIR(p) mkdir((p), 0755)
+#define NVC_SEP "/"
+#endif
+#define NVC_SIZE "10737418240"
+static void nv_shader_cache(void) {
+    const char *e = getenv("TOTK_NV_SHADER_CACHE");
+    if (e && e[0] == '0' && !e[1]) {
+        fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: the driver's own folder (TOTK_NV_SHADER_CACHE=0)\n");
+        return;
+    }
+    const char *have = getenv("__GL_SHADER_DISK_CACHE_PATH");
+    char dir[4200];
+    if (have && *have) snprintf(dir, sizeof dir, "%s", have);
+    else {
+        char cwd[4096];
+#ifdef _WIN32
+        DWORD n = GetCurrentDirectoryA(sizeof cwd, cwd);
+        if (!n || n >= sizeof cwd) cwd[0] = 0;
+#else
+        if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+#endif
+        if (!cwd[0]) { fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: the game folder is unknown: the driver's own folder\n"); return; }
+        char data[4110];
+        snprintf(data, sizeof data, "%s" NVC_SEP "data", cwd);
+        snprintf(dir, sizeof dir, "%s" NVC_SEP "nvidia-shader-cache", data);
+        NVC_MKDIR(data);   // (exists after setup)
+        NVC_MKDIR(dir);
+#ifdef _WIN32
+        DWORD a = GetFileAttributesA(dir);
+        int ok = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+        struct stat st;
+        int ok = !stat(dir, &st) && S_ISDIR(st.st_mode);
+#endif
+        if (!ok) { fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: cannot make %s: the driver's own folder\n", dir); return; }
+        setenv("__GL_SHADER_DISK_CACHE_PATH", dir, 0);
+    }
+    const char *sz = getenv("__GL_SHADER_DISK_CACHE_SIZE");
+    if (!sz || !*sz) setenv("__GL_SHADER_DISK_CACHE_SIZE", NVC_SIZE, 0);
+    sz = getenv("__GL_SHADER_DISK_CACHE_SIZE");
+    fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: %s (%s), up to %s bytes%s (TOTK_NV_SHADER_CACHE=0: the driver's own folder)\n", dir,
+            have && *have ? "the folder already set" : "in the game folder", sz ? sz : "?", sz && strcmp(sz, NVC_SIZE) ? " (the size already set)" : "");
+}
+
 int main(int argc, char **argv) {
     setvbuf(stderr, NULL, _IONBF, 0);
     plat_init();   // [UIT 0259] first: it may point stderr at lasrecomp.log, which then gets the version line too
@@ -112,6 +172,7 @@ int main(int argc, char **argv) {
     if (argc > 2) { fprintf(stderr, "usage: UltraInstinctTears [exefs dir]\n"); return 2; }
     const char *exefs = argc == 2 ? argv[1] : default_exefs();
     plat_log_settings();   // [UIT 0362] the settings file's TOTK_LOG_UNBUFFERED
+    nv_shader_cache();   // [UIT 0471] before anything loads the Vulkan driver (window_init)
     plat_crash_handler_install();
     if (!g_window) {
 #ifdef _WIN32
