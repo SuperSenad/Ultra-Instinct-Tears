@@ -1,0 +1,24 @@
+#version 450
+// [UIT 0464] Samples for the motion-buffer check (src/gfx/vkb_mvfit.h, src/gfx/vkb_dlss.c): on a 64x36 grid over the
+// scene, one of the game's render targets (two of its channels) next to the camera motion dlss_mv.comp wrote this
+// frame. The CPU reads them back a few frames later and fits one against the other. Nothing is drawn.
+//   0: the game's target (sampled with texelFetch at the grid point, scaled to its own size)
+//   1: the camera motion, render pixels, previous minus current (rg16f, dlss_mv.comp's output)
+//   2: the samples: seq, then (c.x, c.y, m.x, m.y) per grid point
+layout(local_size_x = 8, local_size_y = 4) in;
+layout(binding = 0) uniform sampler2D cand;
+layout(binding = 1, rg16f) uniform readonly image2D mv;
+layout(std430, binding = 2) writeonly buffer S { uint seq; uint pad0, pad1, pad2; vec4 s[]; } o;
+layout(push_constant) uniform P { ivec2 size; ivec2 grid; int pair; uint seq; } p;
+
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= p.grid.x || g.y >= p.grid.y) return;
+    ivec2 px = clamp(ivec2((vec2(g) + 0.5) / vec2(p.grid) * vec2(p.size)), ivec2(0), p.size - 1);
+    ivec2 cs = textureSize(cand, 0);
+    ivec2 cq = clamp(ivec2((vec2(px) + 0.5) * vec2(cs) / vec2(p.size)), ivec2(0), cs - 1);
+    vec4 t = texelFetch(cand, cq, 0);
+    vec2 m = imageLoad(mv, px).xy;
+    o.s[g.y * p.grid.x + g.x] = vec4(p.pair != 0 ? t.zw : t.xy, m);
+    if (g.x == 0 && g.y == 0) o.seq = p.seq;
+}
