@@ -22,6 +22,18 @@ int main(void) {
     gpu_frame_put(g, 3 * GFN, 50, 60, 500000);          // a submission that ended late, began early: the span widens
     gpu_frame_put(g, 3 * GFN, 10, 90, 500000);
     CHECK(gpu_frame_span(g, 3 * GFN, &a, &b) && a == 10 && b == 90 && fabs(gpu_frame_ms(g, 3 * GFN) - 1.0) < 1e-9);
+    {   // [UIT 0476] busy: overlapping submissions count once, gaps not at all
+        uint64_t le = 0;
+        CHECK(gpu_busy_part(&le, 100, 200) == 100 && le == 200);
+        CHECK(gpu_busy_part(&le, 150, 260) == 60 && le == 260);    // began before the last one ended
+        CHECK(gpu_busy_part(&le, 170, 240) == 0 && le == 260);     // wholly inside
+        CHECK(gpu_busy_part(&le, 300, 350) == 50 && le == 350);    // after a 40-tick gap: the gap is not busy
+        gpu_frame_put2(g, 4 * GFN, 0, 10, 3000000, 2000000);
+        gpu_frame_put2(g, 4 * GFN, 0, 20, 3000000, 1000000);
+        CHECK(fabs(gpu_frame_ms(g, 4 * GFN) - 6.0) < 1e-9 && fabs(gpu_frame_busy_ms(g, 4 * GFN) - 3.0) < 1e-9);
+        gpu_frame_put(g, 4 * GFN + 1, 0, 10, 2000000);              // the plain put: busy = its duration
+        CHECK(fabs(gpu_frame_busy_ms(g, 4 * GFN + 1) - 2.0) < 1e-9 && gpu_frame_busy_ms(g, 5) == -1);
+    }
     printf(bad ? "test_gpuframe: %d failure(s)\n" : "test_gpuframe: ok\n", bad);
     return bad != 0;
 }

@@ -1967,22 +1967,27 @@ static void gpu_frame_add(int slot) {   // the retire thread, after the slot's f
     if (!g_tsq || slot < 0 || slot >= SLOTS) return;
     if (vk.vkGetQueryPoolResults(vkc.device, g_tsq, (uint32_t)(2 * slot), 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0]) return;
     uint64_t dur = (uint64_t)((double)(t[1] - t[0]) * vkc.props.limits.timestampPeriod), beg = end > dur ? end - dur : 0;
-    gpu_frame_put(g_gf, atomic_load_explicit(&g_slot_frame[slot], memory_order_relaxed), beg, end, dur);
+    static uint64_t last_end;   // [UIT 0476] the retire thread only
+    uint64_t busy = (uint64_t)((double)gpu_busy_part(&last_end, t[0], t[1]) * vkc.props.limits.timestampPeriod);
+    gpu_frame_put2(g_gf, atomic_load_explicit(&g_slot_frame[slot], memory_order_relaxed), beg, end, dur, busy);
 }
-double mtl_gpu_ms(uint64_t f) { return gpu_frame_ms(g_gf, f); }   // -1: not measured (no submission of that frame seen complete)
+double mtl_gpu_ms(uint64_t f) { return gpu_frame_ms(g_gf, f); }
+double mtl_gpu_busy_ms(uint64_t f) { return gpu_frame_busy_ms(g_gf, f); }   // [UIT 0476]   // -1: not measured (no submission of that frame seen complete)
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) { return gpu_frame_span(g_gf, f, t0, t1); }   // host clock
 // The average and the worst frame of the last `n` complete frames (ending 8 frames back): the per-frame log line.
-static void gpu_frames_recent(uint64_t n, double *avg, double *worst, uint64_t *got) {
+static void gpu_frames_recent2(uint64_t n, double *avg, double *worst, uint64_t *got, double *busy) {
     uint64_t cur = atomic_load_explicit(&g_vk_frame, memory_order_relaxed), c = 0;
-    double s = 0, w = 0;
+    double s = 0, w = 0, b = 0;
     if (n > GFN - 16) n = GFN - 16;
     for (uint64_t f = cur > 8 + n ? cur - 8 - n : 1; f + 8 <= cur; f++) {
-        double g = mtl_gpu_ms(f);
-        if (g < 0) continue;
-        s += g; c++; if (g > w) w = g;
+        double g = mtl_gpu_ms(f), u = mtl_gpu_busy_ms(f);
+        if (g < 0 || u < 0) continue;
+        s += g; b += u; c++; if (g > w) w = g;
     }
     *avg = c ? s / c : 0; *worst = w; *got = c;
+    if (busy) *busy = c ? b / c : 0;
 }
+static void gpu_frames_recent(uint64_t n, double *avg, double *worst, uint64_t *got) { gpu_frames_recent2(n, avg, worst, got, NULL); }
 // [UIT 0232] the [critical path] line's GPU time: the average of the last 300 measured frames, -1 when none
 double vkb_gpu_ms_recent(void) { double a, w; uint64_t g; gpu_frames_recent(300, &a, &w, &g); return g ? a : -1; }
 static void gpu_time_end(int slot, VkCommandBuffer cb) {   // into the submission's last command buffer
@@ -2917,10 +2922,11 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                     pj = j; pi = it; ps = sc; ph = hp; pn = ns;
                 }
             }
-            double ga, gw; uint64_t gn; gpu_frames_recent(300, &ga, &gw, &gn);
+            double ga, gw, gb; uint64_t gn; gpu_frames_recent2(300, &ga, &gw, &gn, &gb);
             VLOG("per frame: GPU %.1f ms (whole submissions), recording waited %.1f ms for a free command slot; "
-                 "GPU per game frame: %.1f ms average, %.1f ms worst (%llu frames measured)",
-                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn);
+                 "GPU per game frame: %.1f ms average, %.1f ms worst (%llu frames measured); [UIT 0476] GPU busy %.1f ms average "
+                 "(overlapping submissions counted once)",
+                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb);
             vkb_mem_log();   // [UIT native] TOTK_VK_MEMLOG=1: video memory budget and process memory
             pgpu = g_gpu_ns; pwait = g_slot_wait_ns;
             static uint64_t pl[LK_COUNT], pn[LK_COUNT];
