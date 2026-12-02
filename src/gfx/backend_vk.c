@@ -40,6 +40,18 @@ static _Atomic int g_ok = -1;   // -1 not initialised, 0 no Vulkan (null behavio
 static VkSemaphore g_timeline;
 static VkSemaphore g_vis;   // [UIT 0449] TOTK_VK_FENCE_EARLY: value f once submission f's image copy backs are done (FW_VIS)
 static uint64_t g_fence;                 // last submitted (submit thread; read under g_mu by others)
+/* [UIT 0487] for FSR 3.1 (src/vk/vk_fsr3.cpp): the last submitted fence, the GPU's progress, and a wait for a value */
+uint64_t vkb_fence_submitted(void) { return __atomic_load_n(&g_fence, __ATOMIC_RELAXED); }
+uint64_t vkb_fence_completed(void) {
+    uint64_t v = 0;
+    if (g_timeline && vk.vkGetSemaphoreCounterValue(vkc.device, g_timeline, &v) != VK_SUCCESS) v = 0;
+    return v;
+}
+void vkb_fence_wait(uint64_t value, uint64_t timeout_ns) {
+    if (!g_timeline) return;
+    VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_timeline, .pValues = &value};
+    vk.vkWaitSemaphores(vkc.device, &wi, timeout_ns);
+}
 static uint64_t g_done;                  // last retired (under g_mu)
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;

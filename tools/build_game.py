@@ -49,6 +49,10 @@ GFX = ['src/gfx/nvn/hle_nvn.c', 'src/gfx/nvn/nvn_tex.c', 'src/gfx/nvn/totk_nvn_e
        'src/gfx/vkb_draw.c', 'src/gfx/tex/nvn_deswizzle.c', 'src/gfx/tex/astc.c', 'src/gfx/vkb_bc7.c',
        'src/gfx/tex/bc7.cpp', 'src/gfx/tex/bc7enc/bc7enc.cpp', 'src/gfx/tex/bc7enc/rgbcx.cpp', 'src/gfx/tex/bc7key.c',
        'src/gfx/vkb_dlss.c', 'src/vk/dlss_sl.c',
+       'src/vk/vk_fsr3.cpp',   # [UIT 0487] AMD FSR 3.1, and below the FidelityFX SDK 1.1.4 subset it drives (MIT)
+       'third_party/FidelityFX/sdk/src/backends/vk/ffx_vk.cpp', 'third_party/FidelityFX/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp',
+       'third_party/FidelityFX/sdk/src/shared/ffx_assert.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_object_management.cpp',
+       'third_party/FidelityFX/sdk/src/shared/ffx_breadcrumbs_list.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_message.cpp',
        'src/gfx/vkb_mem.c', 'src/gfx/vkb_pfor.c']   # [UIT 0075] texture memory ([UIT 0104] our own suballocator, src/gfx/vkb_suballoc.h)
 GFX_INCLUDES = '-Isrc/gfx -Isrc/gfx/nvn -Isrc/gfx/nvn/include -Isrc/gfx/compat'
 # [UIT 0235] the graphics code compiles without warnings (-Wno-everything, was -w), except the few that are always a bug:
@@ -281,6 +285,12 @@ def main():
             cxx = src.endswith('.cpp')
             obj = f'build/obj/{src.rsplit(".", 1)[0].replace("/", "_")}.o'
             lines.append(f'build {obj}: {"gfxcxx" if cxx else "gfxcc"} {src}')
+            if src == 'src/vk/vk_fsr3.cpp' or src.startswith('third_party/FidelityFX/'):
+                # [UIT 0487] the SDK's own include layout; ffx_compat.h force-included so AMD's sources build with clang
+                # unchanged; -w: AMD's code is not ours to fix
+                ffx = 'third_party/FidelityFX'
+                lines.append(f'  gfxflags = {CFLAGS} -w -I{ffx}/stdshim {GFX_INCLUDES} -Isrc/vk -include {ffx}/ffx_compat.h -I{ffx}/sdk/include '
+                             f'-I{ffx}/sdk/src/shared -I{ffx}/sdk/src/backends/shared -I{ffx}/spirv -I{ffx}')
             if src == 'src/host/window_sdl.c':
                 lines.append(f'  gfxflags = {CFLAGS} {GFX_WARN} {GFX_INCLUDES} -Ibuild')   # build/uit_icon.h
             if src == 'src/vk/dlss_sl.c':
