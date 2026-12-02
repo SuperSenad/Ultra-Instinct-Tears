@@ -211,6 +211,7 @@ static void dt_end(VkCommandBuffer cb, int k) {
     g_dt_i++;
 }
 
+static atomic_uint g_scene_reads;   /* [UIT 0485] below */
 static void status_line(void) {
     if (++W.st.draws < STATUS_EVERY) return;
     char gt[96] = "";
@@ -231,9 +232,9 @@ static void status_line(void) {
     }
     DLOG("status: %u upscale draws: DLSS %u, kept %u (%s); accepted %u, jittered %u (max |j| %.2f px, %u phases, told "
          "(%.3f, %.3f), jitter %s, sign %+d); camera motion: %u frames moving, max %.1f px; history resets: start %u, gap %u, "
-         "size %u, cut %u%s", W.st.draws, ev - W.st.evals0, kept, kl ? ks : "-", W.st.acc, W.st.jit, W.st.jmax, W.phases,
+         "size %u, cut %u; scene sampled after DLSS %u (total)%s", W.st.draws, ev - W.st.evals0, kept, kl ? ks : "-", W.st.acc, W.st.jit, W.st.jmax, W.phases,
          W.st.rjx, W.st.rjy, jitter_wanted() ? "on" : "off (TOTK_DLSS_JITTER=0)", (int)jitter_sign(), W.st.mv_n, W.st.mvmax,
-         W.st.rs[0], W.st.rs[1], W.st.rs[2], W.st.rs[3], gt);
+         W.st.rs[0], W.st.rs[1], W.st.rs[2], W.st.rs[3], atomic_load(&g_scene_reads), gt);
     W.st.evals0 = ev;
     W.st.draws = W.st.acc = W.st.jit = W.st.mv_n = 0;
     memset(W.st.rs, 0, sizeof W.st.rs);
@@ -370,11 +371,16 @@ static VkDescriptorSet g_sh_sets[SETS];
 static unsigned g_sh_i;
 static int g_sh_ready;   /* 0 not tried, 1 ready, -1 failed (no sharpening, said once) */
 typedef struct { float amount[4]; int32_t size[2]; } sh_push;
+static atomic_int g_sh_live = -1;   /* the overlay's value in thousandths; -1: TOTK_DLSS_SHARPNESS */
 static float sharp_amount(void) {   /* 0 off .. 1 strongest; read each frame (live) */
+    int l = atomic_load_explicit(&g_sh_live, memory_order_relaxed);
+    if (l >= 0) return (float)l / 1000.0f;
     const char *e = getenv("TOTK_DLSS_SHARPNESS");
     float v = e && *e && *e != '-' ? (float)atof(e) : 0.0f;
     return v <= 0 ? 0.0f : v > 1 ? 1.0f : v;
 }
+float vkb_dl_sharpness(void) { return sharp_amount(); }
+void vkb_dl_set_sharpness(float v) { atomic_store(&g_sh_live, (int)lroundf((v <= 0 ? 0.0f : v > 1 ? 1.0f : v) * 1000.0f)); }
 static int sharp_init(void) {
     VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
@@ -1027,6 +1033,20 @@ static int dmv_redraw(VkCommandBuffer cb, uint32_t stamp, uint32_t n, vkb_image 
     return 1;
 }
 
+/* [UIT 0485] The jittered scene after DLSS. totk-pc-recomp hands DLSS's picture to any later pass that samples the
+   scene, for its case where the game's tonemap (not the upscale draw) did the scaling and the jittered scene reached
+   the screen. Here jitter only runs while the walk confirms the game's own upscale draw is the one DLSS replaces, so
+   that case keeps the game's upscale and no jitter. What is left is a draw after the upscale (same frame) still
+   sampling the scene: counted and logged, so a log shows whether any such draw exists before swapping images. */
+static vkb_image *_Atomic g_scene_after;   /* the scene DLSS read this frame, until the next frame's G-buffer */
+void vkb_dl_sampled(const vkb_image *im) {
+    vkb_image *s = atomic_load_explicit(&g_scene_after, memory_order_relaxed);
+    if (!s || im != s) return;
+    if (atomic_fetch_add(&g_scene_reads, 1) == 0)
+        DLOG("a draw after DLSS samples the jittered scene (%ux%u): that draw shows it without DLSS (counted in the status line)",
+             im->width, im->height);
+}
+
 static int sharpen(VkCommandBuffer cb, float amount) {
     if (amount <= 0) return 0;
     if (!g_sh_ready) {
@@ -1175,6 +1195,7 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
         vk.vkCmdBlitImage(cb, sh ? g_sh.img : g_out.img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
         vkb_image_written_by(dst, VKB_W_UPSCALE, 0);
     }
+    if (ok) atomic_store(&g_scene_after, color);   // [UIT 0485]
     dt_end(cb, dt);   // [UIT 0475]
     pthread_mutex_unlock(&g_mu);
     static atomic_uint said;
@@ -1198,6 +1219,7 @@ int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d) {
         for (int i = 0; i < rt->n && i < 8; i++) nc += rt->color[i] != NULL;
         if (nc >= 3) {
             st->gb_seen = 1; st->gdepth = *rt->depth; st->has_gdepth = 1;
+            if (rec) atomic_store(&g_scene_after, NULL);   // [UIT 0485] a new frame's scene
             ring_e e = {0};
             if (walk) { walk_gb(d, &e); e.a = d->a; e.gen = W.gen; if (d->role == 1) ring_put(&e); }
             else if (!ring_take(d->a, R_GB, &e)) e.jit_on = 0;

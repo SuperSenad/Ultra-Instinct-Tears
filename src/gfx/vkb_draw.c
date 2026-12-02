@@ -994,6 +994,7 @@ static void prepare_images(const vkb_shader *sh, int stage) {
         const view_t *v = NULL;
         vkb_image *im = sh->tex[i].separate ? NULL : handle_image(S.tex[stage][sh->tex[i].slot], &v);
         if (im && im->refresh_from) vkb_tex_refresh(cb, im);
+        if (im) vkb_dl_sampled(im);   // [UIT 0485]
         if (!im || fb_sampled(im)) continue;   // a sampled target: the pass sets its layout
         vkb_tex_upload(cb, im);
         if (!vkb_layout_is(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))

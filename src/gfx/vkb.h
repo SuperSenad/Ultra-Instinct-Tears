@@ -356,6 +356,7 @@ int vkb_dl_easu(const char *key);            // the game's upscale shader: 2 HDR
 int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d);   // 1: DLSS replaced this draw (skip it)
 int vkb_dl_jittered(const vkb_dl_state *st, const p_set_rt *rt, int count);   // jitter this draw's viewport
 void vkb_dl_failed(void);
+void vkb_dl_sampled(const vkb_image *im);   // [UIT 0485] a draw samples this image (after DLSS: counted)
 // [UIT 0473] TOTK_DLSS_DRAW_MV (vkb_dlss.c, vkb_dmv.h): motion vectors of each draw. The walk gives each jittered
 // draw whose vertex shader stores its positions a slot (vkb_dmv_walk); every graphics draw then pushes the 32 bytes
 // vkb_dmv_push gives (zeros: no store), as the shaders read them whenever the setting is on.
