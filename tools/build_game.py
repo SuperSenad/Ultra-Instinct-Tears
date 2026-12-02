@@ -75,21 +75,38 @@ LIBS += ' -Wl,--stack,67108864'
 # ran smoother). main() still runs: MinGW's WinMainCRTStartup calls it with argc / argv. The helper programs built by
 # --target (probes, tests) stay console programs: their output is read from the console.
 GUI_SUBSYSTEM = '-Wl,--subsystem,windows'
-CFLAGS = '-O2 -march=x86-64-v3 -g -gcodeview -fno-strict-aliasing -D_FILE_OFFSET_BITS=64'
-GAME_CFLAGS = CFLAGS + ' -w -Isrc/runtime'
+# Host/runtime keeps full CodeView types. Generated game C is line tables only: those
+# files are huge, and a full type stream makes the PDB (and the mostly serial type-merge
+# at the link) very large. -gcodeview-ghash writes .debug$H so the link can use GHASH.
+HOST_DEBUG = '-g -gcodeview -gcodeview-ghash'
+GAME_DEBUG = '-gline-tables-only -gcodeview -gcodeview-ghash'
+CFLAGS = f'-O2 -march=x86-64-v3 {HOST_DEBUG} -fno-strict-aliasing -D_FILE_OFFSET_BITS=64'
+
+
+def with_game_debug(cflags):
+    """Line-table CodeView for generated game C (and the same ghash hashes as the host)."""
+    return cflags.replace(HOST_DEBUG, GAME_DEBUG) + ' -w -Isrc/runtime'
+
+
+GAME_CFLAGS = with_game_debug(CFLAGS)
 
 
 def speed_flags(a):
     """[UIT 0019] --opt / --lto / --pgo: added to every compile (and the link); the huge -O0 game files stay as they
     are (no LTO, no instrumentation: their -O0 is about compile time, see below)."""
     global CFLAGS, GAME_CFLAGS, GAME_O0_FLAGS, LINK_EXTRA
-    GAME_O0_FLAGS = GAME_CFLAGS.replace('-O2', '-O0') + O0_OUTLINE
+    GAME_O0_FLAGS = with_game_debug(CFLAGS).replace('-O2', '-O0') + O0_OUTLINE
     extra, link = [], []
     if a.opt == 'O3':
         CFLAGS = CFLAGS.replace('-O2', '-O3')
     if a.lto == 'thin':
+        # The Windows build invokes MinGW ld.lld (clang -fuse-ld=lld, -m i386pep), not lld-link.
+        # GNU-style flags are the ones that driver accepts; it rewrites them for the COFF linker
+        # (--thinlto-jobs=N -> /opt:lldltojobs=N, --thinlto-cache-dir= -> /lldltocache:).
         extra.append('-flto=thin')
-        link += ['-flto=thin', '-Wl,--thinlto-cache-dir=build/lto-cache', '-Wl,--thinlto-cache-policy=cache_size_bytes=16g',
+        link += ['-flto=thin',
+                 '-Wl,--thinlto-cache-dir=build/lto-cache',
+                 '-Wl,--thinlto-cache-policy=cache_size_bytes=16g:prune_after=336h:prune_interval=24h',
                  '-Wl,--thinlto-jobs=$ltojobs', f'-O{a.opt[1]}']
     if a.pgo == 'gen':
         extra += ['-fprofile-generate', '-DUIT_PGO_GEN']
@@ -102,7 +119,7 @@ def speed_flags(a):
         extra += [f'-fprofile-use={pathlib.Path(a.profile).as_posix()}', '-Wno-profile-instr-unprofiled',
                   '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-missing', '-Wno-backend-plugin']
     CFLAGS = ' '.join([CFLAGS] + extra)
-    GAME_CFLAGS = CFLAGS + ' -w -Isrc/runtime'
+    GAME_CFLAGS = with_game_debug(CFLAGS)
     LINK_EXTRA = ' '.join(link)
     if a.opt != 'O2' or a.lto != 'off' or a.pgo != 'off':
         print(f'speed options: {a.opt}, LTO {a.lto}, PGO {a.pgo}' + (f' ({a.profile})' if a.pgo == 'use' else ''), flush=True)
@@ -224,6 +241,8 @@ def main():
     gen = ROOT / a.generated
     build = ROOT / 'build'
     build.mkdir(exist_ok=True)
+    if a.lto == 'thin':
+        (build / 'lto-cache').mkdir(exist_ok=True)   # under build/: the updater never replaces this folder
     lines = [
         'builddir = build',   # ninja's own state (.ninja_log, .ninja_deps) in build/, not beside the sources
         f'cflags = {CFLAGS} -Wall -Wno-unused-function -Werror=infinite-recursion -Ibuild',   # build/version.h (the game's code: not, so a new version rebuilds nothing of it)
@@ -258,8 +277,12 @@ def main():
            '  pool = o0try'] if a.o0_try > 0 else []),
         'rule rc',   # ([UIT 0370] the split rule goes in here when a file needs it: split_rule)
         '  command = llvm-windres --target=pe-x86-64 -I . $in -o $out',
+        # --threads matches the CPU mask. -Xlink,-debug:ghash is how MinGW ld.lld
+        # takes /DEBUG:GHASH (faster PDB type merging); --pdb already turns debug on.
         'rule link',
-        f'  command = clang -fuse-ld=lld -g {LINK_EXTRA + " " if LINK_EXTRA else ""}-Wl,--pdb=$pdb -o $out @$out.rsp {LIBS} $subsystem',
+        f'  command = clang -fuse-ld=lld -g {LINK_EXTRA + " " if LINK_EXTRA else ""}'
+        '-Wl,--threads=$ltojobs -Wl,-Xlink,-debug:ghash -Wl,--pdb=$pdb '
+        f'-o $out @$out.rsp {LIBS} $subsystem',
         '  rspfile = $out.rsp',
         '  rspfile_content = $in',
         '',
