@@ -806,7 +806,7 @@ def step_lift(dump, state, cpus):
     # lifted again so that site's patch goes in (Graphics > Detail and pop-in > Shadow resolution)
     confirm = ROOT / 'diag/lift-confirm.txt'
     stamp = tree_hash(sorted((ROOT / 'tools/lifter').glob('*.py')) + sorted((ROOT / 'tools/lifter').glob('*.txt')) +   # (*.txt: spin_waits_v143.txt, UIT 0077)
-                      [ROOT / 'tools/gen_game.py'] +
+                      [ROOT / 'tools/gen_game.py', ROOT / 'src/host/mouse_direct_sites.h'] +   # [UIT 0510] patches.py reads it
                       ([confirm] if confirm.is_file() else []))
     opts = lift_options()   # lift-time settings (UIT 0078): changing one lifts the code again
     if opts:
