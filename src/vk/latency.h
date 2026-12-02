@@ -1,0 +1,18 @@
+// [UIT 0490] Low latency (Graphics > Display > Low latency (test), TOTK_REFLEX = off | auto | on | boost; read at start):
+// NVIDIA Reflex through VK_NV_low_latency2, or AMD Anti-Lag 2 through VK_AMD_anti_lag ("auto" on a GPU without
+// Reflex). Both hold the game's next frame back just long enough that input is read as late as the GPU allows, which
+// lowers the time from a button press to the screen when the GPU is the limit. "boost" also keeps NVIDIA's clocks up.
+// Fail-closed: off (no extension enabled, nothing called) unless the setting asks and the driver offers the extension
+// and its functions; a sleep that is not signalled within 50 ms is given up on for that frame.
+#pragma once
+#include "vk.h"
+
+int vk_latency_wanted(void);           // 0 off, 1 auto, 2 on, 3 boost (TOTK_REFLEX)
+void vk_latency_device(void);          // after vkCreateDevice: the functions; vkc.latency set (0 none, 1 Reflex, 2 Anti-Lag 2)
+const void *vk_latency_swapchain_next(const void *next);   // the swapchain's pNext chain (Reflex: latency mode on)
+void vk_latency_swapchain(VkSwapchainKHR sc);   // created (VK_NULL_HANDLE: about to be destroyed); present thread
+// the present thread around vkQueuePresentKHR: the present id to chain (0: none) and the markers
+uint64_t vk_latency_present_begin(void);
+void vk_latency_present_end(uint64_t id);
+// the game's thread (nvnQueuePresentTexture): frame's simulation and submission ended; then the sleep before the next one
+void uit_latency_frame_end(uint64_t frame);

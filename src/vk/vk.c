@@ -1,5 +1,6 @@
 // The shared Vulkan instance and device (see vk.h).
 #include "vk.h"
+#include "latency.h"   // [UIT 0490]
 #include "dlss.h"
 
 #include <SDL3/SDL.h>
@@ -188,6 +189,10 @@ static VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT ffld = {VK_
 static int has_fl, has_fld;
 static VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR flr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
 static int has_lr;
+// [UIT 0490] low latency (TOTK_REFLEX): NVIDIA Reflex needs present ids; AMD Anti-Lag 2 on a GPU without Reflex
+static VkPhysicalDevicePresentIdFeaturesKHR fpid = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+static VkPhysicalDeviceAntiLagFeaturesAMD fal = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};
+static int has_ll2, has_pid, has_al;
 #ifdef VK_EXT_depth_bias_control
 static VkPhysicalDeviceDepthBiasControlFeaturesEXT fdbc = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT};
 static int has_dbc;
@@ -204,6 +209,9 @@ static uint64_t fp_mix(uint64_t h, const void *p, size_t n) {
     return h;
 }
 static int fp_skip_name(const char *name) {
+    // [UIT 0490] the low-latency extensions change no compiled shader either
+    if (!strcmp(name, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) || !strcmp(name, VK_KHR_PRESENT_ID_EXTENSION_NAME) ||
+        !strcmp(name, VK_AMD_ANTI_LAG_EXTENSION_NAME)) return 1;
 #ifdef VK_EXT_device_fault
     return !strcmp(name, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
 #else
@@ -279,6 +287,10 @@ static int create_device(void) {
         {VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, NULL, &vkc.has_checkpoints},
         // [UIT 0075] the VRAM budget (a query; src/gfx/vkb_mem.c keeps its background blocks under 85% of it)
         {VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, NULL, &vkc.has_memory_budget},
+        // [UIT 0490] TOTK_REFLEX (off by default: none of these is enabled then)
+        {VK_KHR_PRESENT_ID_EXTENSION_NAME, &fpid, &has_pid},
+        {VK_NV_LOW_LATENCY_2_EXTENSION_NAME, NULL, &has_ll2},
+        {VK_AMD_ANTI_LAG_EXTENSION_NAME, &fal, &has_al},
 #ifdef VK_EXT_depth_bias_control
         // [UIT 0123] depth bias in depth units: D16 / D24 shadow maps are float buffers here (src/gfx/vkb_tex.c)
         {VK_EXT_DEPTH_BIAS_CONTROL_EXTENSION_NAME, &fdbc, &has_dbc},
@@ -296,6 +308,10 @@ static int create_device(void) {
         if (want[i].flag == &has_dbc) { const char *e = getenv("TOTK_VK_DEPTH_BIAS_FIX"); if (e && e[0] == '0' && !e[1]) continue; }
 #endif
         if (want[i].flag == &vkc.has_checkpoints && !getenv("TOTK_VK_CHECKPOINTS")) continue;
+        if ((want[i].flag == &has_pid || want[i].flag == &has_ll2 || want[i].flag == &has_al) && !vk_latency_wanted()) continue;
+        if (want[i].flag == &has_pid && !ext_in(&ex, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) continue;   // only for Reflex
+        // Anti-Lag 2 only for "auto", and only without Reflex
+        if (want[i].flag == &has_al && (vk_latency_wanted() != 1 || has_ll2)) continue;
 #ifdef VK_EXT_device_fault
         if (want[i].flag == &has_fault) { const char *e = getenv("TOTK_VK_DEVICE_FAULT"); if (e && e[0] == '0' && !e[1]) continue; }
 #endif
@@ -326,6 +342,8 @@ static int create_device(void) {
     vkc.has_feedback_loop = has_fl && has_fld && ffl.attachmentFeedbackLoopLayout && ffld.attachmentFeedbackLoopDynamicState;
     if (!vkc.has_feedback_loop) LOG("no attachment feedback loops: textures that are attachments of their pass read empty");
     vkc.has_local_read = has_lr && flr.dynamicRenderingLocalRead;
+    vkc.latency = has_ll2 && has_pid && fpid.presentId ? 1 : has_al && fal.antiLag ? 2 : 0;   // [UIT 0490]
+    if (vk_latency_wanted() && !vkc.latency) LOG("TOTK_REFLEX: neither VK_NV_low_latency2 nor VK_AMD_anti_lag is offered: low latency off");
 #ifdef VK_EXT_depth_bias_control
     vkc.has_depth_bias_float = has_dbc && fdbc.depthBiasControl && fdbc.floatRepresentation;
 #endif
@@ -365,6 +383,7 @@ static int create_device(void) {
 #define LOAD(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(vkc.device, #f);
     VK_FN_DEVICE(LOAD)
 #undef LOAD
+    vk_latency_device();   // [UIT 0490]
 #ifdef VK_EXT_depth_bias_control
     if (vkc.has_depth_bias_float)
         vkc.cmd_set_depth_bias2 = (PFN_vkCmdSetDepthBias2EXT)vk.vkGetDeviceProcAddr(vkc.device, "vkCmdSetDepthBias2EXT");

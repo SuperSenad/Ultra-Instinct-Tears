@@ -10,6 +10,7 @@
 #include "present.h"
 #include "present_fsr.h"
 #include "present_color.h"   // [UIT 0488]
+#include "latency.h"   // [UIT 0490]
 #include "overlay_vk.h"
 #include "../host/overlay_share.h"
 #include "vk.h"
@@ -67,6 +68,7 @@ static int create_present_objects(void) {
 }
 
 static void destroy_swapchain(void) {
+    vk_latency_swapchain(VK_NULL_HANDLE);   // [UIT 0490] the game's thread no longer sleeps on it
     ovk_swapchain_gone();   // [UIT 0172] the overlay's views of the images (the callers waited for the present work)
     for (uint32_t i = 0; i < nimages; i++) vk.vkDestroySemaphore(vkc.device, render_done[i], NULL);
     if (swapchain) vk.vkDestroySwapchainKHR(vkc.device, swapchain, NULL);
@@ -162,13 +164,14 @@ static int create_swapchain(void) {
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > MAX_IMAGES) count = MAX_IMAGES;
     shot_src = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;   // [UIT 0346] screenshots
-    VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = vkc.surface,
+    VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .pNext = vk_latency_swapchain_next(NULL), .surface = vkc.surface,
         .minImageCount = count, .imageFormat = format, .imageColorSpace = pick.colorSpace, .imageExtent = extent,
         .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                              (shot_src ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE};
     if (!vk_check(vk.vkCreateSwapchainKHR(vkc.device, &ci, NULL, &swapchain), "vkCreateSwapchainKHR")) return 0;
+    vk_latency_swapchain(swapchain);   // [UIT 0490]
     nimages = MAX_IMAGES;
     vk.vkGetSwapchainImagesKHR(vkc.device, swapchain, &nimages, images);
     VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -406,10 +409,14 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &render_done[idx], .swapchainCount = 1, .pSwapchains = &swapchain,
                            .pImageIndices = &idx};
+    uint64_t lat_id = vk_latency_present_begin();   // [UIT 0490] the newest game frame's id (0: none)
+    VkPresentIdKHR pid = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &lat_id};
+    if (lat_id) pi.pNext = &pid;
     vk_pqueue_lock();   // [UIT 0248] a queue of its own (TOTK_VK_PRESENT_QUEUE), else the replayer's (it submits on the same queue)
     VkResult s = vk.vkQueueSubmit2(vkc.pqueue, 1, &si, in_flight[slot]);
     r = s == VK_SUCCESS ? vk.vkQueuePresentKHR(vkc.pqueue, &pi) : s;
     vk_pqueue_unlock();
+    vk_latency_present_end(lat_id);
     if (!vk_check(s, "vkQueueSubmit2")) {
         if (shot) { vkp_shot_release(shot); uit_shot_failed("the frame was not submitted"); }
         return 0;

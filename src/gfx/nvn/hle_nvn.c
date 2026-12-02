@@ -3690,4 +3690,5 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (f >= 8 && slow_on()) slow_emit(f - 8);
     prev_out = now_ns();
     totk_tl(TL_PRES_OUT, 0, 0);
+    { extern void uit_latency_frame_end(uint64_t frame) __attribute__((weak_import)); if (uit_latency_frame_end) uit_latency_frame_end(o->presents); }   // [UIT 0490] TOTK_REFLEX: the sleep before the next frame (weak: tests without src/vk)
 }
