@@ -3203,7 +3203,7 @@ struct App {
         else if (now - toast_at < 3.0) msg = toast, col = pal::body, dot = true;
         else if (save_at >= 0) msg = "Saving\xE2\x80\xA6";
         else if (now - saved_at < 2.5) msg = "Saved to ultrainstincttears.cfg", dot = true;
-        else if (tab == TAB_SAVES && sv.page != SP_Slots && sv.slot >= 0) msg = sv.dirty ? "Changes not saved yet" : "Nothing changed yet", col = sv.dirty ? pal::gold : pal::dim;   // [UIT 0475]
+        else if (tab == TAB_SAVES) msg = sv.page == SP_Slots || sv.slot < 0 ? "Nothing is written to a save until you choose Save changes. A backup is made first" : sv.dirty ? "Changes not saved yet" : "Nothing changed yet", col = sv.page != SP_Slots && sv.slot >= 0 && sv.dirty ? pal::gold : pal::dim;   // [UIT 0475]
         else if (!(rb = rebuild_line()).empty()) msg = rb, col = pal::gold;   // [UIT 0389] click: About > Rebuild the game
         else if (update_avail && !running) msg = avail_line(), col = pal::gold;   // [UIT 0320] the one-line notice
         else msg = cfg.exists ? "Changes save automatically" : "No ultrainstincttears.cfg yet: the first change creates it";
