@@ -140,7 +140,9 @@ static void test_table(const mini::vector<Setting> &S) {
     int live = 0;
     for (const Setting &s : S) {
         bool in_overlay = s.key == "TOTK_FSR" || s.type == Type::Pad || s.type == Type::Key;
-        for (int i = 0; i < OV_COUNT && !in_overlay; i++) in_overlay = kUitOvSettings[i].key && s.key == kUitOvSettings[i].key;
+        // [UIT 0492] HDR output is the one overlay row saved for the next start (the swapchain is made at start): restart
+        for (int i = 0; i < OV_COUNT && !in_overlay; i++) in_overlay = i != OV_HDR && kUitOvSettings[i].key && s.key == kUitOvSettings[i].key;
+        if (s.key == "TOTK_HDR") CHECKM(s.applies == Applies::Restart, "TOTK_HDR: the launcher must say restart");
         CHECKM((s.applies == Applies::Live) == in_overlay, "%s: applies %s but the overlay %s it", s.key.c_str(),
                s.applies == Applies::Live ? "live" : "not live", in_overlay ? "changes" : "does not change");
         live += s.applies == Applies::Live;
