@@ -1,5 +1,6 @@
 # Ultra Instinct Tears
 
+[Jump to download instructions](https://github.com/SuperSenad/Ultra-Instinct-Tears#first-time-setup)
 
 A native Windows PC port of *The Legend of Zelda: Tears of the Kingdom* (version 1.4.3), built from your own copy of the game.
 
