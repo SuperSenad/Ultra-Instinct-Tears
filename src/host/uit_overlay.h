@@ -43,7 +43,9 @@ enum {
     OV_MOUSE, OV_MSENS, OV_MAIMSENS, OV_MINVERT,   // [UIT 0451] the mouse camera
     OV_CHEAT_DUR, OV_CHEAT_AMIIBO, OV_CHEAT_STAMINA, OV_CHEAT_ARROWS,
     OV_OPENPAD, OV_OPENPAD_PICK,   // [UIT 0455] the controller buttons that open the overlay, changed from the overlay itself
-    OV_SHOWFPS, OV_FTGRAPH, OV_SAVE, OV_MARK, OV_CAPTURE, OV_BENCHLEN, OV_BENCH,
+    OV_SHOWFPS, OV_FTGRAPH, OV_SAVE,
+    OV_PROF, OV_PROF_SAVE, OV_PROF_LOAD,   // [UIT 0493] settings profiles: three saved sets of the live settings
+    OV_MARK, OV_CAPTURE, OV_BENCHLEN, OV_BENCH,
     OV_SHOT, OV_SHOTKEY, OV_SHOTPAD,   // [UIT 0346] screenshots
     OV_KEYS,
     OV_RESTART, OV_QUIT,   // [UIT 0292] the Game tab's last rows ([UIT 0386]; each asks first)
@@ -188,6 +190,7 @@ typedef struct {
     UitOvBox panel, rowbox[OV_COUNT], dec[OV_COUNT], inc[OV_COUNT], bar[OV_COUNT], tabbox[UIT_OV_TABS], closebox;
     // saving
     unsigned char pending[OV_COUNT];
+    int prof;                         // [UIT 0493] the settings profile Save / Load use (0..2)
     uint64_t change_ms;
     char status[160];
     int status_bad;
@@ -268,6 +271,11 @@ float uit_ov_combo_progress(const UitOv *o, uint64_t now_ms);   // 0 = no hint s
 // Saves changes a short while after the last one (and at once when the overlay closes). 1 = wrote the file.
 int uit_ov_tick(UitOv *o, uint64_t now_ms);
 int uit_ov_flush(UitOv *o, uint64_t now_ms);
+// [UIT 0493] settings profiles (Overlay > Settings profile, Save / Load): the chosen profile's file beside cfg, its
+// save (the number of settings kept, 0: not saved) and load (the number changed, -1: none kept or no file)
+int uit_ov_profile_path(const char *cfg, int prof, char *out, size_t n);
+int uit_ov_profile_save(UitOv *o);
+int uit_ov_profile_load(UitOv *o);
 
 // ---- [UIT 0174] the Controls tab. The overlay's own keys and buttons are physical (arrows / WASD, Enter, Esc, the
 // D-pad, the labelled A / B / X, LB / RB, the combo and the hotkey), so no binding can lock you out of it.

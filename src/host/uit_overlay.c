@@ -164,6 +164,15 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "TOTK_OVERLAY_FRAMEGRAPH", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL, "Game > In-game overlay > Frame-time graph"},
     {OV_SAVE, UIT_OV_TAB_OVERLAY, UIT_OVS_BOOL, "Save changes to the settings file", "Off: changes last for this session only (turning it on saves them).",
      NULL, "on", B("on", "off"), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
+    // [UIT 0493] settings profiles: the live settings of every tab kept in one of three files beside the settings file
+    {OV_PROF, UIT_OV_TAB_OVERLAY, UIT_OVS_CHOICE, "Settings profile", "Which of three saved sets of settings Save and Load below use.",
+     NULL, "1", B(NULL, NULL), "1:Profile 1|2:Profile 2|3:Profile 3", 0, 0, 0, NULL, NULL, NULL, NULL},
+    {OV_PROF_SAVE, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Save settings to the profile",
+     "Keeps the settings this overlay changes live (every tab; not the buttons) in the chosen profile.",
+     NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
+    {OV_PROF_LOAD, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Load settings from the profile",
+     "Puts back the settings kept in the chosen profile, at once (and saves them, when saving is on).",
+     NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     {OV_MARK, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Mark in log", "Writes a numbered mark to the log, as F7 does (for bug reports).",
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     // [UIT 0157] what every draw of the next frame read, for a bug report of misplaced ground (as Shift+F7)
@@ -564,6 +573,7 @@ float uit_ov_text_width(const UitOvAtlas *a, int font, const char *t) {
 
 // ======================================================================== the overlay
 static const UitOvSetting *S(int id) { return &kUitOvSettings[id]; }
+static const char *cfg_path(UitOv *o);   // [UIT 0493] below
 
 static int openpad_index(const UitOv *o);
 static int spec_default(const char *s);   // [UIT 0455]
@@ -571,6 +581,7 @@ static void trial_check(UitOv *o, uint64_t now);
 static double get(UitOv *o, int id) {
     if (id == OV_OPENPAD) return openpad_index(o);   // [UIT 0455] -1: the buttons you chose yourself
     if (id == OV_SAVE) return o->save;
+    if (id == OV_PROF) return o->prof;   // [UIT 0493]
     if (id == OV_SHOWFPS) return o->show_fps;
     if (id == OV_FTGRAPH) return o->show_graph;
     return o->h && o->h->get ? o->h->get(id) : 0;
@@ -578,6 +589,7 @@ static double get(UitOv *o, int id) {
 
 static const char *why(UitOv *o, int id) {
     if (id == OV_SAVE || id == OV_SHOWFPS || id == OV_FTGRAPH || id == OV_KEYS || id == OV_RESTART || id == OV_QUIT) return NULL;
+    if (id == OV_PROF || id == OV_PROF_SAVE || id == OV_PROF_LOAD) return cfg_path(o) ? NULL : "No settings file was loaded";   // [UIT 0493]
     if (id == OV_OPENPAD || id == OV_OPENPAD_PICK) return o->h && o->h->pad_spec ? NULL : "Not available here";   // [UIT 0455]
     return o->h && o->h->why ? o->h->why(id) : NULL;
 }
@@ -696,7 +708,7 @@ int uit_ov_tick(UitOv *o, uint64_t now) {
 static void changed(UitOv *o, int id) {
     o->dirty = 1;
     if (id == OV_SAVE || id == OV_MARK || id == OV_CAPTURE || id == OV_BENCH || id == OV_SHOT || id == OV_KEYS || id == OV_DLSS ||
-        id == OV_RESTART || id == OV_QUIT || id == OV_OPENPAD_PICK) {
+        id == OV_RESTART || id == OV_QUIT || id == OV_OPENPAD_PICK || id == OV_PROF || id == OV_PROF_SAVE || id == OV_PROF_LOAD) {
         if (id == OV_DLSS) status(o, 0, "DLSS on / off lasts for this session (the launcher picks the upscaler)%s", NULL);
         return;
     }
@@ -722,10 +734,85 @@ static void set(UitOv *o, int id, double v) {
         } else status(o, 0, "Changes now last for this session only%s", NULL);
         return;
     }
+    if (id == OV_PROF) { o->prof = (int)llround(v) < 0 ? 0 : (int)llround(v) > 2 ? 2 : (int)llround(v); o->dirty = 1; return; }   // [UIT 0493]
     if (id == OV_SHOWFPS) o->show_fps = v >= 0.5;
     else if (id == OV_FTGRAPH) o->show_graph = v >= 0.5;
     else if (o->h && o->h->set) o->h->set(id, v);
     changed(o, id);
+}
+
+// ======================================================================== [UIT 0493] settings profiles
+// Three files beside the settings file (ultrainstincttears-profile-1.txt ..), one "KEY=value" line per setting the
+// overlay changes live and shows here, the value as the overlay holds it (a bool 0/1, a choice's index, a number). The
+// buttons, the overlay's own buttons and the next-start rows (HDR output) are not kept. Loading sets each through the
+// same path as a change in the menu (live, and saved to the settings file when saving is on); a setting that cannot
+// change now (greyed, or not in this build) is left and counted.
+static int prof_kept(UitOv *o, int id) {
+    const UitOvSetting *s = S(id);
+    if (!s->key || s->kind == UIT_OVS_ACTION || s->kind == UIT_OVS_INFO || id == OV_HDR || id == OV_OPENPAD) return 0;
+    return shown(o, id);
+}
+int uit_ov_profile_path(const char *cfg, int prof, char *out, size_t n) {
+    if (!cfg || !*cfg || prof < 0 || prof > 2) return 0;
+    size_t d = strlen(cfg);
+    while (d && cfg[d - 1] != '/' && cfg[d - 1] != '\\') d--;
+    int w = snprintf(out, n, "%.*sultrainstincttears-profile-%d.txt", (int)d, cfg, prof + 1);
+    return w > 0 && (size_t)w < n;
+}
+int uit_ov_profile_save(UitOv *o) {
+    char path[1024], tmp[1040];
+    if (!uit_ov_profile_path(cfg_path(o), o->prof, path, sizeof path)) { status(o, 1, "No settings file was loaded: no profile%s", NULL); return 0; }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { status(o, 1, "Profile not saved: cannot write it%s", NULL); return 0; }
+    fprintf(f, "# Ultra Instinct Tears settings profile %d (in-game overlay > Overlay > Settings profile)\n", o->prof + 1);
+    int n = 0;
+    for (int id = 0; id < OV_COUNT; id++)
+        if (prof_kept(o, id)) { fprintf(f, "%s=%.17g\n", S(id)->key, get(o, id)); n++; }
+    int ok = fclose(f) == 0;
+#ifdef _WIN32
+    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    ok = ok && rename(tmp, path) == 0;
+#endif
+    if (!ok) { remove(tmp); status(o, 1, "Profile not saved: cannot write it%s", NULL); return 0; }
+    char m[96];
+    snprintf(m, sizeof m, "Profile %d: %d settings kept%%s", o->prof + 1, n);
+    status(o, 0, m, NULL);
+    return n;
+}
+int uit_ov_profile_load(UitOv *o) {
+    char path[1024], line[256];
+    if (!uit_ov_profile_path(cfg_path(o), o->prof, path, sizeof path)) { status(o, 1, "No settings file was loaded: no profile%s", NULL); return -1; }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        char m[96];
+        snprintf(m, sizeof m, "Profile %d is empty: Save keeps the settings in it%%s", o->prof + 1);
+        status(o, 1, m, NULL);
+        return -1;
+    }
+    int changed_n = 0, left = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq) continue;
+        *eq = 0;
+        for (int id = 0; id < OV_COUNT; id++) {
+            if (!prof_kept(o, id) || strcmp(S(id)->key, line)) continue;
+            double v = atof(eq + 1);
+            if (fabs(get(o, id) - v) <= 1e-9) break;
+            if (why(o, id)) { left++; break; }
+            set(o, id, v);
+            changed_n++;
+            break;
+        }
+    }
+    fclose(f);
+    char m[128];
+    if (left) snprintf(m, sizeof m, "Profile %d: %d settings changed, %d cannot change now%%s", o->prof + 1, changed_n, left);
+    else snprintf(m, sizeof m, "Profile %d: %d settings changed%%s", o->prof + 1, changed_n);
+    status(o, 0, m, NULL);
+    o->dirty = 1;
+    return changed_n;
 }
 
 static int choice_ok(UitOv *o, int id, int i) {
@@ -1013,6 +1100,10 @@ static void step(UitOv *o, int id, int dir, int fast) {
     case UIT_OVS_ACTION:
         if (id == OV_OPENPAD_PICK) {   // [UIT 0455]
             if (dir == 0) pcap_start(o);
+            break;
+        }
+        if (id == OV_PROF_SAVE || id == OV_PROF_LOAD) {   // [UIT 0493]
+            if (dir == 0) { if (id == OV_PROF_SAVE) uit_ov_profile_save(o); else uit_ov_profile_load(o); }
             break;
         }
         if (id == OV_RESTART || id == OV_QUIT) {   // [UIT 0292] ask first: Cancel is focused
@@ -2115,6 +2206,7 @@ static void control(UitOv *o, Dl *d, int id, float x0, float x1, float cy, int o
         outline(d, x, y, x + w, y + h, on_row ? C_TEAL : P_LINE, 8 * sc, 1.5f * sc);
         text_c(d, UIT_OVF_SEMI, x + w * 0.5f, cy - bh * 0.5f, on_row ? C_TEXT : C_BODY,
                id == OV_SHOT ? "Take" : id == OV_CAPTURE ? "Capture" : id == OV_BENCH ? (o->bench_on ? "Stop" : "Start") :
+               id == OV_PROF_SAVE ? "Save" : id == OV_PROF_LOAD ? "Load" :
                id == OV_RESTART ? "Restart\xe2\x80\xa6" : id == OV_QUIT ? "Quit\xe2\x80\xa6" :
                id == OV_OPENPAD_PICK ? (o->pcap ? "Waiting\xe2\x80\xa6" : "Choose\xe2\x80\xa6") : "Mark", 0);
         break;

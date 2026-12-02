@@ -33,6 +33,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
@@ -2138,6 +2139,61 @@ static void test_open_pad(const mini::vector<Setting> &SCH, const char *fontdir,
     printf("open overlay buttons: list, trial (old ones work, kept once used, back after 30 s, nothing saved before), choose yourself, refusals, cancel\n");
 }
 
+// [UIT 0493] settings profiles: save the live settings, change them, load them back; greyed rows left; an empty
+// profile; no settings file; three profiles apart
+static char g_pf_cfg[256];
+static const char *h_pf_cfg(void) { return g_pf_cfg; }
+static void test_profiles() {
+    UitOvHooks h = kHooks;
+    h.cfg_path = h_pf_cfg;
+    snprintf(g_pf_cfg, sizeof g_pf_cfg, "/tmp/uit_test_prof_%d/ultrainstincttears.cfg", (int)getpid());
+    char dir[256];
+    snprintf(dir, sizeof dir, "/tmp/uit_test_prof_%d", (int)getpid());
+    mkdir(dir, 0700);
+    write_file(g_pf_cfg, "# test\r\nTOTK_FPS=60\r\n");
+    char path[1024];
+    CHECK(uit_ov_profile_path(g_pf_cfg, 1, path, sizeof path) && strstr(path, "/uit_test_prof_") && !strcmp(strrchr(path, '/'), "/ultrainstincttears-profile-2.txt"));
+    CHECK(uit_ov_profile_path("C:\\Games\\UIT\\ultrainstincttears.cfg", 0, path, sizeof path) && !strcmp(path, "C:\\Games\\UIT\\ultrainstincttears-profile-1.txt"));
+    CHECK(!uit_ov_profile_path(NULL, 0, path, sizeof path) && !uit_ov_profile_path("x.cfg", 3, path, sizeof path));
+    memset(g_val, 0, sizeof g_val);
+    g_val[OV_SHARP] = 0.5; g_val[OV_COLOR] = 2; g_val[OV_COLOR_B] = 10; g_val[OV_HDR_PEAK] = 800; g_val[OV_HDR] = 1;
+    g_val[OV_TEXBUD] = 3; g_val[OV_FPS] = 2;
+    UitOv o;
+    uit_ov_init(&o, &h, L3 | R3, 1000);
+    o.prof = 0;
+    int kept = uit_ov_profile_save(&o);
+    CHECK(kept > 10);
+    uit_ov_profile_path(g_pf_cfg, 0, path, sizeof path);
+    mini::string txt = read_file(path);
+    CHECK(strstr(txt.c_str(), "TOTK_FSR_SHARPNESS=0.5\n") && strstr(txt.c_str(), "TOTK_HDR_PEAK_NITS=800\n"));
+    CHECK(!strstr(txt.c_str(), "TOTK_HDR=") && !strstr(txt.c_str(), "TOTK_OVERLAY_PAD="));   // next-start row and the overlay's buttons: not kept
+    // change everything, load: back, each through set (and pending for the settings file)
+    g_val[OV_SHARP] = 1.5; g_val[OV_COLOR] = 0; g_val[OV_COLOR_B] = -20; g_val[OV_HDR_PEAK] = 4000; g_val[OV_TEXBUD] = 9; g_val[OV_FPS] = 1;
+    int sets = g_sets;
+    int n = uit_ov_profile_load(&o);
+    CHECK(n == 5 && g_sets - sets == 5);
+    CHECK(g_val[OV_SHARP] == 0.5 && g_val[OV_COLOR] == 2 && g_val[OV_COLOR_B] == 10 && g_val[OV_HDR_PEAK] == 800 && g_val[OV_FPS] == 2);
+    CHECK(g_val[OV_TEXBUD] == 9 && strstr(o.status, "1 cannot change now"));   // greyed (h_why): left as it is
+    CHECK(o.pending[OV_SHARP] && o.pending[OV_HDR_PEAK] && !o.pending[OV_TEXBUD]);
+    // profile 2 is empty; saving it keeps profile 1 apart
+    o.prof = 1;
+    CHECK(uit_ov_profile_load(&o) == -1 && strstr(o.status, "Profile 2 is empty"));
+    g_val[OV_SHARP] = 2;
+    CHECK(uit_ov_profile_save(&o) == kept);
+    o.prof = 0;
+    g_val[OV_SHARP] = 1;
+    CHECK(uit_ov_profile_load(&o) >= 1 && g_val[OV_SHARP] == 0.5);
+    // the rows: on the Overlay tab, greyed without a settings file
+    CHECK(kUitOvSettings[OV_PROF].tab == UIT_OV_TAB_OVERLAY && kUitOvSettings[OV_PROF_SAVE].kind == UIT_OVS_ACTION && !kUitOvSettings[OV_PROF].key);
+    UitOv o2;
+    uit_ov_init(&o2, &kHooks, L3 | R3, 1000);   // h_cfg: ""
+    CHECK(uit_ov_profile_save(&o2) == 0 && uit_ov_profile_load(&o2) == -1);
+    for (int i = 0; i < 3; i++) { uit_ov_profile_path(g_pf_cfg, i, path, sizeof path); remove(path); }
+    remove(g_pf_cfg);
+    rmdir(dir);
+    printf("settings profiles: %d settings kept, loaded back (greyed left), three apart, none without a settings file\n", kept);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { printf("usage: test_overlay launcher/settings.ini third_party/inter [preview dir]\n"); return 2; }
     mini::string err;
@@ -2157,6 +2213,7 @@ int main(int argc, char **argv) {
     test_quit(argv[2], argc > 3 ? argv[3] : NULL);
     test_shot_combo();
     test_open_pad(S, argv[2], argc > 3 ? argv[3] : NULL);
+    test_profiles();
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;
 }
