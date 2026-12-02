@@ -253,12 +253,21 @@ static int jitter_wanted(void) { static int v = -1; if (v < 0) v = env_int("TOTK
 static float jitter_sign(void) { static int v; if (!v) v = env_int("TOTK_DLSS_JITTER_SIGN", 1) < 0 ? -1 : 1; return (float)v; }
 
 static uint32_t dmv_walk_frame(int jittered);   // [UIT 0473] (below)
+#include "uit_camjit.h"   // [UIT 0491]
+// [UIT 0491] the game's thread (uit_camjit.c): may the camera be jittered now, and the scene size and phases to use
+int vkb_dl_camjit_ready(uint32_t *cw, uint32_t *ch, unsigned *phases) {
+    *cw = W.last_cw, *ch = W.last_ch, *phases = W.phases ? W.phases : 16;   // a benign race: read a frame late at worst
+    return dlss_active() && jitter_wanted() && W.cam_ok && !W.backoff && W.easu_live && W.last_cw && W.last_ch;
+}
 static void walk_gb(const vkb_dl_in *d, ring_e *e) {   // the first G-buffer draw of a frame
     W.gen++;
     float c[84] = {0};
     W.cam_ok = 0;
+    float cj_sx = 0, cj_sy = 0;
+    int cj = 0, cj_mode = uit_camjit_wanted() && uit_camjit_available();   // [UIT 0491] the jitter is in the camera
     if (d->cam.addr && d->cam.size >= sizeof c) {
         vkb_ucap_read(d->cam.addr, c, sizeof c);
+        if (cj_mode) cj = uit_camjit_take(d->cam.addr, c, &cj_sx, &cj_sy);   // the copy unjittered: the motion as before
         int why = vkb_ucap_on() ? vkb_ucap_why(d->cam.addr, sizeof c) : 1;
         W.src[why & 3]++;
         if (why && vkb_ucap_on()) {
@@ -283,6 +292,14 @@ static void walk_gb(const vkb_dl_in *d, ring_e *e) {   // the first G-buffer dra
     if (bad) { W.prev_ok = 0; W.easu_live = 0; if (W.backoff < 300) W.backoff = 300; }
     // jitter only while DLSS replaces the game's upscale: the last upscale draw was accepted
     W.jit_now = dlss_active() && jitter_wanted() && W.cam_ok && !W.backoff && W.easu_live;
+    if (cj_mode) {   // [UIT 0491] this frame's jitter is the offset its camera took (none: an unjittered frame); no viewport shift
+        W.jit_now = W.jit_now && cj;
+        W.jx = W.jit_now ? cj_sx * W.last_cw / 2.0 : 0;
+        W.jy = W.jit_now ? -cj_sy * W.last_ch / 2.0 : 0;
+        e->kind = R_GB; e->jit_on = 0; e->jx = e->jy = 0;
+        e->dmv_stamp = dmv_walk_frame(0);   // per-draw motion stays off: its positions would carry the camera's offset
+        return;
+    }
     if (W.jit_now) {
         unsigned ph = W.phases ? W.phases : 16;
         W.jit_i = W.jit_i % ph + 1;

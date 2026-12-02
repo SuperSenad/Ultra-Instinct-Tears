@@ -18,7 +18,8 @@ Files under `src/` and `tools/` whose header or a section comment says "Based on
 (UIT 0074 and later: the timer scale, video memory blocks, switch points / asynchronous preemption in
 `src/host/threads.c`, `src/host/preempt_win.c` and `src/runtime/dispatch.c`, and the spin wait gate and table in
 `src/host/threads.c` and `tools/lifter/spin_waits*.{py,txt}`, and the PC zstd decoder `src/host/zstd_native.c` with its
-call sites `tools/lifter/zstd_sites.py`) take code
+call sites `tools/lifter/zstd_sites.py`, and the camera jitter `src/gfx/uit_camjit*` with its sites in
+`tools/lifter/patches.py`) take code
 from Valiantsin Dzerakh's MIT-licensed TotK recompilation (reference commit c3b9a4e); each keeps the copyright line
 "Copyright (c) 2026 Valiantsin Dzerakh", and the license text is `licenses/valentderah-totk-recomp.txt`. Only its MIT
 code is used: none of its tests that run on Unicorn (GPL), and nothing from yuzu. The spin wait search and gate

@@ -3510,6 +3510,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     NVN_BLOCKING();
     (void)q; win_t *o = (win_t *)w; o->presents++;
     ahead_present();   // [UIT 0477]
+    { extern void uit_camjit_present(void) __attribute__((weak_import)); if (uit_camjit_present) uit_camjit_present(); }   // [UIT 0491]
     totk_tl_frame(o->presents); totk_tl(TL_PRES_IN, (uint64_t)idx, 0);
     uit_cp_frame_thread = 1; uit_cp_frame_mark();   // [UIT 0232]
     plat_thread_frame();       // [UIT 0237]

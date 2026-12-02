@@ -363,6 +363,65 @@ def _fov(gen, addr):
 FOV = [(MAIN + off, _fov) for off, _ in _FOV_SITES]
 
 
+# ---------------------------------------------------------------- camera jitter (TOTK_DLSS_CAM_JITTER, src/host/uit_camjit.c)
+# [UIT 0491] From totk-pc-recomp (runtime/vk_dlaa.c, "jitter in the game's camera (1.4.3)", MIT): main+0xe31d4 copies
+# each camera's projection (rows 7-10, block offset 0x70) and view-projection (rows 3-6, offset 0x30) into its uniform
+# block with two 64-byte memcpy calls, the BLs at main+0xe3684 and main+0xe36f0 (x0 the destination, x8 the member's
+# offset in the block). Each call still runs as shipped (through the import stub, by dispatch), then hands its
+# destination and offset to uit_camjit_copied, which adds the upscaler's jitter to a scene camera when the setting is
+# on. Checked: both words are BLs to the same import stub (adrp x16 ... br x17); anything else warns and keeps the
+# original calls (main_camjit_patch = 0: the setting then says it is not in this build).
+_CAMJIT_SITES = (0xe3684, 0xe36f0)
+_camjit_state = []
+
+
+def _bl_target(gen, addr):
+    w = gen.word(addr)
+    if w >> 26 != 0x25:
+        return None
+    d = w & 0x03FFFFFF
+    return addr + ((d - 0x04000000 if d & 0x02000000 else d) << 2)
+
+
+def camjit_ok(gen):
+    if not _camjit_state:
+        why = None
+        ts = []
+        for off in _CAMJIT_SITES:
+            if not gen.lo <= MAIN + off < gen.hi:
+                why = 'not in this module'; break
+            t = _bl_target(gen, MAIN + off)
+            if t is None:
+                why = f'{gen.word(MAIN + off):#010x} at {MAIN + off:#x} is not a call'; break
+            ts.append(t)
+        if not why and ts[0] != ts[1]:
+            why = 'the two calls go to different functions'
+        if not why:
+            t = ts[0]
+            # in the text: an import stub; outside it: an import resolved elsewhere (dispatched either way)
+            if gen.in_text(t) and (not gen.in_text(t + 12) or (gen.word(t) & 0x9f00001f) != 0x90000010 or gen.word(t + 12) != 0xd61f0220):
+                why = f'the call target {t:#x} is not an import stub'
+        _camjit_state.append(why is None)
+        if why:
+            print(f'WARNING: optional patch camjit: {why}: skipped (the upscaler moves the viewport instead)', file=sys.stderr, flush=True)
+    return _camjit_state[0]
+
+
+def _camjit(gen, addr):
+    APPLIED.add(addr)
+    t = _bl_target(gen, addr)
+    call = f'c->x[30] = {addr + 4:#x}ull; c->pc = {t:#x}ull; rt_dispatch(c);' if t is not None else None
+    if not camjit_ok(gen) or call is None:   # the word as the lift has it: a call (dispatched), else the instruction itself
+        return call if call is not None else _orig(gen, addr)
+    which = _CAMJIT_SITES.index(addr - MAIN)
+    return (f'{{ uint64_t d_ = c->x[0], o_ = c->x[8]; {call} '
+            f'{{ extern int uit_camjit_on(void); extern void uit_camjit_copied(int, uint64_t, uint64_t); '
+            f'if (uit_camjit_on()) uit_camjit_copied({which}, d_, o_); }} }}')
+
+
+CAMJIT = [(MAIN + off, _camjit) for off in _CAMJIT_SITES]
+
+
 # ---------------------------------------------------------------- cheats (src/host/cheats.c, overlay / launcher Cheats)
 # [UIT 0175] Instruction words from the TotK 1.4.3 (build ID 277178B7DBA1B6D4) entries of TKMM's Cheats.json (MIT,
 # credits @Arch9SK7 / MyNXCheats); only the addresses and words are taken. Each site checks the shipped word; any
@@ -453,6 +512,7 @@ def table_flags(lo, hi):
     out = int(bool(_or_state and _or_state[0] and all(a in APPLIED for a, _ in OUTPUT_RES)))
     asp = int(bool(_as_state and _as_state[0] and all(a in APPLIED for a, _ in ASPECT)))
     fov = int(bool(_fov_state and _fov_state[0] and all(a in APPLIED for a, _ in FOV)))   # [UIT 0482]
+    cj = int(bool(_camjit_state and _camjit_state[0] and all(a in APPLIED for a, _ in CAMJIT)))   # [UIT 0491]
     import scan   # [UIT 0070] the sites tools/lifter/scan.py found in this main (0 = not found: unavailable)
     dur = int(bool(_dur_state and _dur_state[0] and all(MAIN + o in APPLIED for o, _ in _DUR_WORDS)))
     ami = int(bool(_amiibo_state and _amiibo_state[0] and MAIN + 0x1f87e08 in APPLIED))
@@ -467,6 +527,7 @@ def table_flags(lo, hi):
             f'const int main_output_res_patch = {out};\n'
             f'const int main_aspect_patch = {asp};\n'
             f'const int main_fov_patch = {fov};\n'
+            f'const int main_camjit_patch = {cj};\n'
             f'const int main_cheat_durability_patch = {dur};\n'   # [UIT 0175]
             f'const int main_cheat_amiibo_patch = {ami};\n'
             f'const int main_cheat_stamina_patch = {sta};\n'   # [UIT 0344]
@@ -480,7 +541,8 @@ PATCHES = {
     **dict(OUTPUT_RES),
     **dict(ASPECT),
     **dict(FOV),
+    **dict(CAMJIT),
     **dict(CHEATS),
 }
-OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + FOV + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
-assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(FOV) + len(CHEATS), 'a patch site is listed twice'
+OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + FOV + CAMJIT + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
+assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(FOV) + len(CAMJIT) + len(CHEATS), 'a patch site is listed twice'
