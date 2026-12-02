@@ -46,17 +46,31 @@ check(cut and not md.rstrip().endswith('Install'), f'excerpt: never ends on a he
 md, cut = U.notes_text('One. ' + 'Two words here. ' * 200, markdown=True)
 check(cut and md.endswith('here.') and len(md) <= U.GitHubReleasesSource.MAX_NOTES, 'excerpt: a long first paragraph cut at a sentence end')
 
-e, w = L.lint('# Title\n\nOne long line.\n\n- item\n  - nested\n- next\n\n1. a\n2. b\n\n```\ncode\nmore code\n```\n\n| a | b |\n|---|---|\n\n'
+e, w = L.lint(require_installer=False, text='# Title\n\nOne long line.\n\n- item\n  - nested\n- next\n\n1. a\n2. b\n\n```\ncode\nmore code\n```\n\n| a | b |\n|---|---|\n\n'
               f'line with break  \nafter\n\nSHA-256 (x.zip): {H}\n')
 check(not e and not w, f'lint: a clean file passes ({e} {w})')
-e, w = L.lint('# T\n\nThis paragraph is\nhard wrapped.\n\n- item that\n  runs on\n')
+e, w = L.lint('# T\n\nThis paragraph is\nhard wrapped.\n\n- item that\n  runs on\n', require_installer=False)
 check(len(e) == 2 and 'line 3' in e[0] and 'line 6' in e[1], f'lint: hard wraps in a paragraph and a list item ({e})')
-e, w = L.lint('# T \u2013 x\n')
+e, w = L.lint('# T \u2013 x\n', require_installer=False)
 check(len(e) == 1 and 'non-ASCII' in e[0] and any('SHA-256' in x for x in w), f'lint: non-ASCII, missing checksum ({e} {w})')
-e, w = L.lint('# T \u2013 x\n', allow_unicode=True)
+e, w = L.lint('# T \u2013 x\n', allow_unicode=True, require_installer=False)
 check(not e and any('non-ASCII' in x for x in w), 'lint: --allow-unicode warns only')
-e, w = L.lint('Intro\n')
+e, w = L.lint('Intro\n', require_installer=False)
 check(any('title' in x for x in w), 'lint: no "# " title warned')
+
+# [UIT 0495] installer first
+ok = (f'# T\n\nSummary.\n\n## Download and run the installer\n\n1. Download UltraInstinctTears-Setup.exe from this page.\n2. Run it.\n\n'
+      f'## Other ways to install\n\n- UltraInstinctTears-src.zip: the source package.\n\nSHA-256 (UltraInstinctTears-src.zip): {H}\n')
+e, w = L.lint(ok)
+check(not e and not w, f'installer: steps first, the zip lower down ({e} {w})')
+e, w = L.lint(f'# T\n\n## What changed\n\n- x\n\nSHA-256 (UltraInstinctTears-src.zip): {H}\n')
+check(len(e) == 1 and 'line 3' in e[0] and 'Download and run the installer' in e[0], f'installer: missing section ({e})')
+e, w = L.lint(ok.replace('Download UltraInstinctTears-Setup.exe from this page', 'Download the setup'))
+check(len(e) == 1 and 'does not name' in e[0], f'installer: section without the file name ({e})')
+e, w = L.lint(ok.replace('Summary.', 'Get UltraInstinctTears-src.zip.'))
+check(len(e) == 1 and 'line 3' in e[0] and 'before the installer' in e[0], f'installer: the zip before the steps ({e})')
+e, w = L.lint('# T\n\n## What changed\n', require_installer=False)
+check(not e, 'installer: not a release (require_installer False)')
 
 print('all release notes checks passed' if not fails else f'{fails} release notes check(s) failed')
 sys.exit(1 if fails else 0)

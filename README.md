@@ -196,7 +196,10 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
 ## First-time setup
 
 1. **Download** [UltraInstinctTears-Setup.exe](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases/download/installer/UltraInstinctTears-Setup.exe).
-   It looks up the newest release on GitHub when it starts, so you always get the current version.
+   It looks up the newest release on GitHub when it starts, so you always get the current version. Every release
+   from now on also has `UltraInstinctTears-Setup.exe` as its first download on the
+   [Releases](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases) page: the installer made from that release.
+   A test build's installer installs the newest test build.
 2. **Run it.** Windows may warn about an unknown publisher, because the installer isn't code-signed. Choose
    **More info**, then **Run anyway**.
 3. **Pick an install folder.** Use a path without spaces. You need about 32 GB free.
