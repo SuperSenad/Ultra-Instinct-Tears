@@ -30,6 +30,8 @@
 #include "../vk/dlss.h"
 #include "../vk/dlss_mv_spv.h"
 #include "../vk/dlss_sharpen_spv.h"   // [UIT 0483]
+#include "../vk/vk_fsr3.h"   // [UIT 0487]
+uint64_t runtime_now_ns(void);
 #include "vkb_mvprobe.h"
 #include "vkb_dlss_math.h"
 #include "vkb_mvfit.h"
@@ -1171,6 +1173,20 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     memcpy(f.clip_to_prev, e->reproj, sizeof f.clip_to_prev);
     memcpy(f.prev_to_clip, e->inv, sizeof f.prev_to_clip);
     f.near_z = e->nz; f.far_z = e->fz; f.fov_y = e->fov;
+    if (dlss_engine_fsr3()) {   // [UIT 0487] FSR 3.1: the same inputs; every image in GENERAL, as the SDK's backend wants
+        vkb_image_use(cb, color, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        vkb_image_use(cb, depth, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        mem_barrier(cb);
+        static uint64_t last_ns;
+        uint64_t now = runtime_now_ns();
+        Fsr3Frame q = {color->img, color->format, depth->img, g_mv.img, g_out.img, cw, ch, g_out.w, g_out.h,
+                       f.jitter_x, f.jitter_y, e->nz, e->fz, e->fov, last_ns ? (float)((now - last_ns) / 1e6) : 16.7f,
+                       e->reset, d->easu == 2, 0.0f};
+        last_ns = now;
+        ok = fsr3_dispatch(cb, &q);
+        if (!ok && fsr3_failed()) dlss_note_failure_final();
+        mem_barrier(cb);
+    } else
     ok = dlss_evaluate(&f);
     vkb_rec_invalidate();   // Streamline bound its own pipeline and descriptors
     if (ok && debug_mv() >= 2) {   // the motion vectors as a picture in place of the DLSS output

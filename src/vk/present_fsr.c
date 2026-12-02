@@ -30,7 +30,7 @@ static void read_settings(void) {
     switch (dlss_upscaler()) {
     case UPSCALER_FSR: fsr = 1; break;
     case UPSCALER_OFF: fsr = 0; break;
-    case UPSCALER_DLSS: fsr = !(v && *v == '0'); break;
+    case UPSCALER_DLSS: case UPSCALER_FSR3: fsr = !(v && *v == '0'); break;   // [UIT 0487] FSR 3.1 as DLSS
     default: break;
     }
     atomic_store(&g_want, fsr);
