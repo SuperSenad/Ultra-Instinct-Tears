@@ -12,6 +12,8 @@ HEADERS = [
      [("fsr1_easu_spv", "src/vk/shaders/fsr1_easu.comp"), ("fsr1_rcas_spv", "src/vk/shaders/fsr1_rcas.comp")]),
     ("src/vk/dlss_mv_spv.h", "src/vk/shaders/dlss_mv*.comp", "Camera motion vectors for DLSS and the motion-buffer check (src/gfx/vkb_dlss.c).",
      [("dlss_mv_spv", "src/vk/shaders/dlss_mv.comp"), ("dlss_mvstat_spv", "src/vk/shaders/dlss_mvstat.comp")]),
+    ("src/vk/dlss_sharpen_spv.h", "src/vk/shaders/dlss_sharpen.comp", "Sharpening after DLSS: FSR 1 RCAS (AMD FidelityFX Super Resolution 1.0, MIT; notice in fsr1_easu.comp) [UIT 0483].",
+     [("dlss_sharpen_spv", "src/vk/shaders/dlss_sharpen.comp")]),
     ("src/vk/dmv_spv.h", "src/vk/shaders/dmv_redraw.*", "Per-draw motion for DLSS: the redraw into the motion target (src/gfx/vkb_dlss.c) [UIT 0473].",
      [("dmv_redraw_vert_spv", "src/vk/shaders/dmv_redraw.vert"), ("dmv_redraw_frag_spv", "src/vk/shaders/dmv_redraw.frag")]),
     ("src/vk/overlay_spv.h", "src/vk/shaders/overlay.*", "The in-game overlay's quads (src/vk/overlay_vk.c) [UIT 0172].",

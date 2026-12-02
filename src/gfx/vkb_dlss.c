@@ -29,6 +29,7 @@
 #include "vkb.h"
 #include "../vk/dlss.h"
 #include "../vk/dlss_mv_spv.h"
+#include "../vk/dlss_sharpen_spv.h"   // [UIT 0483]
 #include "vkb_mvprobe.h"
 #include "vkb_dlss_math.h"
 #include "vkb_mvfit.h"
@@ -357,6 +358,51 @@ static VkDescriptorPool g_pool;
 static VkDescriptorSet g_sets[SETS];
 static unsigned g_set_i;
 static own_img g_mv, g_mask, g_dc[2], g_out, g_mvcam;   // g_mvcam: [UIT 0465] the camera motion alone while merging
+/* [UIT 0483] Sharpening after DLSS (TOTK_DLSS_SHARPNESS, Graphics > Image quality > Sharpening after DLSS, live): the
+   game's own sharpening sits in its FXAA, which DLSS's frames do not get, so DLSS's picture can look softer than the
+   game's. RCAS (src/vk/shaders/dlss_sharpen.comp) from g_out into g_sh, which is then what goes to the canvas. */
+static own_img g_sh;
+static VkDescriptorSetLayout g_sh_dsl;
+static VkPipelineLayout g_sh_pl;
+static VkPipeline g_sh_pipe;
+static VkDescriptorPool g_sh_pool;
+static VkDescriptorSet g_sh_sets[SETS];
+static unsigned g_sh_i;
+static int g_sh_ready;   /* 0 not tried, 1 ready, -1 failed (no sharpening, said once) */
+typedef struct { float amount[4]; int32_t size[2]; } sh_push;
+static float sharp_amount(void) {   /* 0 off .. 1 strongest; read each frame (live) */
+    const char *e = getenv("TOTK_DLSS_SHARPNESS");
+    float v = e && *e && *e != '-' ? (float)atof(e) : 0.0f;
+    return v <= 0 ? 0.0f : v > 1 ? 1.0f : v;
+}
+static int sharp_init(void) {
+    VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b};
+    if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &di, NULL, &g_sh_dsl), "DLSS sharpen set layout")) return 0;
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sh_push)};
+    VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_sh_dsl,
+                                     .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    if (!vk_check(vk.vkCreatePipelineLayout(vkc.device, &li, NULL, &g_sh_pl), "DLSS sharpen pipeline layout")) return 0;
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof dlss_sharpen_spv, .pCode = dlss_sharpen_spv};
+    VkShaderModule m;
+    if (!vk_check(vk.vkCreateShaderModule(vkc.device, &mi, NULL, &m), "DLSS sharpen shader")) return 0;
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
+        .layout = g_sh_pl};
+    int ok = vk_check(vk.vkCreateComputePipelines(vkc.device, VK_NULL_HANDLE, 1, &ci, NULL, &g_sh_pipe), "DLSS sharpen pipeline");
+    vk.vkDestroyShaderModule(vkc.device, m, NULL);
+    if (!ok) return 0;
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS}};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS, .poolSizeCount = 2, .pPoolSizes = ps};
+    if (!vk_check(vk.vkCreateDescriptorPool(vkc.device, &pi, NULL, &g_sh_pool), "DLSS sharpen pool")) return 0;
+    VkDescriptorSetLayout ls[SETS];
+    for (int i = 0; i < SETS; i++) ls[i] = g_sh_dsl;
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g_sh_pool, .descriptorSetCount = SETS, .pSetLayouts = ls};
+    return vk_check(vk.vkAllocateDescriptorSets(vkc.device, &ai, g_sh_sets), "DLSS sharpen sets");
+}
+/* g_out -> g_sh with RCAS; 1: g_sh holds the picture (GENERAL), 0: use g_out as it is. Under g_mu. */
+static int sharpen(VkCommandBuffer cb, float amount);
 static int g_dc_i, g_imgs_new;
 // flags bit 0: the debug picture; jitter [UIT 0161]: this frame's viewport shift (render pixels, x right, y down);
 // [UIT 0465] bits 1..3, gfit, gclear: the game's motion buffer (dlss_mv.comp)
@@ -981,6 +1027,40 @@ static int dmv_redraw(VkCommandBuffer cb, uint32_t stamp, uint32_t n, vkb_image 
     return 1;
 }
 
+static int sharpen(VkCommandBuffer cb, float amount) {
+    if (amount <= 0) return 0;
+    if (!g_sh_ready) {
+        g_sh_ready = sharp_init() ? 1 : -1;
+        if (g_sh_ready < 0) DLOG("sharpening after DLSS could not be set up: DLSS's picture goes out as it is");
+    }
+    if (g_sh_ready < 0) return 0;
+    if (!g_sh.img || g_sh.w != g_out.w || g_sh.h != g_out.h) {
+        free_img(&g_sh);
+        if (!make_img(&g_sh, g_out.w, g_out.h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+            g_sh_ready = -1;
+            DLOG("sharpening after DLSS: no image for it: DLSS's picture goes out as it is");
+            return 0;
+        }
+        img_barrier(cb, g_sh.img, VK_IMAGE_LAYOUT_UNDEFINED);
+        DLOG("sharpening after DLSS: %.2f (TOTK_DLSS_SHARPNESS)", amount);
+    }
+    VkDescriptorSet set = g_sh_sets[g_sh_i++ % SETS];
+    VkDescriptorImageInfo ii[2] = {{g_samp, g_out.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, g_sh.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet w[2];
+    for (uint32_t i = 0; i < 2; i++)
+        w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+            .descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[i]};
+    vk.vkUpdateDescriptorSets(vkc.device, 2, w, 0, NULL);
+    sh_push p = {{amount, 0, 0, 0}, {(int32_t)g_out.w, (int32_t)g_out.h}};
+    mem_barrier(cb);
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_sh_pipe);
+    vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_sh_pl, 0, 1, &set, 0, NULL);
+    vk.vkCmdPushConstants(cb, g_sh_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    vk.vkCmdDispatch(cb, (g_out.w + 7) / 8, (g_out.h + 7) / 8, 1);
+    vkb_rec_invalidate();
+    return 1;
+}
+
 static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vkb_image *dst, uint32_t cw, uint32_t ch) {
     vkb_image *depth = st->has_gdepth ? vkb_image_of(&st->gdepth) : NULL;
     if (!depth || depth->width < cw || depth->height < ch || depth->format != VK_FORMAT_D32_SFLOAT) return 0;
@@ -1087,11 +1167,12 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
         vkb_rec_invalidate();
     }
     if (ok) {
+        int sh = debug_mv() < 2 && sharpen(cb, sharp_amount());   // [UIT 0483]
         mem_barrier(cb);
         vkb_image_use(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         VkImageBlit r = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)g_out.w, (int32_t)g_out.h, 1}},
                          {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)dst->width, (int32_t)dst->height, 1}}};
-        vk.vkCmdBlitImage(cb, g_out.img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
+        vk.vkCmdBlitImage(cb, sh ? g_sh.img : g_out.img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
         vkb_image_written_by(dst, VKB_W_UPSCALE, 0);
     }
     dt_end(cb, dt);   // [UIT 0475]
