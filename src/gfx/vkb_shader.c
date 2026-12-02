@@ -204,6 +204,8 @@ static uint32_t g_bin_ver;
 static _Atomic uint64_t g_bin_mismatch;   // [UIT 0138] loaded, but the driver exported something else (bin_roundtrip)
 static _Atomic uint64_t g_bin_hits, g_bin_writes, g_bin_refused, g_bin_hit_ns, g_bin_spv_ns, g_bin_spv_n;
 static pthread_once_t g_bin_once = PTHREAD_ONCE_INIT;
+static char g_bin_run[1100];   // [UIT 0486] the run marker, removed at a normal exit
+void vkb_shader_bin_clean_exit(void) { if (g_bin_run[0]) DeleteFileA(g_bin_run); }
 static void bin_init(void) {
     const char *e = getenv("TOTK_SHADER_BINARY_CACHE");
     g_bin_on = 0;
@@ -217,7 +219,44 @@ static void bin_init(void) {
     g_bin_ver = so.shaderBinaryVersion;
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/bin", cache_dir());
+    // [UIT 0486] the folder's identity and a run marker, as totk-pc-recomp's pipeline cache header: the binaries are kept
+    // only for the GPU and driver that made them (vendor, device, driver version, the binary UUID and version), and only
+    // when the run that last used them ended normally. Otherwise the folder is set aside whole (bin-old-<n>, never
+    // deleted: the player can remove it) and this run starts with an empty one.
+    VkPhysicalDeviceProperties *pp = &p2.properties;
+    char ident[160], idpath[1100], runpath[1100], have[160] = "";
+    int n = snprintf(ident, sizeof ident, "vendor %04x device %04x driver %u binary %u uuid ", pp->vendorID, pp->deviceID,
+                     pp->driverVersion, g_bin_ver);
+    for (int i = 0; i < 16 && n > 0 && n < (int)sizeof ident - 3; i++) n += snprintf(ident + n, sizeof ident - (size_t)n, "%02x", g_bin_uuid[i]);
+    snprintf(idpath, sizeof idpath, "%s/identity.txt", dir);
+    snprintf(runpath, sizeof runpath, "%s/in-use.txt", dir);
+    FILE *f = fopen(idpath, "rb");
+    if (f) { size_t r = fread(have, 1, sizeof have - 1, f); have[r] = 0; have[strcspn(have, "\r\n")] = 0; fclose(f); }
+    DWORD da = GetFileAttributesA(dir);
+    int exists = da != INVALID_FILE_ATTRIBUTES && (da & FILE_ATTRIBUTE_DIRECTORY);
+    DWORD ra = GetFileAttributesA(runpath);
+    int unclean = exists && ra != INVALID_FILE_ATTRIBUTES;
+    int other = exists && strcmp(have, ident);
+    if (unclean || other) {
+        char old[1100];
+        int moved = 0;
+        for (int i = 1; i < 1000 && !moved; i++) {
+            snprintf(old, sizeof old, "%s/bin-old-%d", cache_dir(), i);
+            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) moved = MoveFileExA(dir, old, 0) != 0;
+        }
+        if (!moved) {
+            VLOG("[UIT 0486] shader binary cache: off for this run: %s, and %s could not be set aside", unclean ?
+                 "the last run that used it did not end normally" : "it was made for another GPU or driver", dir);
+            return;
+        }
+        VLOG("[UIT 0486] shader binary cache: %s; the old files are in %s, this run starts empty", unclean ?
+             "the last run that used it did not end normally (a crash or a lost GPU)" : have[0] ?
+             "made for another GPU or driver" : "no identity file (made before UIT 0486)", old);
+    }
     CreateDirectoryA(dir, NULL);   // exists already: fine
+    if ((f = fopen(idpath, "wb"))) { fprintf(f, "%s\n", ident); fclose(f); }
+    if ((f = fopen(runpath, "wb"))) { fputs("This run is using the binaries. Removed when it ends normally.\n", f); fclose(f); }
+    snprintf(g_bin_run, sizeof g_bin_run, "%s", runpath);
     g_bin_on = 1;
     VLOG("shader binary cache on (TOTK_SHADER_BINARY_CACHE=1; off by default): %s, driver binary version %u", dir, g_bin_ver);
 }
@@ -1485,6 +1524,7 @@ void vkb_shader_wait(const vkb_shader *cs) {
     __atomic_fetch_add(&vkb_shader_load_ns, dt, __ATOMIC_RELAXED);
 }
 void vkb_shader_async_skipped(void) { atomic_fetch_add(&g_as_skipped, 1); async_log(); }
+uint64_t vkb_shader_skipped_total(void) { return atomic_load(&g_as_skipped); }   // [UIT 0486] the overlay's "left out"
 
 // ---- [UIT native] TOTK_SHADER_EARLY: shaders started when the game hands them over, not when first drawn with.
 // The game gives a program its shaders (nvnProgramSetShaders) when it loads the model or effect, usually well before

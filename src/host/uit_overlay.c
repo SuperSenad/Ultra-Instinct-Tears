@@ -2009,9 +2009,13 @@ static void hud(UitOv *o, Dl *d, const UitOvFrame *f) {
         else snprintf(b, sizeof b, "-- FPS");
         float pad = 10 * s, w = uit_ov_text_width(d->a, UIT_OVF_SEMI, b), h = text_h(d, UIT_OVF_SEMI);
         float x = 16 * s, y = 16 * s;
-        rect(d, x, y, x + w + pad * 2, y + h + pad, fade(P_BG, 0.78f), 8 * s);
+        float h2 = f->stall && f->stall[0] ? text_h(d, UIT_OVF_SMALL) + 3 * s : 0;   // [UIT 0486]
+        float w2 = h2 > 0 ? uit_ov_text_width(d->a, UIT_OVF_SMALL, f->stall) : 0;
+        if (w2 > w) w = w2;
+        rect(d, x, y, x + w + pad * 2, y + h + h2 + pad, fade(P_BG, 0.78f), 8 * s);
         text(d, UIT_OVF_SEMI, x + pad, y + pad * 0.5f, C_TEXT, b, 0);
-        hy = y + h + pad + 6 * s;
+        if (h2 > 0) text(d, UIT_OVF_SMALL, x + pad, y + pad * 0.5f + h + 3 * s, C_BODY, f->stall, 0);
+        hy = y + h + h2 + pad + 6 * s;
     }
     if (o->show_graph && !o->open) frame_graph(d, f, 16 * s, hy);
     if (f->bench && f->bench[0]) {   // [UIT 0302] top right: "Benchmarking 42 s", then the result for a few seconds

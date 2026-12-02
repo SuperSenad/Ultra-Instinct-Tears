@@ -304,6 +304,7 @@ typedef struct {
     int ftn;
     const char *bench, *bench2;       // [UIT 0302] "Benchmarking 42 s" / the result, and a second line (NULL: none)
     const char *shot;                 // [UIT 0346] the screenshot key ("F12"; NULL: none), for the Keys row
+    const char *stall;                // [UIT 0486] under the FPS: shader waits and draws left out (NULL: none)
 } UitOvFrame;
 // The quads to draw now (0 when nothing is shown). The atlas must be built for uit_ov_scale(w, h).
 int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *q, int cap);

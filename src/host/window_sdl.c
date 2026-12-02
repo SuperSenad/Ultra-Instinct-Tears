@@ -36,6 +36,7 @@
 #include "../runtime/platform.h"   // [UIT 0293] plat_terminate_code, plat_restart_self
 #include "uit_playtime.h"
 #include "game_exit.h"   // [UIT 0294] the restart exit status
+void vkb_shader_bin_clean_exit(void);   // [UIT 0486] src/gfx/vkb_shader.c
 #include "../gfx/uit_frametime.h"   // [UIT 0303] the frame rate cap in the background
 #include "bench_live.h"   // [UIT 0302] Shift+F8: the benchmark
 #include "prompts.h"   // [UIT 0452] Button prompts = Auto asks which controller is connected
@@ -449,6 +450,7 @@ static _Noreturn void window_exit(int how) {
     uit_overlay_shutdown();   // [UIT 0173] a pending overlay change is saved
     uit_lift_exit();   // [UIT 0070] the shadow probe's notes (diag/lift-probe.txt)
     uit_playtime_save();   // [UIT 0481] the play time so far
+    vkb_shader_bin_clean_exit();   // [UIT 0486] the shader binary cache ended normally
     uit_save_drain();  // [UIT 0080] a save commit still being flushed finishes first (at most 10 s)
     // [UIT 0363] the final CPU report: [UIT 0444] until 1 s before the watchdog (at least 4 s), not 4 s flat
     uint64_t exit_ms = SDL_GetTicks() - exit_t0;

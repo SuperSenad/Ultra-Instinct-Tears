@@ -63,6 +63,7 @@ int vkb_shader_async_on(void);
 int vkb_shader_warm_left(size_t *left, size_t *total);   // [UIT 0384] 1: the warm-up is still running (left: shaders not started yet)
 static inline int vkb_shader_pending(const vkb_shader *s) { return s && __atomic_load_n(&s->pending, __ATOMIC_ACQUIRE) != 0; }
 void vkb_shader_wait(const vkb_shader *s);
+void vkb_shader_bin_clean_exit(void);   // [UIT 0486] the binary cache's run marker (a normal exit)
 void vkb_shader_async_skipped(void);
 // [UIT native] TOTK_SHADER_EARLY (vkb_shader.c): start the compile of a program's shaders when the game hands them over
 // (nvnProgramSetShaders); a draw that comes first waits for it. No-op when off.

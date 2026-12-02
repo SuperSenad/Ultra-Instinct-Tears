@@ -1009,14 +1009,24 @@ int uit_overlay_busy(void) { return enabled && (ov.open || ov.kb.active || ov.cs
 int uit_overlay_wait_ms(int idle_ms) { return uit_overlay_busy() ? 16 : idle_ms; }
 
 // ---------------------------------------------------------------- drawing
+/* [UIT 0486] Under the FPS counter, as totk-pc-recomp's overlay: the milliseconds per frame the game was held up by a
+   shader compile (on the drawing thread, or waiting for a background one) and the draws left out while their shader
+   compiled (Performance > Stutter > Shaders > Build missed shaders in the background), over the last half second. */
+extern uint64_t vkb_shader_load_ns;
+uint64_t vkb_shader_skipped_total(void);
+static char stall_text[96];
 static void fps_update(uint64_t now) {
-    static uint64_t t0, f0;
-    uint64_t f = vkp_frames();
-    if (!t0) { t0 = now; f0 = f; return; }
+    static uint64_t t0, f0, w0, s0;
+    uint64_t f = vkp_frames(), w = __atomic_load_n(&vkb_shader_load_ns, __ATOMIC_RELAXED), sk = vkb_shader_skipped_total();
+    if (!t0) { t0 = now; f0 = f; w0 = w; s0 = sk; return; }
     if (now - t0 < 500) return;
     fps = (double)(f - f0) * 1000.0 / (double)(now - t0);
+    double ms = f > f0 ? (double)(w - w0) / 1e6 / (double)(f - f0) : (double)(w - w0) / 1e6;
+    snprintf(stall_text, sizeof stall_text, "Shader waits %.2f ms/frame \xc2\xb7 %llu left out", ms, (unsigned long long)(sk - s0));
     t0 = now;
     f0 = f;
+    w0 = w;
+    s0 = sk;
 }
 
 // [UIT 0301] the frame-time graph: the game thread records only while it is on; the last ~3 s are copied 10 times a
@@ -1104,7 +1114,7 @@ void uit_overlay_frame(void) {
     }
     const char *padw = ov.combo || ov.combo2 ? uit_ov_pad_name(&ov) : "";   // [UIT 0455] follows the choice and the controller's kind
     UitOvFrame f = {(float)pw, (float)ph, now, fps, hotkey_name, padw ? padw : combo_name, graph_ms, graph_n, bench, bench2,
-                    uit_shot_key() ? SDL_GetScancodeName((SDL_Scancode)uit_shot_key()) : NULL};
+                    uit_shot_key() ? SDL_GetScancodeName((SDL_Scancode)uit_shot_key()) : NULL, stall_text[0] ? stall_text : NULL};
     int n = uit_ov_build(&ov, &atlas, &f, build_q, UIT_OV_MAX_QUADS);
     if (ov.kb.active) kb_ime_area();
     if (!n && !old) { hide(); return; }
