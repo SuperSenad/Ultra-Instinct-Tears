@@ -2838,11 +2838,29 @@ static int target_every_frame(const tex_t *t, uint64_t f) {
     if (!im) return 0;
     return shasync_every_frame(__atomic_load_n(&im->rt_frame, __ATOMIC_RELAXED), __atomic_load_n(&im->rt_streak, __ATOMIC_RELAXED), f, ASYNC_STREAK);
 }
-static int async_skippable(const vkb_shader *vs, const vkb_shader *fs) {
+// [UIT 0486] A full-screen pass (at most 6 vertices, one instance, a viewport over half the target or more: a
+// full-screen triangle or quad, a large tile) always waits, as in totk-pc-recomp: left out, it leaves a black or stale
+// area for whole frames (lighting, fog, the composed scene), which is worse than the wait.
+static int async_fullscreen(const p_set_rt *rt, int64_t count, int inst) {
+    if (count > 6 || inst > 1) return 0;
+    const tex_t *t = NULL;
+    for (int i = 0; i < rt->n && i < 8 && !t; i++) t = rt->color[i];
+    if (!t) t = rt->depth;
+    if (!t || !t->d.width || !t->d.height) return 1;   // the size unknown: wait, to be safe
+    double vw = S.nvp ? fabs((double)S.vp[0][2]) : t->d.width, vh = S.nvp ? fabs((double)S.vp[0][3]) : t->d.height;
+    return vw * vh * 2 >= (double)t->d.width * t->d.height;
+}
+static _Atomic uint64_t g_as_fs_waits;
+static int async_skippable(const vkb_shader *vs, const vkb_shader *fs, int64_t count, int inst) {
     if (!vkb_shader_async_on()) return 0;   // [UIT native] TOTK_SHADER_EARLY alone: a draw never skips, it waits
     if (!fs || !fs->frag_outputs || vs->stores || fs->stores) return 0;
     const p_set_rt *rt = vkb_rt();
     if (!rt) return 0;
+    if (async_fullscreen(rt, count, inst)) {   // [UIT 0486]
+        if (atomic_fetch_add(&g_as_fs_waits, 1) == 0)
+            VLOG("[UIT 0486] a full-screen pass waits for its shader instead of being left out (TOTK_SHADER_ASYNC)");
+        return 0;
+    }
     uint64_t f = vkb_frame();
     int n = rt->n < 0 ? 0 : rt->n > 8 ? 8 : rt->n, colour = 0;
     for (int i = 0; i < n; i++) if (rt->color[i]) { if (!target_every_frame(rt->color[i], f)) return 0; colour++; }
@@ -2939,7 +2957,7 @@ void vkb_draw(const uint8_t *a, int indexed) {
     if (fxaa_draw()) { vkb_cnt_add(g_why[DS_UPSCALER], 1); return; }   // [UIT 0070] TOTK_GAME_FXAA=off
     const vkb_shader *vs = S.sh[0], *fs = S.sh[1];
     if (vkb_shader_pending(vs) || vkb_shader_pending(fs)) {   // [UIT 0039] TOTK_SHADER_ASYNC: a shader still compiling
-        if (async_skippable(vs, fs)) { vkb_shader_async_skipped(); vkb_cnt_add(g_why[DS_COMPILING], 1); if (trace) VLOG("[draw]   skipped: shader compiling (TOTK_SHADER_ASYNC)"); return; }
+        if (async_skippable(vs, fs, indexed ? di->count : dr->count, indexed ? di->instances : dr->instances)) { vkb_shader_async_skipped(); vkb_cnt_add(g_why[DS_COMPILING], 1); if (trace) VLOG("[draw]   skipped: shader compiling (TOTK_SHADER_ASYNC)"); return; }
         vkb_shader_wait(vs);
         vkb_shader_wait(fs);
     }
