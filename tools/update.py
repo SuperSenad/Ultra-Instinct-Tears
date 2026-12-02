@@ -51,6 +51,11 @@ restored (with or without --backup): the folder plays as before. A Git checkout 
 import argparse, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, sys, time, zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+try:   # [UIT 0496] tools/fsutil.py; an updater copied on its own (or an older tools folder) falls back to plain replace
+    import fsutil
+except ImportError:
+    class fsutil:   # noqa: N801
+        replace_retry = staticmethod(lambda src, dst, timeout=10.0: os.replace(src, dst))
 try:
     from progress_file import ProgressFile  # noqa: E402  [UIT 0046] progress writes never fail the task
 except ImportError:   # a copy of this script without its neighbour: progress best-effort, never fatal
@@ -452,7 +457,7 @@ class GitHubReleasesSource(Source):
             if info['version'] and version_key(info['version']) != version_key(cand.version):
                 raise Fail(f'the release is tagged {cand.ref} but its zip says version {info["version"]} '
                            '(made without the tag?): not installed. Tell the developer; install from a zip instead')
-            os.replace(part, out)
+            fsutil.replace_retry(part, out)
         except BaseException:
             try:
                 part.unlink()
@@ -1426,7 +1431,7 @@ def install(pkg, a):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 tmp = dst.with_name(dst.name + '.uit-new')
                 tmp.write_bytes(z.read(i))
-                os.replace(tmp, dst)
+                fsutil.replace_retry(tmp, dst)
                 if n % 200 == 0:
                     say(pct=10 + 15 * n / max(1, len(plan)))
             version_data = [(rel, z.read(i)) for rel, i in version_ents] + synth

@@ -64,6 +64,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import toolchain  # noqa: E402
 import public_tree  # noqa: E402
 import version  # noqa: E402
+import fsutil  # noqa: E402   [UIT 0496]
 import warm_shaders  # noqa: E402
 
 DATA = ROOT / 'data'
@@ -294,7 +295,7 @@ def fetch_pinned(name, size, digest, url, what):
         if part.stat().st_size != size or sha256(part) != digest:
             part.unlink(missing_ok=True)
             raise Fail(f'{name} from {url} does not have the expected SHA-256 {digest}')
-        part.replace(path)
+        fsutil.replace_retry(part, path)
     return path
 
 
@@ -309,7 +310,7 @@ def install_deps(home):
         say(f'Build tools are missing; downloading {name} once.')
         partial = archive.with_suffix(archive.suffix + '.part')
         download(url, partial)
-        partial.replace(archive)
+        fsutil.replace_retry(partial, archive)
     say(f'  installing tools in {home / "deps"}')
     try:
         with zipfile.ZipFile(archive) as zf:
@@ -389,7 +390,7 @@ def ensure_pgo_tools(home):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     with tf.extractfile(info) as src, open(dst.with_name(dst.name + '.part'), 'wb') as out:
                         shutil.copyfileobj(src, out)
-                    dst.with_name(dst.name + '.part').replace(dst)
+                    fsutil.replace_retry(dst.with_name(dst.name + '.part'), dst)
                     want.discard(info.name)
         if want:
             raise Fail(f'{name} did not contain {", ".join(sorted(want))}')
@@ -664,7 +665,7 @@ def save_state(state):
         f.write(json.dumps(state, indent=1))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, STATE)
+    fsutil.replace_retry(tmp, STATE)
 
 
 # ---------------------------------------------------------------- steps
@@ -826,6 +827,12 @@ def step_lift(dump, state, cpus):
     state['lift-split'] = stamp if split else None
     if state.get('lift') == stamp and (DATA / 'generated/main').is_dir():
         return 'up to date'
+    # [UIT 0496] the files in data\\generated are rewritten module by module: a lift that stops half way leaves some of
+    # the new and some of the old. The record says "not done" from now until it is (before, the old stamp stayed and a
+    # build after a rolled-back update took the mix for the finished translation). The C files that come out the same
+    # are not rewritten (write_if_changed), so their objects are kept either way.
+    if state.pop('lift', None) is not None:
+        save_state(state)
     run([sys.executable, 'tools/gen_game.py', exefs, DATA / 'generated'], 'translating the code')
     state['lift'] = stamp
     return 'done'
@@ -990,7 +997,7 @@ def pgo_merge(state):
     # --failure-mode=all: a damaged file is skipped with a warning (only all of them failing is an error)
     run([prof, 'merge', '--failure-mode=all', '-o', part] + raws, 'merging the PGO profile')
     out = pgo / f'uit-{sha256(part)[:12]}.profdata'
-    part.replace(out)
+    fsutil.replace_retry(part, out)
     for f in pgo.glob('uit-*.profdata'):
         if f != out:
             f.unlink(missing_ok=True)
@@ -1239,7 +1246,7 @@ def write_built_settings(root=None):
     (root / 'data').mkdir(exist_ok=True)
     tmp = root / 'data' / (BUILT_SETTINGS + '.new')
     tmp.write_text('\n'.join(lines) + '\n')
-    os.replace(tmp, root / 'data' / BUILT_SETTINGS)
+    fsutil.replace_retry(tmp, root / 'data' / BUILT_SETTINGS)
 
 
 STEPS = [('check', step_check), ('romfs', step_romfs), ('lift', step_lift), ('compile', step_compile),

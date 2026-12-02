@@ -32,6 +32,11 @@ mods-inbox/failed/ with a .txt that says why).
 import argparse, json, os, pathlib, re, shutil, stat, subprocess, sys, time, unicodedata, zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+try:   # [UIT 0496] tools/fsutil.py; an updater copied on its own (or an older tools folder) falls back to plain replace
+    import fsutil
+except ImportError:
+    class fsutil:   # noqa: N801
+        replace_retry = staticmethod(lambda src, dst, timeout=10.0: os.replace(src, dst))
 try:
     from progress_file import ProgressFile  # noqa: E402  [UIT 0046] progress writes never fail the task
 except ImportError:   # a copy of this script without its neighbour: progress best-effort, never fatal
@@ -182,7 +187,7 @@ def read_order(md):
 def write_order(md, order):
     tmp = md / 'load-order.txt.new'
     tmp.write_text(HEADER + ''.join(f'{"+" if on else "-"}{n}\n' for n, on in order), encoding='utf-8', newline='\n')
-    os.replace(tmp, md / 'load-order.txt')
+    fsutil.replace_retry(tmp, md / 'load-order.txt')
 
 
 # ---------------------------------------------------------------- reading archives
@@ -530,7 +535,7 @@ def undo(md):
         if lo.exists(): lo.unlink()
     else:
         tmp = md / 'load-order.txt.new'
-        tmp.write_text(j['order'], encoding='utf-8'); os.replace(tmp, lo)
+        tmp.write_text(j['order'], encoding='utf-8'); fsutil.replace_retry(tmp, lo)
     if not j['readme'] and (md / 'README.txt').exists(): (md / 'README.txt').unlink()
     rmtree(u, ignore=True)
     if not j['had_md']:

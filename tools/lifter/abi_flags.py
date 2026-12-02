@@ -19,6 +19,7 @@ so the rule is only used where the code shows it holds. Tail calls (b to another
 register, system calls, traps, host calls and patches keep the write-back as before. Off: nothing changes."""
 import os
 import re
+import sys
 
 ON = os.environ.get('TOTK_LIFT_ABI_FLAGS', '0') == '1'
 STATE = {'ready': False, 'call_keep': set(), 'blr_keep': False, 'ret_keep': False, 'lo': 0, 'hi': 0, 'outside_keep': False}
@@ -184,23 +185,48 @@ def exchange(m, entries, hle, aliases, name, outdir):
         ex = lambda v: [(k, t) for k, t in v]
         return {'lo': j['lo'], 'hi': j['hi'], 'n_ent': j['n_ent'], 'n_cont': j['n_cont'],
                 'ent': {int(k, 16): ex(v) for k, v in j['ent'].items()}, 'cont': {int(k, 16): ex(v) for k, v in j['cont'].items()}}
-    tmp = os.path.join(d, f'abi-flags-{name}.json.part')
-    with open(tmp, 'w') as f:
-        json.dump(enc(own), f)
-    os.replace(tmp, os.path.join(d, f'abi-flags-{name}.json'))
+    mine = os.path.join(d, f'abi-flags-{name}.json')
+    try:   # [UIT 0496] one writer per file; a part file of its own, swapped in with retries (Windows: Defender, indexer)
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+        import fsutil
+        tmp = os.path.join(d, f'abi-flags-{name}.json.{os.getpid()}.part')
+        with open(tmp, 'w') as f:
+            json.dump(enc(own), f)
+        try:
+            fsutil.replace_retry(tmp, mine)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    except OSError as e:   # only a hand-over to the other modules: never fatal. They read it as it is written, or wait.
+        print(f'{name}: WARNING: the flags file could not be swapped in ({e}); writing it in place', file=sys.stderr, flush=True)
+        try:
+            with open(mine, 'w') as f:
+                json.dump(enc(own), f)
+        except OSError as e2:
+            print(f'{name}: WARNING: the flags file could not be written ({e2}): the other modules take the safe side after '
+                  f'{os.environ.get("TOTK_LIFT_ABI_WAIT", "1800")} s', file=sys.stderr, flush=True)
     wait = float(os.environ.get('TOTK_LIFT_ABI_WAIT', '1800'))
-    t0, got = time.time(), {}
+    t0, got, seen = time.time(), {}, {}
     while True:
         for p in peers:
             if p in got:
                 continue
+            path = os.path.join(d, f'abi-flags-{p}.json')
             try:
-                with open(os.path.join(d, f'abi-flags-{p}.json')) as f:
-                    j = json.load(f)
+                # [UIT 0496] an old run's file is read once, not every second (a reader holding it open blocked the
+                # writer's replace on Windows); read whole and closed at once
+                st_ = os.stat(path)
+                key = (st_.st_mtime_ns, st_.st_size)
+                if seen.get(p) == key:
+                    continue
+                seen[p] = key
+                with open(path, 'rb') as f:
+                    data = f.read()
+                j = json.loads(data)
                 if j.get('token') == token:
                     got[p] = dec(j)
             except (OSError, ValueError):
-                pass
+                seen.pop(p, None)
         if len(got) == len(peers) or time.time() - t0 > wait:
             break
         time.sleep(1)
