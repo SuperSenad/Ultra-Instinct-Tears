@@ -768,7 +768,7 @@ static void ft_note(uint64_t d, uint64_t f) {
     pthread_mutex_lock(&g_hw_mu); ft_frame_add(&g_ftf[fr % HWN], fr, d, t_fe_why, have, fl); pthread_mutex_unlock(&g_hw_mu);
 }
 static int synclog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_SYNC_LOG") != NULL; return on; }
-/* [UIT 0477] TOTK_FRAME_AHEAD=1 (test, off by default; uit_ahead.h): the game's per-frame nvnSyncWait, told by its
+/* [UIT 0477] TOTK_FRAME_AHEAD (on by default since test build 8, =0 off; uit_ahead.h): the game's per-frame nvnSyncWait, told by its
    return address (TOTK_FRAME_AHEAD_SITE, default 0x08002db99c: 1.4.3's frame wait, main + 0x2db99c), waits for the frame
    before the one it presented last when no GPU work in between reads game memory. With the translation thread the
    asked submission is translated first, so every copy taken of game memory for it is done before the game goes on. */
@@ -3630,7 +3630,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
-    if (f >= 8) { double g = mtl_gpu_ms(f - 8), gb = mtl_gpu_busy_ms(f - 8); if (gb >= 0) tpush(6, gb); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; if (g_ab_state == 1) uit_ab_gpu(&g_ab, f - 8, g); }   // GPU 时间滞后 8 帧取（已完成） | GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = mtl_gpu_ms(f - 8), gb = mtl_gpu_busy_ms(f - 8); if (gb >= 0) { tpush(6, gb); uit_ft_gpu_busy(gb); } if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; if (g_ab_state == 1) uit_ab_gpu(&g_ab, f - 8, g); }   // GPU 时间滞后 8 帧取（已完成） | GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // 长帧日志（缺省开，DM_LONGFRAME=0 关）：整帧 > 20 ms 或 GPU > 16.7 ms、且明显高于近况，才打一行 | long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
           // 「长」是相对近况说的：稳定跑在 30 帧（菜单 / 无窗口宿主）或持续过载时每帧都 > 20 ms，那不是长帧，不刷屏——要比近 16 帧的滑动均值高出四成才算

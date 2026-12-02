@@ -1,4 +1,4 @@
-// [UIT 0477] Frame ahead (TOTK_FRAME_AHEAD=1, test, off by default): the game's one wait a frame for the frame it
+// [UIT 0477] Frame ahead (TOTK_FRAME_AHEAD, on by default since test build 8, =0 off): the game's one wait a frame for the frame it
 // presented last (the nvnSyncWait whose return address is the frame wait site) waits for the frame before it instead,
 // so the game builds the next frame while the GPU still runs this one. The idea is totk-pc-recomp's sync_ahead; this
 // is UIT's own code over UIT's back end. Pure rules here (box test tools/tests/test_ahead.c); hle_nvn.c applies them.

@@ -19,6 +19,14 @@ extern _Atomic uint64_t g_uit_ft_head;       // frames recorded so far; the newe
 extern float g_uit_ft_ring[UIT_FT_RING];
 extern _Atomic uint64_t g_uit_bg_period_ns;  // [UIT 0303] 0: no cap (the window has the focus, or the cap is Off)
 
+// [UIT 0498] The GPU busy time of each frame (overlapping submissions counted once, the timing line's "GPU busy"), added
+// up while a benchmark runs so its report can say how much of the frame the graphics card was working (microseconds).
+extern _Atomic uint64_t g_uit_gpu_busy_us, g_uit_gpu_busy_n;
+static inline void uit_ft_gpu_busy(double ms) {
+    if (!atomic_load_explicit(&g_uit_ft_users, memory_order_relaxed) || ms < 0) return;
+    atomic_fetch_add_explicit(&g_uit_gpu_busy_us, (uint64_t)(ms * 1000.0 + 0.5), memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_uit_gpu_busy_n, 1, memory_order_relaxed);
+}
 static inline void uit_ft_push(float ms) {
     if (!atomic_load_explicit(&g_uit_ft_users, memory_order_relaxed)) return;
     uint64_t h = atomic_load_explicit(&g_uit_ft_head, memory_order_relaxed);

@@ -14,6 +14,7 @@
 #include "../vk/dlss.h"
 #include "../vk/present.h"
 #include "../vk/vk.h"
+#include "uit_display.h"
 #include "version.h"   // build/: ULTRS_VERSION, ULTRS_COMMIT
 
 #ifdef _WIN32
@@ -51,7 +52,7 @@ int uit_bench_running(void) { return running; }
 typedef struct {
     float *ms;
     int n, requested, early, lost, background;
-    char started[32], name[40], live[768], gpu[256];
+    char started[32], name[40], live[1024], gpu[256];
     char warm[320];   // [UIT 0384]
 } Job;
 
@@ -137,12 +138,35 @@ static void live_state(Job *j) {
     const char *up = dlss_active() ? "DLSS" : vkp_fsr_wanted() ? "FSR 1" : "Off";
     char upm[64] = "";
     if (dlss_active()) snprintf(upm, sizeof upm, " (%s)", dlss_mode_name(dlss_mode()));
+    // [UIT 0498] what decides the GPU's work: the game's canvas, the scene setting, the GPU busy average and the
+    // frame-pacing settings, so a run can be compared like for like with another build or project
+    unsigned cw = 1920, ch = 1080;
+    uit_output_res(&cw, &ch);
+    const char *rr = getenv("TOTK_RENDER_RES");
+    char scene[80];
+    if (rr && *rr && *rr != '-') snprintf(scene, sizeof scene, "%s (Scene resolution)", rr);
+    else snprintf(scene, sizeof scene, "the game's own (5/6 of the canvas at most: %ux%u)", cw * 5 / 6, ch * 5 / 6);
+    uint64_t bn = atomic_load_explicit(&g_uit_gpu_busy_n, memory_order_relaxed);
+    double busy = bn ? atomic_load_explicit(&g_uit_gpu_busy_us, memory_order_relaxed) / 1000.0 / (double)bn : -1;
+    char gb[96];
+    if (busy >= 0) snprintf(gb, sizeof gb, "%.2f ms a frame (%llu frames)", busy, (unsigned long long)bn);
+    else snprintf(gb, sizeof gb, "not measured");
+    int mtl_frame_ahead_on(void);
+    const char *bm = getenv("TOTK_VK_BARRIER_MERGE"), *sa = getenv("TOTK_SHADER_ASYNC");
     snprintf(j->live, sizeof j->live,
              "  Window:       %dx%d pixels%s\n"
+             "  Game canvas:  %ux%u\n"
+             "  3D scene:     %s\n"
              "  Upscaler:     %s%s\n"
              "  FPS target:   %d (started at %d)\n"
-             "  Present mode: %s\n",
-             w, h, fs ? ", full screen" : ", windowed", up, upm, totk_fps_target(), totk_fps_start(), vkp_present_mode_name());
+             "  Present mode: %s\n"
+             "  GPU busy:     %s\n"
+             "  Frame ahead:  %s\n"
+             "  Barrier merge: %s\n"
+             "  Async shaders: %s\n",
+             w, h, fs ? ", full screen" : ", windowed", cw, ch, scene, up, upm, totk_fps_target(), totk_fps_start(),
+             vkp_present_mode_name(), gb, mtl_frame_ahead_on() ? "on" : "off", bm && !strcmp(bm, "0") ? "off" : "on",
+             sa && !strcmp(sa, "0") ? "off" : "on");
     snprintf(j->gpu, sizeof j->gpu, "%s", vkc.props.deviceName);
 }
 
@@ -198,6 +222,8 @@ int uit_bench_toggle(void) {
     buf = (float *)SDL_malloc(sizeof(float) * (size_t)cap);
     if (!buf) return 0;
     count = 0; lost = 0; sum_ms = 0;
+    atomic_store_explicit(&g_uit_gpu_busy_us, 0, memory_order_relaxed);   // [UIT 0498]
+    atomic_store_explicit(&g_uit_gpu_busy_n, 0, memory_order_relaxed);
     background = uit_bg_away();
     SDL_Time now = 0;
     SDL_DateTime dt = {0};

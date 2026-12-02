@@ -6,6 +6,7 @@
 
 _Atomic int g_uit_ft_users;
 _Atomic uint64_t g_uit_ft_head;
+_Atomic uint64_t g_uit_gpu_busy_us, g_uit_gpu_busy_n;   // [UIT 0498]
 float g_uit_ft_ring[UIT_FT_RING];
 _Atomic uint64_t g_uit_bg_period_ns;   // [UIT 0303]
 

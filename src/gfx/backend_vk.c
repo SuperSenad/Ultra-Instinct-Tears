@@ -28,6 +28,7 @@
 #include "vkb_wb3.h"
 #include "vkb_shadow_gap.h"
 #include "vkb_shader.h"
+#include "uit_passprof.h"   // [UIT 0497]
 #include "vkb_audit.h"
 #include "vkb_capture.h"   // [UIT 0157]
 #include "vkb_lock.h"
@@ -91,10 +92,12 @@ int mtl_frame_ahead_on(void) {
     static _Atomic int on = -1;
     int v = atomic_load_explicit(&on, memory_order_relaxed);
     if (v < 0) {
-        const char *e = getenv("TOTK_FRAME_AHEAD");
-        int want = e && e[0] == '1' && !e[1], init = -1;
-        if (atomic_compare_exchange_strong(&on, &init, want) && want)
-            VLOG("[UIT 0477] frame ahead (TOTK_FRAME_AHEAD=1): pool copies are taken from game memory when recorded; the "
+        const char *e = getenv("TOTK_FRAME_AHEAD");   // on unless =0 (since test build 8)
+        int want = !(e && e[0] == '0' && !e[1]), init = -1;
+        if (atomic_compare_exchange_strong(&on, &init, want) && !want)
+            VLOG("[UIT 0477] frame ahead off (TOTK_FRAME_AHEAD=0): the game's frame wait waits for the frame it presented");
+        else if (want)
+            VLOG("[UIT 0477] frame ahead (on by default; TOTK_FRAME_AHEAD=0 turns it off): pool copies are taken from game memory when recorded; the "
                  "game's frame wait may wait for the frame before the last one when no GPU work in between reads game memory");
         v = atomic_load_explicit(&on, memory_order_relaxed);
     }
@@ -2394,12 +2397,21 @@ typedef struct { uint32_t w, h, ncolor, fmt0, depth, draws; uint64_t draws0; cha
 static VkQueryPool g_ppq;
 static pp_info g_pp[PP_MAX];
 static int g_ppn, g_pp_done, g_pp_open = -1;
+// [UIT 0497] TOTK_GPU_PASSPROF=<frame>x<count>: that many frames in a row, each reported, then the slowest compared with
+// the median one (uit_passprof.h)
+static int g_pp_count = 1, g_pp_nf;
+static uint64_t g_pp_cur;            // the frame being timed (0: none yet)
+static ppc_frame **g_ppf;            // the frames timed so far (count > 1 only)
 static long long pp_frame(void) {
     static long long at = -1;
-    if (at < 0) { const char *e = getenv("TOTK_GPU_PASSPROF"); at = e ? atoll(e) : 0; }
+    if (at < 0) at = ppc_parse(getenv("TOTK_GPU_PASSPROF"), &g_pp_count);
     return at;
 }
-static int pp_on(void) { return pp_frame() > 0 && !g_pp_done && vkb_frame() == (uint64_t)pp_frame(); }
+static int pp_on(void) {
+    long long f = pp_frame();
+    uint64_t now = vkb_frame();
+    return f > 0 && !g_pp_done && now >= (uint64_t)f && now < (uint64_t)f + (uint64_t)g_pp_count;
+}
 void vkb_passprof_note(const char *key) {   // vkb_draw.c: the first fragment shader of the open pass
     if (g_pp_open >= 0 && !g_pp[g_pp_open].key[0] && key) snprintf(g_pp[g_pp_open].key, sizeof g_pp[0].key, "%.12s", key);
 }
@@ -2410,6 +2422,8 @@ static void pp_begin(VkCommandBuffer cb, VkExtent2D ext) {
         if (!vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_ppq), "pass timestamp pool")) { g_pp_done = 1; return; }
         vk.vkResetQueryPool(vkc.device, g_ppq, 0, PP_MAX);
     }
+    if (!g_pp_cur) g_pp_cur = vkb_frame();
+    else if (vkb_frame() != g_pp_cur) return;   // the last frame is not reported yet
     pp_info *p = &g_pp[g_ppn];
     memset(p, 0, sizeof *p);
     p->w = ext.width; p->h = ext.height;
@@ -2430,16 +2444,39 @@ static int pp_cmp(const void *a, const void *b) {
     double x = ((const double *)a)[0], y = ((const double *)b)[0];
     return x < y ? 1 : x > y ? -1 : 0;
 }
+static void pp_compare(void) {   // [UIT 0497] after the last frame of a run of several
+    if (g_pp_nf < 2) return;
+    VLOG("pass profile over %d frames from present %lld (ms first to last / in passes / passes):", g_pp_nf, pp_frame());
+    char line[512];
+    int o = 0;
+    for (int i = 0; i < g_pp_nf; i++) {
+        o += snprintf(line + o, sizeof line - (size_t)o, "  %llu: %.2f/%.2f/%u", (unsigned long long)g_ppf[i]->frame, g_ppf[i]->span,
+                      g_ppf[i]->inpass, g_ppf[i]->passes);
+        if (o > 400 || i == g_pp_nf - 1) { VLOG("%s", line); o = 0; }
+    }
+    int si = 0, mi = 0;
+    if (!ppc_pick((const ppc_frame *const *)g_ppf, g_pp_nf, &si, &mi)) return;
+    const ppc_frame *sf = g_ppf[si], *mf = g_ppf[mi];
+    VLOG("pass profile: slowest present %llu (%.2f ms, %u passes) against the median present %llu (%.2f ms, %u passes): "
+         "%+.2f ms; the kinds of pass that took longer:", (unsigned long long)sf->frame, sf->span, sf->passes,
+         (unsigned long long)mf->frame, mf->span, mf->passes, sf->span - mf->span);
+    ppc_delta d[20];
+    int n = ppc_diff(sf, mf, d, 20);
+    for (int k = 0; k < n; k++)
+        VLOG("  %+7.3f ms  %7.3f ms in %u passes (median %7.3f ms in %u)%s  %s", d[k].delta, d[k].slow->ms, d[k].slow->passes,
+             d[k].base_ms, d[k].base_passes, d[k].base_passes ? "" : "  only in the slow frame", d[k].slow->label);
+}
 static void pp_report(void) {   // at a present after the frame: wait for the GPU, read, print
-    if (!g_ppn || g_pp_done || pp_frame() <= 0 || vkb_frame() <= (uint64_t)pp_frame()) return;
-    g_pp_done = 1;
+    if (!g_ppn || g_pp_done || pp_frame() <= 0 || !g_pp_cur || vkb_frame() <= g_pp_cur) return;
+    uint64_t frame = g_pp_cur;
+    int last = frame + 1 >= (uint64_t)pp_frame() + (uint64_t)g_pp_count;
     mtl_finish();
     uint64_t *ts = malloc(sizeof *ts * 2 * (size_t)g_ppn);
     double (*row)[2] = malloc(sizeof *row * (size_t)g_ppn);
-    if (!ts || !row) return;
+    if (!ts || !row) { free(ts); free(row); g_pp_done = 1; return; }
     VkResult r = vk.vkGetQueryPoolResults(vkc.device, g_ppq, 0, (uint32_t)(2 * g_ppn), sizeof *ts * 2 * (size_t)g_ppn, ts, sizeof *ts,
                                           VK_QUERY_RESULT_64_BIT);
-    if (r != VK_SUCCESS) { VLOG("pass profile: results %d", (int)r); return; }
+    if (r != VK_SUCCESS) { VLOG("pass profile: results %d", (int)r); free(ts); free(row); g_pp_done = 1; return; }
     double per = vkc.props.limits.timestampPeriod / 1e6, inpass = 0, gaps = 0;
     for (int i = 0; i < g_ppn; i++) {
         row[i][0] = ts[2 * i + 1] > ts[2 * i] ? (double)(ts[2 * i + 1] - ts[2 * i]) * per : 0;
@@ -2448,15 +2485,38 @@ static void pp_report(void) {   // at a present after the frame: wait for the GP
         if (i && ts[2 * i] > ts[2 * i - 1]) gaps += (double)(ts[2 * i] - ts[2 * i - 1]) * per;
     }
     double span = (double)(ts[2 * g_ppn - 1] - ts[0]) * per;
-    VLOG("pass profile of present %lld: %d passes, %.2f ms in passes, %.2f ms between them, %.2f ms first to last",
-         pp_frame(), g_ppn, inpass, gaps, span);
+    VLOG("pass profile of present %llu: %d passes, %.2f ms in passes, %.2f ms between them, %.2f ms first to last",
+         (unsigned long long)frame, g_ppn, inpass, gaps, span);
+    if (g_pp_count > 1) {   // [UIT 0497] keep the frame's kinds of pass for the comparison
+        if (!g_ppf) g_ppf = calloc((size_t)g_pp_count, sizeof *g_ppf);
+        ppc_frame *pf = g_ppf && g_pp_nf < g_pp_count ? calloc(1, sizeof *pf) : NULL;
+        if (pf) {
+            pf->frame = frame; pf->span = span;
+            for (int i = 0; i < g_ppn; i++) {
+                const pp_info *p = &g_pp[i];
+                char label[96];
+                snprintf(label, sizeof label, "%ux%u %u colour (fmt %#x) depth %#x fs %s", p->w, p->h, p->ncolor, p->fmt0, p->depth,
+                         p->key[0] ? p->key : "-");
+                ppc_add(pf, ppc_key(p->w, p->h, p->fmt0, p->depth, p->ncolor, p->key), row[i][0], p->draws, label);
+            }
+            g_ppf[g_pp_nf++] = pf;
+        }
+    }
     qsort(row, (size_t)g_ppn, sizeof *row, pp_cmp);
-    for (int k = 0; k < g_ppn && k < 30; k++) {
+    for (int k = 0; k < g_ppn && k < (g_pp_count > 1 ? 10 : 30); k++) {
         const pp_info *p = &g_pp[(int)row[k][1]];
         VLOG("  %7.3f ms  pass %4d  %ux%u  %u colour (fmt %#x) depth %#x  %u draws  fs %s", row[k][0], (int)row[k][1], p->w, p->h,
              p->ncolor, p->fmt0, p->depth, p->draws, p->key[0] ? p->key : "-");
     }
     free(ts); free(row);
+    g_ppn = 0; g_pp_cur = 0;
+    if (!last && vkb_frame() < (uint64_t)pp_frame() + (uint64_t)g_pp_count) vk.vkResetQueryPool(vkc.device, g_ppq, 0, PP_MAX);
+    else {
+        g_pp_done = 1;
+        pp_compare();
+        for (int i = 0; i < g_pp_nf; i++) free(g_ppf[i]);
+        free(g_ppf); g_ppf = NULL; g_pp_nf = 0;
+    }
 }
 
 static void pass_end(void) {
@@ -3225,7 +3285,7 @@ void mtl_exec(const uint8_t *p) {
 static int chunk_end_at(const mt_chunk *c, int hidx, const uint8_t *p);
 static uint32_t chunk_oq_n(const mt_chunk *c);   // [UIT 0050]
 static void walk_command(uint32_t op, const uint8_t *a);
-/* [UIT 0478] TOTK_VK_BARRIER_MERGE=1: TotK calls Barrier(ORDER_FRAGMENTS | INVALIDATE_TEXTURE) between draws of one
+/* [UIT 0478] TOTK_VK_BARRIER_MERGE (on by default since test build 8, =0 off): TotK calls Barrier(ORDER_FRAGMENTS | INVALIDATE_TEXTURE) between draws of one
    pass, often (water, decals): the next draw reads what the last one wrote into the targets. Ending the pass and a full
    barrier there costs a pass per call. Merged, the pass goes on: a draw that samples a target of its pass already gets a
    by-region barrier in the pass (vkb_draw.c, VK_KHR_dynamic_rendering_local_read), and a draw that samples other
@@ -3238,9 +3298,10 @@ int vkb_stores_pending(void);   // vkb_draw.c
 static int barrier_merge_on(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("TOTK_VK_BARRIER_MERGE");
-        on = e && e[0] == '1' && !e[1];
-        if (on) VLOG("[UIT 0478] barrier merge (TOTK_VK_BARRIER_MERGE=1): fragment-order barriers between draws of one pass keep the pass%s",
+        const char *e = getenv("TOTK_VK_BARRIER_MERGE");   // on unless =0 (since test build 8)
+        on = !(e && e[0] == '0' && !e[1]);
+        if (!on) VLOG("[UIT 0478] barrier merge off (TOTK_VK_BARRIER_MERGE=0): every fragment-order barrier ends the pass");
+        if (on) VLOG("[UIT 0478] barrier merge (on by default; TOTK_VK_BARRIER_MERGE=0 turns it off): fragment-order barriers between draws of one pass keep the pass%s",
                      vkc.has_feedback_loop && vkc.has_local_read ? "" : "; this driver has no barriers inside a pass, so every barrier stays full");
     }
     return on;

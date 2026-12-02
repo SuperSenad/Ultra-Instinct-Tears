@@ -1468,9 +1468,9 @@ static void *async_thread(void *unused) {
     return NULL;
 }
 static void async_init(void) {
-    const char *e = getenv("TOTK_SHADER_ASYNC");
-    g_async = e && atoi(e) > 0;
-    if (!g_async) return;
+    const char *e = getenv("TOTK_SHADER_ASYNC");   // on unless =0 (since test build 8)
+    g_async = !(e && *e && atoi(e) <= 0);
+    if (!g_async) { VLOG("[shaders] async off (TOTK_SHADER_ASYNC=0): a shader the warm-up missed pauses the game while it builds"); return; }
     int started = 0;
     for (int i = 0; i < ASYNC_THREADS; i++) {
         pthread_t t;
