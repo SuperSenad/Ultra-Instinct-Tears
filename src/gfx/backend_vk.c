@@ -173,6 +173,8 @@ int vkb_mt_recording(void) { return t_recording; }
 uint64_t vkb_seq(void) { return t_seq; }
 void vkb_seq_set(uint64_t seq) { t_seq = seq; }
 void vkb_cmd_set(VkCommandBuffer cb) { t_cb = cb; }
+static __thread VkCommandBuffer g_bm_cb;   // [UIT 0478] barrier merge: see full_barrier
+static __thread int g_bm_owed;
 
 static void wb_forget(VkBuffer host);
 static uint32_t memory_type(uint32_t bits) {
@@ -2158,6 +2160,7 @@ void mtl_sub_begin(void) {
     vk.vkResetCommandPool(vkc.device, g_slots[pick].pool, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(g_slots[pick].cb, &bi);
+    g_bm_cb = VK_NULL_HANDLE; g_bm_owed = 0;   // [UIT 0478]
     gpu_time_begin(pick);
     oq_slot_begin(pick);   // [UIT 0050]
 }
@@ -2252,7 +2255,13 @@ void mtl_sub_counter(uint64_t addr, uint32_t type) {
 }
 
 // Everything before is visible to everything after (step 1: transfers only; passes get precise barriers later).
+// [UIT 0478] barrier merge (TOTK_VK_BARRIER_MERGE=1, off by default; idea from totk-pc-recomp's barrier_merge): see
+// OP_BARRIER. g_bm_cb: the command buffer this thread last recorded a full barrier into with no GPU write outside a pass
+// after it (VK_NULL_HANDLE: none); g_bm_owed: a merged barrier whose full barrier follows the pass's end.
+static vkb_cnt g_bm_merged, g_bm_kept[4];
+static int barrier_merge_on(void);   // merged; kept full: [0] not in a pass / bits, [1] storage, [2] writes before, [3] no in-pass barrier
 static void full_barrier(VkCommandBuffer cb) {
+    g_bm_cb = cb;
     VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
         .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
         .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
@@ -2614,7 +2623,17 @@ static void trace_rt(void) {
 int vkb_pass_begin(VkExtent2D bare, uint32_t fb) { return pass_begin(bare, fb); }
 uint32_t vkb_pass_fb(void) { return g_in_pass ? g_pass_fb : 0; }
 vkb_cnt vkb_pass_end_n[PE_COUNT];   // passes ended, by reason (the per-frame log line)
-static void pass_end_why(int why) { if (g_in_pass) vkb_cnt_add(vkb_pass_end_n[why], 1); pass_end(); }
+static void full_barrier(VkCommandBuffer cb);
+static void pass_end_why(int why) {
+    if (g_in_pass) vkb_cnt_add(vkb_pass_end_n[why], 1);
+    int owed = g_in_pass && g_bm_owed;
+    pass_end();
+    g_bm_owed = 0;
+    if (owed) full_barrier(vkb_cmd());   // [UIT 0478] the merged barrier, now outside the pass
+    // [UIT 0478] what may write outside a pass next leaves no clean full barrier behind (the ends that only change
+    // targets, sampled targets, image layouts or bring pools up to date with their own barriers keep it)
+    if (why != PE_SET_RT && why != PE_FEEDBACK && why != PE_IMAGES && why != PE_SHADOW && why != PE_BARRIER) g_bm_cb = VK_NULL_HANDLE;
+}
 void vkb_pass_end_r(int why) { pass_end_why(why); }
 void vkb_pass_end(void) { pass_end_why(PE_OTHER); }
 
@@ -3059,6 +3078,15 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                 prev[k] = ended;
             }
             if (at) VLOG("passes ended per frame by:%s", line);
+            if (barrier_merge_on()) {   // [UIT 0478]
+                static uint64_t pm0, pk[4];
+                uint64_t m = vkb_cnt_sum(g_bm_merged), k[4];
+                for (int i = 0; i < 4; i++) k[i] = vkb_cnt_sum(g_bm_kept[i]);
+                VLOG("per frame: [UIT 0478] game barriers merged into their pass %.1f; kept full: not in a pass or other kinds %.1f, "
+                     "a draw of the pass stored %.1f, GPU writes since the last full barrier %.1f, no in-pass barrier %.1f",
+                     (double)(m - pm0) / f, (double)(k[0] - pk[0]) / f, (double)(k[1] - pk[1]) / f, (double)(k[2] - pk[2]) / f, (double)(k[3] - pk[3]) / f);
+                pm0 = m; memcpy(pk, k, sizeof pk);
+            }
         }
         pb = vkb_cnt_sum(g_n_barriers); pi = vkb_cnt_sum(g_n_img_barriers); pp = vkb_cnt_sum(g_n_passes); pd = dn; pn = n;
     }
@@ -3173,6 +3201,36 @@ void mtl_exec(const uint8_t *p) {
 static int chunk_end_at(const mt_chunk *c, int hidx, const uint8_t *p);
 static uint32_t chunk_oq_n(const mt_chunk *c);   // [UIT 0050]
 static void walk_command(uint32_t op, const uint8_t *a);
+/* [UIT 0478] TOTK_VK_BARRIER_MERGE=1: TotK calls Barrier(ORDER_FRAGMENTS | INVALIDATE_TEXTURE) between draws of one
+   pass, often (water, decals): the next draw reads what the last one wrote into the targets. Ending the pass and a full
+   barrier there costs a pass per call. Merged, the pass goes on: a draw that samples a target of its pass already gets a
+   by-region barrier in the pass (vkb_draw.c, VK_KHR_dynamic_rendering_local_read), and a draw that samples other
+   targets ends the pass anyway (the pass is keyed by them), after which the full barrier is recorded (g_bm_owed). It
+   merges only when nothing else could need the barrier: in a pass, only those two bits, no draw of the pass wrote
+   storage, a full barrier earlier in this command buffer with no GPU write outside a pass since (g_bm_cb), feedback
+   loops and in-pass barriers available. The difference left: the by-region barrier orders a pixel's own writes, NVN's
+   barrier every pixel; a draw reading a neighbouring pixel of its own target could see it a draw late. */
+int vkb_stores_pending(void);   // vkb_draw.c
+static int barrier_merge_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_VK_BARRIER_MERGE");
+        on = e && e[0] == '1' && !e[1];
+        if (on) VLOG("[UIT 0478] barrier merge (TOTK_VK_BARRIER_MERGE=1): fragment-order barriers between draws of one pass keep the pass%s",
+                     vkc.has_feedback_loop && vkc.has_local_read ? "" : "; this driver has no barriers inside a pass, so every barrier stays full");
+    }
+    return on;
+}
+static int barrier_merges(int bits) {
+    if (!barrier_merge_on()) return 0;
+    if (!g_in_pass || !(bits & 0x10) || (bits & ~0x12)) { vkb_cnt_add(g_bm_kept[0], 1); return 0; }
+    if (vkb_stores_pending()) { vkb_cnt_add(g_bm_kept[1], 1); return 0; }
+    if (!g_bm_cb || g_bm_cb != vkb_cmd()) { vkb_cnt_add(g_bm_kept[2], 1); return 0; }
+    if (!vkc.has_feedback_loop || !vkc.has_local_read) { vkb_cnt_add(g_bm_kept[3], 1); return 0; }
+    g_bm_owed = 1;
+    vkb_cnt_add(g_bm_merged, 1);
+    return 1;
+}
 static int exec_ops(const uint8_t *p, int depth, int mode, int hidx, const mt_chunk *c) {   // 1: stopped at the chunk's end
     for (;;) {
         op_hdr h;
@@ -3236,7 +3294,7 @@ static int exec_ops(const uint8_t *p, int depth, int mode, int hidx, const mt_ch
             break;
         case OP_DISPATCH: if (g_ok == 1) vkb_dispatch(a); break;
         case OP_BARRIER:   // [temporary] everything before is visible to everything after
-            if (g_ok == 1) { pass_end_why(PE_BARRIER); full_barrier(vkb_cmd()); }
+            if (g_ok == 1 && !barrier_merges(*(const int32_t *)a)) { pass_end_why(PE_BARRIER); full_barrier(vkb_cmd()); }
             break;
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BIND_SAMP: break;
         // rendering enable / conditional rendering: draws and clears are skipped while off (dispatches are not)
@@ -3522,6 +3580,7 @@ static VkCommandBuffer wp_get(int slot, int w) {   // a command buffer of that t
     VkCommandBuffer cb = p->cb[p->used++];
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
+    g_bm_cb = VK_NULL_HANDLE; g_bm_owed = 0;   // [UIT 0478]
     return cb;
 }
 void vkb_mt_slot_reset(int slot) {   // the slot's previous submission has completed (no thread is recording)

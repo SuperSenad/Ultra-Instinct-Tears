@@ -1923,6 +1923,7 @@ static __thread int g_stores_pending;  // a recorded draw wrote storage buffers 
 enum { WRITTEN = 256 };
 static __thread struct { uint64_t addr, size; } g_wr[WRITTEN];
 static __thread int g_nwr, g_wr_all, g_wr_img;   // all: too many ranges (every read waits); img: storage images were written
+int vkb_stores_pending(void) { return g_stores_pending; }   // [UIT 0478] a draw since the last pass began wrote storage
 int vkb_stores_take(void) { int p = g_stores_pending; g_stores_pending = 0; g_nwr = 0; g_wr_all = 0; g_wr_img = 0; return p; }
 static void written_add(const vkb_shader *sh, int stage) {
     for (int i = 0; i < sh->nsbuf; i++) {
