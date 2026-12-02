@@ -1,0 +1,3 @@
+// [UIT 0487] see uit_stdshim.h
+#pragma once
+#include "uit_stdshim.h"
