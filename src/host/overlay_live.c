@@ -38,6 +38,7 @@
 #include "../vk/dlss.h"
 #include "uit_fov.h"   // [UIT 0482]
 #include "../vk/present.h"
+#include "../vk/present_color.h"   // [UIT 0488]
 #include "../gfx/vkb_capture.h"   // [UIT 0157] Overlay > Capture a frame for diagnosis
 #include "../gfx/uit_frametime.h"   // [UIT 0301] the graph, [UIT 0303] the background cap
 #include "bench_live.h"   // [UIT 0302]
@@ -92,6 +93,8 @@ static double hk_get(int id) {
     case OV_DLSS: return dlss_active();
     case OV_SHARP: return vkp_fsr_sharpness();
     case OV_DLSS_SHARP: return vkb_dl_sharpness();
+    case OV_COLOR: return vkp_color_preset();   // the choices are in UIT_COLOR_PRESETS' order
+    case OV_COLOR_B: case OV_COLOR_C: case OV_COLOR_S: case OV_COLOR_G: case OV_COLOR_W: return vkp_color_value(id - OV_COLOR_B);
     case OV_FOV: {   // the choice whose percent is in use (the game's own for any other)
         char v[16];
         int pct = uit_fov_get();
@@ -154,6 +157,8 @@ static void hk_set(int id, double v) {
     case OV_DLSS: if (dlss_active() != on) dlss_toggle(); break;
     case OV_SHARP: vkp_fsr_set_sharpness((float)v); break;
     case OV_DLSS_SHARP: vkb_dl_set_sharpness((float)v); break;
+    case OV_COLOR: vkp_color_set_preset(i); break;
+    case OV_COLOR_B: case OV_COLOR_C: case OV_COLOR_S: case OV_COLOR_G: case OV_COLOR_W: vkp_color_set_value(id - OV_COLOR_B, v); break;
     case OV_FOV: {
         char c[16];
         if (uit_ov_choice(&kUitOvSettings[OV_FOV], i, c, sizeof c, NULL, 0)) uit_fov_set(uit_fov_parse(c));
@@ -230,7 +235,10 @@ static const char *hk_why(int id) {
     }
 }
 
-static int hk_shown(int id) { return (id != OV_DLSS && id != OV_DLSS_SHARP) || dlss_available(); }
+static int hk_shown(int id) {
+    if (id >= OV_COLOR_B && id <= OV_COLOR_W) return vkp_color_preset() == UIT_COLOR_CUSTOM;   // [UIT 0488] Custom's values
+    return (id != OV_DLSS && id != OV_DLSS_SHARP) || dlss_available();
+}
 
 static const char *hk_text(int id, double v, char *buf, size_t n) {
     if (id == OV_PRESENT && (int)v == 0) { snprintf(buf, n, "Automatic (now %s)", vkp_present_mode_name()); return buf; }

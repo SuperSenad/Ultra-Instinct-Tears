@@ -1,0 +1,27 @@
+// [UIT 0488] Colour adjustment at the present (src/vk/present_color.c): reads a rectangle of the presented copy of the
+// game's frame and writes the adjusted picture into an image of its own. The game's images are never written.
+// Order: brightness (added), contrast around mid-grey, warmth (red up / blue down, or the reverse), saturation against
+// Rec. 709 luma, then a power curve (gamma). All in the display's encoded values, as a monitor's own controls work.
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D dst;
+layout(push_constant) uniform P {
+    ivec2 offset;   // the rectangle's corner in src
+    ivec2 size;     // its size (dst's)
+    vec4 adj;       // brightness (added, -0.3..0.3), contrast (x), saturation (x), gamma (exponent)
+    vec4 adj2;      // warmth (-0.5..0.5), unused
+} p;
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    if (ip.x >= p.size.x || ip.y >= p.size.y) return;
+    vec3 c = texelFetch(src, ip + p.offset, 0).rgb;
+    c += p.adj.x;
+    c = (c - 0.5) * p.adj.y + 0.5;
+    c += vec3(0.1, 0.0, -0.1) * p.adj2.x;
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(y), c, p.adj.z);
+    c = pow(clamp(c, 0.0, 1.0), vec3(p.adj.w));
+    imageStore(dst, ip, vec4(c, 1.0));
+}

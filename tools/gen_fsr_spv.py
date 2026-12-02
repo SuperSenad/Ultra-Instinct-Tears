@@ -14,6 +14,8 @@ HEADERS = [
      [("dlss_mv_spv", "src/vk/shaders/dlss_mv.comp"), ("dlss_mvstat_spv", "src/vk/shaders/dlss_mvstat.comp")]),
     ("src/vk/dlss_sharpen_spv.h", "src/vk/shaders/dlss_sharpen.comp", "Sharpening after DLSS: FSR 1 RCAS (AMD FidelityFX Super Resolution 1.0, MIT; notice in fsr1_easu.comp) [UIT 0483].",
      [("dlss_sharpen_spv", "src/vk/shaders/dlss_sharpen.comp")]),
+    ("src/vk/color_grade_spv.h", "src/vk/shaders/color_grade.comp", "Colour adjustment at the present (src/vk/present_color.c) [UIT 0488].",
+     [("color_grade_spv", "src/vk/shaders/color_grade.comp")]),
     ("src/vk/dmv_spv.h", "src/vk/shaders/dmv_redraw.*", "Per-draw motion for DLSS: the redraw into the motion target (src/gfx/vkb_dlss.c) [UIT 0473].",
      [("dmv_redraw_vert_spv", "src/vk/shaders/dmv_redraw.vert"), ("dmv_redraw_frag_spv", "src/vk/shaders/dmv_redraw.frag")]),
     ("src/vk/overlay_spv.h", "src/vk/shaders/overlay.*", "The in-game overlay's quads (src/vk/overlay_vk.c) [UIT 0172].",

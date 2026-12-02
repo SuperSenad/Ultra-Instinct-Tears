@@ -9,6 +9,7 @@
 // [UIT 0346] vkp_screenshot: the next frame with a game picture is also copied to a host buffer (shot_record).
 #include "present.h"
 #include "present_fsr.h"
+#include "present_color.h"   // [UIT 0488]
 #include "overlay_vk.h"
 #include "../host/overlay_share.h"
 #include "vk.h"
@@ -365,11 +366,20 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
         barrier(cb, images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         // enlarged: FSR 1 when on (present_fsr.c), else (or when it is unavailable) a bilinear blit
-        const int src_rect[4] = {sx, sy, sw, sh};
-        if (!vkp_fsr_record(cb, out->img, src_rect, images[idx], dx, dy, dw, dh)) {
+        int src_rect[4] = {sx, sy, sw, sh};
+        // [UIT 0488] a colour profile: adjusted from this copy into an image of present_color.c's own, which then
+        // stands in for the frame (the game's images are never changed; the overlay below is not adjusted)
+        VkImage pic = out->img;
+        VkFormat pic_fmt = VK_FORMAT_B8G8R8A8_UNORM;
+        VkImage graded = vkp_color_record(cb, out->img, src_rect);
+        if (graded) {
+            pic = graded, pic_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+            src_rect[0] = src_rect[1] = 0, sx = sy = 0;
+        }
+        if (!vkp_fsr_record(cb, pic, pic_fmt, src_rect, images[idx], dx, dy, dw, dh)) {
             VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{sx, sy, 0}, {sx + sw, sy + sh, 1}},
                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
-            vk.vkCmdBlitImage(cb, out->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            vk.vkCmdBlitImage(cb, pic, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                               1, &b, VK_FILTER_LINEAR);
         }
         // [UIT 0346] a screenshot: the picture as shown, before the overlay (one load a frame when none is asked for)

@@ -190,7 +190,7 @@ static void bind_set(VkDescriptorSet set, VkImageView in, VkImageView out) {
     vk.vkUpdateDescriptorSets(vkc.device, 2, w, 0, NULL);
 }
 
-int vkp_fsr_record(VkCommandBuffer cb, VkImage src, const int crop[4], VkImage dst, int dx, int dy, int dw, int dh) {
+int vkp_fsr_record(VkCommandBuffer cb, VkImage src, VkFormat src_fmt, const int crop[4], VkImage dst, int dx, int dy, int dw, int dh) {
     if (!vkp_fsr_wanted() || g_state < 0 || dw <= 0 || dh <= 0) return 0;
     if (dw <= crop[2] && dh <= crop[3]) return 0;   // not enlarged: the plain blit is as good
     if (dlss_upscaler() == UPSCALER_DLSS) {   // [native-1031] say once that FSR 1 is doing DLSS's last step, and how not to
@@ -206,7 +206,7 @@ int vkp_fsr_record(VkCommandBuffer cb, VkImage src, const int crop[4], VkImage d
     if (g_src_view) { vk.vkDestroyImageView(vkc.device, g_src_view, NULL); g_src_view = VK_NULL_HANDLE; }
     vk.vkResetDescriptorPool(vkc.device, g_pool, 0);
     if (!size_images((uint32_t)dw, (uint32_t)dh)) return 0;
-    if (!(g_src_view = make_view(src, VK_FORMAT_B8G8R8A8_UNORM))) return 0;
+    if (!(g_src_view = make_view(src, src_fmt))) return 0;
     VkDescriptorSet sets[2];
     VkDescriptorSetLayout dsl[2] = {g_dsl, g_dsl};
     VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g_pool,
