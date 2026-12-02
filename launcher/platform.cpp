@@ -34,6 +34,26 @@ mini::string join(const mini::string &dir, const mini::string &name) {
 #endif
 }
 
+bool process_running(const char *exe_name) {
+#ifdef _WIN32
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32 pe;
+    pe.dwSize = sizeof pe;
+    bool found = false;
+    if (Process32First(snap, &pe)) {
+        do {
+            if (SDL_strcasecmp(pe.szExeFile, exe_name) == 0 && pe.th32ProcessID != GetCurrentProcessId()) { found = true; break; }
+        } while (Process32Next(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+#else
+    (void)exe_name;
+    return false;
+#endif
+}
+
 bool file_exists(const mini::string &path) {
     SDL_PathInfo info;
     return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;

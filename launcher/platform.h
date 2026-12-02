@@ -22,6 +22,8 @@ bool start_process(const mini::string &cmdline, const mini::string &dir, const m
 void stop_process(Game *proc);
 void open_path(const mini::string &path);           // Explorer / the default editor
 bool file_exists(const mini::string &path);
+// [UIT 0475] Is a program with this file name (UltraInstinctTears.exe) running on the PC, started by the launcher or not? Windows only; false elsewhere.
+bool process_running(const char *exe_name);
 // [UIT 0046] The whole file, opened so another process may rename over it or write it meanwhile ("" if missing).
 mini::string read_shared(const mini::string &path);
 // [UIT 0431] The whole PC's CPU use in percent since the last call (-1 on the first call or when unknown): the update

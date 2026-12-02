@@ -26,6 +26,7 @@
 #include "notes.h"
 #include "platform.h"
 #include "save_backup.h"
+#include "saveedit.h"      // [UIT 0475] the Saves tab
 #include "single_instance.h"
 #include "ui.h"
 #include "unzip.h"          // [UIT 0433] the installer
@@ -52,8 +53,8 @@ enum Glyph { G_Move, G_Change, G_Accept, G_Back, G_Reset, G_Tabs, G_Page, G_Play
 // ---------------------------------------------------------------- screens
 
 // 0032: the Stutter tab is the "Stutter" section of Performance (settings.ini: section = Stutter)
-static const char *kTabNames[] = {"Play", "Graphics", "Performance", "Game", "Mods", "Advanced", "About"};
-static const char *kTabKeys[] = {"", "graphics", "performance", "game", "mods", "advanced", ""};
+static const char *kTabNames[] = {"Play", "Graphics", "Performance", "Game", "Mods", "Saves", "Advanced", "About"};
+static const char *kTabKeys[] = {"", "graphics", "performance", "game", "mods", "saves", "advanced", ""};
 static const char *kTabBlurb[] = {
     "",
     "How the picture is scaled and shown.",
@@ -63,7 +64,7 @@ static const char *kTabBlurb[] = {
     "Folders, troubleshooting and developer switches. Most players never need these.",
     "",
 };
-enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_ADVANCED = 5, TAB_ABOUT = 6, TAB_COUNT = 7 };
+enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_SAVES = 5, TAB_ADVANCED = 6, TAB_ABOUT = 7, TAB_COUNT = 8 };
 
 enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Quit, B_ResetGroup, B_Update, B_Report,
            B_ModFile, B_ModFolder, B_ModInbox, B_ModAllOn, B_ModAllOff, B_ModOpen, B_Speed,
@@ -72,12 +73,12 @@ enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, 
            B_SearchIn };   // [UIT 0251] "Show the matches in <tab>" (gid = the tab number)
 
 struct Item {
-    enum Kind { Row, Group, Heading, Button, Note, Mod } kind;
+    enum Kind { Row, Group, Heading, Button, Note, Mod, Sv } kind;
     int idx = -1;              // setting index (Row), button id (Button; B_ResetGroup resets the group gid), mod (Mod)
     mini::string label;         // group / heading name
     mini::string gid;           // group id: tab/group (+ when folded)
     float h = 0;               // design units
-    bool focusable() const { return kind == Row || kind == Group || kind == Button || kind == Mod; }
+    bool focusable() const { return kind == Row || kind == Group || kind == Button || kind == Mod || kind == Sv; }
 };
 
 struct Modal {
@@ -90,7 +91,8 @@ struct Modal {
     bool danger = false;
     // Edit
     int setting = -1;
-    mini::string buf, error;
+    mini::string buf, error, hint;
+    mini::function<bool(const mini::string &, mini::string *)> on_text;   // [UIT 0475] a text entry that is not a setting (the Saves tab): true closes the dialog
     int kr = 0, kc = 0;                                      // on-screen keyboard cursor
     bool shift = false;
     float open_t = 0;
@@ -335,8 +337,14 @@ struct App {
 
     // ---------------------------------------------------------------- layout model
     void build_items() {
+        mini::string svkeep = tab == TAB_SAVES && sv.want_key.empty() ? sv_focus_key() : mini::string();   // [UIT 0475] keep the row
         items.clear();
         swords = search_tab(tab) ? search_words(query[tab]) : mini::vector<mini::string>();
+        if (tab == TAB_SAVES) {   // [UIT 0475] the save editor: its own pages; the search filters them
+            if (!svkeep.empty()) sv.want_key = svkeep;
+            sv_build_items();
+            return;
+        }
         if (!swords.empty()) { build_search_items(); return; }
         if (tab == TAB_PLAY) {
             for (int b : {B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_Quit}) items.push_back({Item::Button, b, "", "", 0});
@@ -689,6 +697,7 @@ struct App {
         if (search_tab(t)) last_stab = t;
         grab = -1;
         if (t == TAB_MODS && task_kind == T_None) mods_reload();   // rebuilds the items
+        if (t == TAB_SAVES && sv.page == SP_Slots) sv.scanned = false;   // [UIT 0475] look at the disk again
         build_items();
         clamp_focus();
         frect_valid = false;
@@ -2380,6 +2389,16 @@ struct App {
     }
 
     void edit_done() {
+        if (modal.setting < 0) {   // [UIT 0475] a save field: its own check
+            mini::string t = modal.buf, err;
+            while (!t.empty() && t.back() == ' ') t.pop_back();
+            while (!t.empty() && t.front() == ' ') t.erase(0, 1);
+            auto fn = modal.on_text;
+            if (!fn) { close_modal(); return; }
+            if (fn(t, &err)) close_modal();
+            else modal.error = err;
+            return;
+        }
         int i = modal.setting;
         const Setting &s = S[i];
         mini::string t = modal.buf;
@@ -2504,6 +2523,7 @@ struct App {
         if (it.kind == Item::Button) { press_button(it.idx); return; }
         if (it.kind == Item::Group) { toggle_group(it.gid); return; }
         if (it.kind == Item::Mod) { mod_set(it.idx, !mods.mods[it.idx].enabled); return; }
+        if (it.kind == Item::Sv) { sv_accept(it.idx); return; }
         if (it.kind != Item::Row) return;
         int i = it.idx;
         const Setting &s = S[i];
@@ -2669,6 +2689,7 @@ struct App {
         if (tab == TAB_PLAY) { press_button(B_Quit); return; }
         if (tab == TAB_MODS && grab >= 0) { grab = -1; return; }
         if (searching()) { set_sfield(true); follow = true; return; }   // [UIT 0251] B / Esc on a result: back to the field
+        if (tab == TAB_SAVES && sv_back()) return;   // [UIT 0475] one page up in the save editor
         if (!items.empty() && (items[focus[tab]].kind == Item::Row || items[focus[tab]].kind == Item::Button)) {   // inside an opened group: fold it
             mini::string k = items[focus[tab]].gid;
             if (!k.empty() && k.back() == '+' && expanded.count(k)) {
@@ -2727,6 +2748,7 @@ struct App {
         case A_Left:
         case A_Right:
             if (it && it->kind == Item::Row) step(it->idx, a.a == A_Left ? -1 : 1, a.repeat, a.fast);
+            else if (it && it->kind == Item::Sv) sv_step(*it, a.a == A_Left ? -1 : 1, a.repeat);
             else if (it && it->kind == Item::Group) {
                 bool open = expanded.count(it->gid) > 0;
                 if ((a.a == A_Right) != open) toggle_group(it->gid);
@@ -3150,6 +3172,8 @@ struct App {
             if (mods.nmods > 1) h.push_back({G_Grab, "Move", A_Grab});
             h.push_back({G_Reset, "Uninstall", A_Reset});
             h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
+        } else if (it && it->kind == Item::Sv) {
+            sv_hints(h, *it);
         } else if (it && it->kind == Item::Button && it->idx == B_ResetGroup) {
             h.push_back({G_Accept, "Reset", A_Accept});
             h.push_back({G_Back, "Close group", A_Back});
@@ -3179,6 +3203,7 @@ struct App {
         else if (now - toast_at < 3.0) msg = toast, col = pal::body, dot = true;
         else if (save_at >= 0) msg = "Saving\xE2\x80\xA6";
         else if (now - saved_at < 2.5) msg = "Saved to ultrainstincttears.cfg", dot = true;
+        else if (tab == TAB_SAVES && sv.page != SP_Slots && sv.slot >= 0) msg = sv.dirty ? "Changes not saved yet" : "Nothing changed yet", col = sv.dirty ? pal::gold : pal::dim;   // [UIT 0475]
         else if (!(rb = rebuild_line()).empty()) msg = rb, col = pal::gold;   // [UIT 0389] click: About > Rebuild the game
         else if (update_avail && !running) msg = avail_line(), col = pal::gold;   // [UIT 0320] the one-line notice
         else msg = cfg.exists ? "Changes save automatically" : "No ultrainstincttears.cfg yet: the first change creates it";
@@ -3407,7 +3432,7 @@ struct App {
         search_field({fx0, fy0}, {lx1, fy0 + fh});
         float hx1 = mini::max(lx0 + d.px(120), fx0 - gap), hy1 = y;
         if (searching()) { search_status(lx0, y, hx1); hy1 = y + d.measure(d.semi, d.fs(15.5f), "Ag").y; }
-        else hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, kTabBlurb[tab], hx1 - lx0);
+        else hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, tab_blurb(), hx1 - lx0);
         hy1 = mini::max(hy1, fy0 + fh);
         float ly0 = mini::max(top + d.px(122), mini::floor(hy1 + d.px(29))), ly1 = bottom - d.px(16);
         float vh = ly1 - ly0;
@@ -3480,6 +3505,17 @@ struct App {
                 }
                 continue;
             }
+            if (it.kind == Item::Note && it.idx >= 5) {   // [UIT 0475] the Saves tab: a note (5), a warning (6), nothing matched (7)
+                if (it.idx == 7) {
+                    d.text_fit(d.semi, d.fs(17.5f), {lx0 + d.px(6), y0 + d.px(10)}, pal::body, "Nothing here matches \xE2\x80\x9C" + query[tab] + "\xE2\x80\x9D", rx1 - lx0 - d.px(36));
+                    d.text(d.reg, d.fs(14.5f), {lx0 + d.px(6), y0 + d.px(38)}, pal::dim, "Try fewer words or part of a name.", rx1 - lx0 - d.px(36));
+                    continue;
+                }
+                if (it.idx == 6) d.dl->AddCircleFilled({lx0 + d.px(6), y0 + d.px(18)}, d.px(3.5f), pal::gold, 12);
+                d.text(d.reg, d.fs(15), {lx0 + d.px(it.idx == 6 ? 22 : 6), y0 + d.px(it.idx == 6 ? 8 : 12)}, it.idx == 6 ? pal::gold : pal::dim, sv.note, rx1 - lx0 - d.px(36));
+                continue;
+            }
+            if (it.kind == Item::Sv) { sv_draw(it, (int)k, foc, live, lx0, rx0, rx1, cx0, cx1, y0, y1, ly0, ly1); continue; }
             if (it.kind == Item::Note && it.idx == 2) {   // [UIT 0251] the search found nothing on this tab
                 bool other = false;
                 for (int t = 1; t < TAB_ABOUT; t++) other |= sother[t] > 0;
@@ -4053,6 +4089,7 @@ struct App {
             return;
         }
         if (it.kind == Item::Mod) { mod_detail(it.idx, x, y, w, y1 - pad); return; }
+        if (it.kind == Item::Sv) { if (it.idx >= 0 && it.idx < (int)svrows.size()) sv_detail(svrows[it.idx], x, y, w, y1 - pad); return; }
         if (it.kind == Item::Button) { mods_button_detail(it, x, y, w, y1 - pad); return; }
         if (it.kind != Item::Row) return;
         int i = it.idx;
@@ -4612,8 +4649,8 @@ struct App {
         float title_h = d.measure(d.semi, d.fs(24), modal.title, iw).y;
         h += title_h + d.px(14);
         mini::string body = modal.body;
-        const Setting *s = edit_m ? &S[modal.setting] : nullptr;
-        if (edit_m) {
+        const Setting *s = edit_m && modal.setting >= 0 ? &S[modal.setting] : nullptr;   // [UIT 0475] null: a save field
+        if (edit_m && s) {
             if (s->type == Type::Int || s->type == Type::Float)
                 body = mini::string(s->type == Type::Int ? "A whole number" : "A number") + " from " + fmt_num(*s, s->min) + " to " + fmt_num(*s, s->max) +
                        (s->unit.empty() ? "" : " (" + s->unit + ")") + ". Leave it empty for the default.";
@@ -4656,7 +4693,7 @@ struct App {
         if (modal.pct >= 0) h += d.px(34);               // [UIT 0036] the progress bar
         // buttons: [UIT 0466] in as many rows as they need to stay inside the dialog
         mini::vector<mini::pair<int, mini::string>> bs;
-        if (edit_m) bs = {{1, "Cancel"}, {0, "Save"}};
+        if (edit_m) bs = {{1, "Cancel"}, {0, s ? "Save" : "OK"}};
         else if (bind_m) bs = {{2, "Clear"}, {1, "Cancel"}};
         else for (int id : modal_order()) bs.push_back({id, id == 0 ? modal.ok : id == 1 ? modal.cancel : modal.alt});
         float bh = d.px(50), bgap = d.px(10);
@@ -4771,7 +4808,7 @@ struct App {
             float tw = mini::min(ts.x, iw - d.px(40));
             float ty = y + (d.px(58) - d.measure(d.semi, d.fs(20), "Ag").y) / 2;
             if (modal.buf.empty()) {
-                mini::string ph = "Default: " + display(*s, default_value(*s));
+                mini::string ph = s ? "Default: " + display(*s, default_value(*s)) : mini::string();
                 d.text_fit(d.reg, d.fs(18), {x + d.px(18), ty + d.px(1)}, pal::faint, ph, iw - d.px(40));
                 tw = 0;
             } else d.text_fit(d.semi, d.fs(20), {x + d.px(18), ty}, pal::text, modal.buf, iw - d.px(40), true);
@@ -4779,7 +4816,7 @@ struct App {
                 d.rect({x + d.px(19) + tw, ty + d.px(2)}, {x + d.px(21) + tw, ty + d.measure(d.semi, d.fs(20), "Ag").y - d.px(2)}, pal::teal);
             y += d.px(58) + d.px(10);
             d.text_fit(d.reg, d.fs(14.5f), {x, y}, modal.error.empty() ? pal::faint : pal::gold,
-                       modal.error.empty() ? s->key : modal.error, iw);
+                       modal.error.empty() ? (s ? s->key : modal.hint) : modal.error, iw);
             y += d.px(26);
             if (osk) {
                 y += d.px(4);
@@ -4936,7 +4973,7 @@ struct App {
         case SDLK_M: if (!k.repeat) push(A_Grab); break;   // Mods tab: pick the focused mod up, as Y on a controller
         case SDLK_SLASH: case SDLK_KP_DIVIDE: if (!k.repeat) { eat_slash = 3; push(A_Search); } break;   // [UIT 0251]
         default:
-            if (k.key >= SDLK_1 && k.key <= SDLK_7 && !k.repeat) { Action a{A_JumpTab}; a.n = (int)(k.key - SDLK_1); actions.push_back(a); }
+            if (k.key >= SDLK_1 && k.key <= SDLK_8 && !k.repeat) { Action a{A_JumpTab}; a.n = (int)(k.key - SDLK_1); actions.push_back(a); }
             break;
         }
     }
@@ -5207,6 +5244,21 @@ struct App {
         } else if (c == "checkquery") {
             mini::string have = query[tab].empty() ? mini::string("-") : query[tab];
             SDL_Log("script: check query %s %s (have %s)", arg.c_str(), have == arg ? "ok" : "FAILED", have.c_str());
+        } else if (c == "savefocus") {   // [UIT 0475] savefocus:KEY: focus that row of the Saves tab (slot:0, cat:2, rupees, save ...)
+            bool found = false;
+            for (int k = 0; k < (int)items.size() && !found; k++)
+                if (items[k].kind == Item::Sv && items[k].idx < (int)svrows.size() && svrows[items[k].idx].key == arg) focus[tab] = k, follow = true, found = true;
+            SDL_Log("script: savefocus %s %s", arg.c_str(), found ? "ok" : "FAILED");
+        } else if (c == "checksave") {   // checksave:page=N|slots=N|dirty=0|1|rupees=N|rows=N (rows on this page)
+            size_t eq = arg.find('=');
+            mini::string what = arg.substr(0, eq);
+            long long want = atoll(arg.c_str() + eq + 1), have = -1;
+            if (what == "page") have = (int)sv.page;
+            else if (what == "slots") have = (long long)sv.slots.size();
+            else if (what == "dirty") have = sv.dirty ? 1 : 0;
+            else if (what == "rupees") have = sv.stats.rupees;
+            else if (what == "rows") have = (long long)svrows.size();
+            SDL_Log("script: check save %s %s (have %lld)", arg.c_str(), have == want ? "ok" : "FAILED", have);
         } else if (c == "checktab") {
             SDL_Log("script: check tab %d %s (have %d)", n, tab == n ? "ok" : "FAILED", tab);
         } else if (c == "checkopen") {
@@ -5366,6 +5418,7 @@ struct App {
         else SDL_Log("script: unknown command %s", c.c_str());
         if (c != "wait" && c != "shot") cmd_wait = 1;   // let one frame settle after each step
     }
+#include "saves_ui.inc"   // [UIT 0475] the Saves tab
 #include "installer.inc"   // [UIT 0433] the first-time installer
 };
 

@@ -70,7 +70,30 @@ static mini::string synth(int cap = 20, bool junk = true) {
     return b.d;
 }
 
-int main() {
+// `test_saveedit --sample DIR` writes made-up saves into DIR/save/<account>/slot_0N (for trying the launcher's Saves tab).
+static int write_sample(const char *dir) {
+    mini::string root = mini::string(dir) + "/save/0123456789abcdef0123456789abcdef";
+    for (int n = 0; n < 3; n++) {
+        char sub[512];
+        snprintf(sub, sizeof sub, "%s/slot_0%d", root.c_str(), n);
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "mkdir -p '%s'", sub);
+        if (system(cmd)) return 1;
+        mini::string bytes = n == 2 ? mini::string(1000, 'x') : synth();
+        if (n == 1) { Save s; mini::string why; s.load(bytes, &why); s.set_u32("PlayerStatus.CurrentRupee", 48210); bytes = s.data; }
+        mini::string err;
+        if (!write_file_atomic(mini::string(sub) + "/progress.sav", bytes, &err)) return 1;
+        mini::string cap(0x1c8 + 16, 0);
+        Build b;
+        auto put = [&](int o, uint32_t h, uint32_t v) { for (int i = 0; i < 4; i++) { cap[o + i] = (char)(h >> (8 * i)); cap[o + 4 + i] = (char)(v >> (8 * i)); } };
+        put(0x28, 0x9811A3F7u, 2026); put(0x30, 0x27853BF7u, 5 + n * 20); put(0x38, 0x23F3D75Eu, 19 + n); put(0x40, 0xDFD840D3u, 11); put(0x48, 0xBD46F485u, 28 + n); put(0x50, 0x25F03CAAu, n == 0);
+        if (!write_file_atomic(mini::string(sub) + "/caption.sav", cap, &err)) return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 2 && !strcmp(argv[1], "--sample")) return write_sample(argv[2]);
     // hashing: the names of the variables the editor reads (their hashes are known from the format)
     CHECK(hash("PlayerStatus.MaxLife") == 0xfbe01da1u);
     CHECK(hash("PlayerStatus.CurrentRupee") == 0xa77921d7u);

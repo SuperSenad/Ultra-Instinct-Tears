@@ -320,4 +320,6 @@ and the SIL Open Font License for the Inter font). The full list is in
 [third_party/README.md](third_party/README.md). NVIDIA Streamline and DLSS aren't included here; `setup.py --get-dlss`
 downloads them from NVIDIA under NVIDIA's own license.
 
+The launcher's Saves tab uses the save layout and item names from Marc Robledo's savegame editors (MIT, copyright 2017-2023 Marc Robledo); see [NOTICE-savegame-editor.md](NOTICE-savegame-editor.md). No images or saves from that project are included.
+
 There's also a [Russian README](README.ru.md). It started as upstream's and is older than this one, so trust the English version if they disagree.

@@ -55,7 +55,7 @@ CASES = [
     ("bind reset group", True, USER_CFG, "bind:TOTK_PAD_A;presspad:south;bind:TOTK_PAD_DUP;presspad:dpdown;check:TOTK_PAD_DDOWN=dpup;"
      "jump:TOTK_PAD_DRIGHT;down;accept;ok;check:TOTK_PAD_A=-;check:TOTK_PAD_B=-;check:TOTK_PAD_DUP=-;check:TOTK_PAD_DDOWN=-;check:TOTK_FPS=60", ["# shaders"]),
     # Performance > Stutter (the old Stutter tab) and the shadow-verify diagnostic in Advanced
-    ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:0", ["# shaders"]),
+    ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:6;tab:0", ["# shaders"]),
     ("shadow verify", True, USER_CFG, "jump:TOTK_VK_SHADOW_VERIFY;accept;check:TOTK_VK_SHADOW_VERIFY=60;jump:TOTK_VK_SHADOW_VERIFY_MIB;reset;check:TOTK_VK_SHADOW_VERIFY_MIB=-", None),
     ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_POOL_FASTPATH;check:TOTK_VK_POOL_FASTPATH=-;accept;check:TOTK_VK_POOL_FASTPATH=0;accept;check:TOTK_VK_POOL_FASTPATH=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=1", None),
     ("async submit", True, USER_CFG, "jump:TOTK_VK_ASYNC_SUBMIT;check:TOTK_VK_ASYNC_SUBMIT=-;accept;check:TOTK_VK_ASYNC_SUBMIT=0;"
@@ -157,7 +157,7 @@ CASES = [
     # [UIT 0320] Advanced > Updates and reports > Check for updates when the launcher starts (startupcheck = what the launcher
     # does a few seconds after it opens): a notice only (dot on About, the bottom line), never a dialog, never a download
     ("update start newer", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:1;"
-     "checkflash:Update available: v1.0.0 - About > Install update;nodialog;tab:6;shot:{OUT}/about.png;"
+     "checkflash:Update available: v1.0.0 - About > Install update;nodialog;tab:7;shot:{OUT}/about.png;"
      "press:update;waittask;title:Update available: v1.0.0;cancel;checkbadge:1", None),
     ("update start same", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:0;checknoflash:Update available;nodialog", None),
     ("update start offline", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:0;checknoflash:Update available;nodialog", None),
@@ -173,7 +173,7 @@ CASES = [
     ("update start relaunch", True, USER_CFG, "relaunch;startupcheck;wait:10;checkucheck:off;checkbadge:0", None),
     ("update start prerelease", True, USER_CFG + "TOTK_LAUNCHER_UPDATE_PRERELEASE=1\n", "startupcheck;waitcheck;checkbadge:1;"
      "checkflash:Update available: v1.1.0-rc1", None),
-    ("update start search", True, USER_CFG, "tab:5;search:launcher starts;checkrows:TOTK_LAUNCHER_UPDATE_ON_START,TOTK_LAUNCHER_UPDATE_ONLINE;"
+    ("update start search", True, USER_CFG, "tab:6;search:launcher starts;checkrows:TOTK_LAUNCHER_UPDATE_ON_START,TOTK_LAUNCHER_UPDATE_ONLINE;"
      "jump:TOTK_LAUNCHER_UPDATE_ON_START;accept;check:TOTK_LAUNCHER_UPDATE_ON_START=0;reset;check:TOTK_LAUNCHER_UPDATE_ON_START=-", None),
     ("report", True, USER_CFG + "TOTK_LAUNCHER_REPORT_DIR={OUT}\n", "press:report;waittask;title:Problem report saved;ok", None),
     # [UIT 0149] About > Faster game code (PGO): a stand-in tools/setup.py answers --pgo-guide --pgo-tsv from data/pgo-state.txt
@@ -300,6 +300,18 @@ CASES = [
     ("change while the game runs", True, USER_CFG, "gamerunning:1;tab:2;jump:TOTK_FREE_CORES;right;checkflash:Takes effect after restarting the game;"
      "check:TOTK_FREE_CORES=1;jump:TOTK_BG_FPS;right;checkflash:the in-game overlay changes it now;check:TOTK_BG_FPS=60;"
      "play;checkflash:already running;gamerunning:0;jump:TOTK_FREE_CORES;right;checknoflash:restarting", ["# shaders"]),
+    # [UIT 0475] the Saves tab (tab 5). "saves open ..." cases get made-up saves from the save editor's own test program
+    # (tools/tests/test_saveedit.cpp --sample); they are skipped when it is not built (UIT_SAVE_SAMPLE_TOOL, default /tmp/test_saveedit).
+    ("saves empty", True, USER_CFG, "tab:5;checksave:slots=0;checksave:page=0;search:zzz;checkcount:0;tab:0", None),
+    ("saves open edit save", True, USER_CFG, "tab:5;checksave:slots=3;savefocus:slot:0;accept;checksave:page=1;checksave:rupees=1234;savefocus:rupees;right;right;"
+     "checksave:rupees=1236;checksave:dirty=1;savefocus:save;accept;checkflash:Saved;checksave:dirty=0;back;checksave:page=0;tab:0", None),
+    ("saves open leave", True, USER_CFG, "tab:5;savefocus:slot:1;accept;savefocus:rupees;right;checksave:dirty=1;back;title:Leave without saving?;cancel;checksave:page=1;"
+     "back;ok;checksave:page=0;tab:0", None),
+    ("saves open running", True, USER_CFG, "gamerunning:1;tab:5;savefocus:slot:0;accept;title:Close the game first;ok;checksave:page=0;gamerunning:0;tab:0", None),
+    ("saves open items", True, USER_CFG, "tab:5;savefocus:slot:0;accept;savefocus:cat:0;accept;checksave:page=2;savefocus:entry:0;accept;checksave:page=3;savefocus:id;accept;"
+     "checksave:page=4;search:sword;checkquery:sword;search:;checkquery:-;back;checksave:page=3;back;checksave:page=2;back;checksave:page=1;back;checksave:page=0;tab:0", None),
+    ("saves open add remove", True, USER_CFG, "tab:5;savefocus:slot:0;accept;savefocus:cat:4;accept;savefocus:add;accept;checksave:page=4;accept;checksave:page=3;"
+     "savefocus:quantity;right;checksave:dirty=1;back;savefocus:entry:1;accept;savefocus:remove;accept;title:Remove Arrow?;ok;checksave:page=2;back;back;ok;tab:0", None),
 ]
 OLD_CFG = "ultratears.cfg"
 
@@ -363,6 +375,30 @@ def mods_setup(name, d):
             p.append("load-order.txt not saved as Alpha, Beta")
         return p
     return ph, check   # the name before the rename to Ultra Instinct Tears
+
+def saves_check(d, name, tool):
+    """[UIT 0475] after a Saves case: the edited file differs from a fresh sample only where the edit was, and a backup exists."""
+    import struct, glob, shutil
+    slot = lambda root, n: os.path.join(root, "userdata", "save", "0123456789abcdef0123456789abcdef", "slot_0%d" % n, "progress.sav")
+    ref = tempfile.mkdtemp(prefix="ut-sample-")
+    subprocess.run([tool, "--sample", os.path.join(ref, "userdata")], check=True)
+    p = []
+    for n in (0, 1, 2):
+        a, b = open(slot(d, n), "rb").read(), open(slot(ref, n), "rb").read()
+        diff = sum(1 for i in range(min(len(a), len(b))) if a[i] != b[i]) + abs(len(a) - len(b))
+        want = 0
+        if name == "saves open edit save" and n == 0:
+            want = (1, 4)
+        elif name == "saves open add remove" and n == 0:
+            want = 0
+        lo, hi = (want, want) if isinstance(want, int) else want
+        if not lo <= diff <= hi:
+            p.append("slot %d: %d bytes changed (expected %s)" % (n, diff, want))
+    bk = glob.glob(os.path.join(d, "backups", "save-editor", "*"))
+    if (name == "saves open edit save") != bool(bk):
+        p.append("backup " + ("missing" if name == "saves open edit save" else "unexpected") + " in backups/save-editor")
+    shutil.rmtree(ref, ignore_errors=True)
+    return p
 
 def helper_setup(name, d):
     """For the update/report cases: copies the helpers in, makes a package zip. Returns (placeholders, check)."""
@@ -564,6 +600,13 @@ def main():
                 "build=277178b7dba1b6d4\nquality=1\nquality_note=0x1\nfxaa=1\nfxaa_note=0x2\n" +
                 ("lod=1\nlod_note=0x3\nshadow=1\nshadow_note=0x4 (confirmed in game)\nshadow_probes=0\n" if name == "lift found" else
                  "lod=0\nlod_note=build id differs\nshadow=0\nshadow_note=3 candidates\nshadow_probes=3\n"))
+        if name.startswith("saves open"):   # [UIT 0475]
+            tool = os.environ.get("UIT_SAVE_SAMPLE_TOOL", "/tmp/test_saveedit")
+            if not os.path.exists(tool):
+                print("skip  " + name + " (no " + tool + ")")
+                continue
+            subprocess.run([tool, "--sample", os.path.join(d, "userdata")], check=True)
+            check = lambda d=d, name=name, tool=tool: saves_check(d, name, tool)
         if name.startswith("save backups"):
             os.makedirs(os.path.join(d, "userdata", "save", "0001"))
             os.makedirs(os.path.join(d, "userdata", "temp"))
