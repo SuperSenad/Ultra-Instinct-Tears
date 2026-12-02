@@ -1230,6 +1230,18 @@ def main():
         if args.name == 'main':
             f.write(rowcache.table_c())   # [UIT 0356] (stage 0 when off or nothing found)
         write_if_changed(os.path.join(args.outdir, f'{args.name}_table.c'), f.getvalue())
+    if args.name == 'main' and not args.limit:   # [UIT 0479] the ExeFS patch writes, for the loader (src/runtime/loader.c)
+        recs = m.nso.exefs_patches
+        blob = b''.join(struct.pack('<II', o, len(v)) + v for o, v in recs)
+        rows = ',\n'.join(', '.join(str(b) for b in blob[i:i + 32]) for i in range(0, len(blob), 32)) or '0'
+        write_if_changed(os.path.join(args.outdir, 'main_exefs_patches.c'),
+                         '// [UIT 0479] the mods\' ExeFS code patches this lift has (tools/exefs_patches.py): records of\n'
+                         '// <u32 offset in main, u32 size, bytes>, written into main by the loader before relocation\n'
+                         f'const unsigned char uit_exefs_patch_data[] = {{{rows}}};\n'
+                         f'const unsigned long long uit_exefs_patch_size = {len(blob)};\n'
+                         f'const unsigned uit_exefs_patch_runs = {len(recs)};\n')
+        if recs:
+            print(f'main: ExeFS code patches: {sum(len(v) for _, v in recs)} bytes in {len(recs)} run(s)', file=sys.stderr, flush=True)
     if m.spins and not args.limit:   # [UIT 0077]
         print(f'{args.name}: spin-wait gates: {spins.STATS["gates"]} of {len(m.spins)} back-edges'
               + (f', {len(m.spins) - spins.STATS["gates"]} left as they were (not the expected branch)'

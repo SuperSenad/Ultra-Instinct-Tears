@@ -760,6 +760,40 @@ def lift_options():
     return found
 
 
+def exefs_patch_stamp(exefs):
+    """[UIT 0479] The mods' ExeFS code patches (.ips, .pchtxt; Mods tab) for this main: their list goes to
+    DATA/exefs-patches.txt and the translation applies it (TOTK_EXEFS_PATCHES, tools/lifter/nso.py). The list is part of
+    the lift's stamp, so turning such a mod on or off translates the game again; nothing when no mod has any."""
+    lst, st = DATA / 'exefs-patches.txt', DATA / 'exefs-patches-status.txt'
+    os.environ.pop('TOTK_EXEFS_PATCHES', None)
+    try:
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import mods
+        import exefs_patches as xp
+        sys.path.insert(0, str(ROOT / 'tools/lifter'))
+        from nso import Nso
+        md = mods.mods_dir(None)
+        off = (os.environ.get('TOTK_MODS') or mods.cfg_value('TOTK_MODS') or '').strip() == '0'   # Load mods: Off
+        if off or not (exefs / 'main').is_file() or not md or not pathlib.Path(md).is_dir():
+            return ''
+        main = Nso(str(exefs / 'main'), patches=False)
+        image, status = xp.gather(main.build_id, main.size, pathlib.Path(md), builtin=xp.builtin_sites())
+    except Exception as e:   # (a damaged mods folder must not stop the update)
+        say(f'  note: the mods\' code patches were not read ({e}); the game is built without them')
+        return ''
+    st.write_text(''.join('\t'.join(x) + '\n' for x in status))
+    for name, rel, what, why in status:
+        say(f'  code patch {name}/{rel}: ' + {'used': f'built in ({why})', 'other-version': f'left out: made for another game '
+            f'version (build {why})', 'bad': f'left out: {why}'}[what])
+    if not image:
+        return ''
+    text = xp.list_text(main.build_id, image)
+    if not lst.is_file() or lst.read_text() != text:
+        lst.write_text(text)
+    os.environ['TOTK_EXEFS_PATCHES'] = str(lst)
+    return '|exefs=' + hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def step_lift(dump, state, cpus):
     exefs = DATA / 'exefs'
     exefs.mkdir(parents=True, exist_ok=True)
@@ -779,6 +813,7 @@ def step_lift(dump, state, cpus):
         os.environ.update(opts)
         say('  translation options: ' + ', '.join(f'{k}={v}' for k, v in sorted(opts.items())))
     os.environ['TOTK_LIFT_ROOT'] = str(ROOT)
+    stamp += exefs_patch_stamp(exefs)
     # [UIT 0375] the split of the big functions (Performance > CPU+, TOTK_LIFT_SPLIT_HUGE) made this same translation
     # fail to compile once: it stays off for it (lifted as without the option) until the lifter or an option changes
     split = os.environ.get('TOTK_LIFT_SPLIT_HUGE', '0') not in ('', '0')

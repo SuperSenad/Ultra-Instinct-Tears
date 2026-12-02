@@ -213,6 +213,29 @@ static void relocate(Module *m) {
         unresolved);
 }
 
+/* [UIT 0479] The mods' ExeFS code patches the lift built in (tools/exefs_patches.py, tools/lifter/gen.py writes
+   generated/main/main_exefs_patches.c): the same bytes go into main's memory before relocation, as emulators apply a
+   patch file to the module before its dynamic linker runs, so data the patches change (constants, tables) is changed
+   too, and the code bytes match what was lifted. Weak: a build from before this (no such file) has none. */
+extern const unsigned char uit_exefs_patch_data[] __attribute__((weak));
+extern const unsigned long long uit_exefs_patch_size __attribute__((weak));
+static void exefs_patches(Module *m, uint64_t size) {
+    if (!&uit_exefs_patch_size || !uit_exefs_patch_data || !uit_exefs_patch_size) return;
+    const unsigned char *p = uit_exefs_patch_data, *end = p + uit_exefs_patch_size;
+    uint64_t runs = 0, bytes = 0, skipped = 0;
+    while (end - p >= 8) {
+        uint32_t off, n;
+        memcpy(&off, p, 4); memcpy(&n, p + 4, 4);
+        p += 8;
+        if ((uint64_t)(end - p) < n) break;
+        if ((uint64_t)off + n <= size) { memcpy((void *)(uintptr_t)(m->base + off), p, n); runs++; bytes += n; }
+        else skipped++;
+        p += n;
+    }
+    LOG("main: mods' ExeFS code patches: %llu bytes in %llu run(s) written before relocation%s\n", (unsigned long long)bytes,
+        (unsigned long long)runs, skipped ? " (some outside the module: left out)" : "");
+}
+
 void loader_load(const char *exefs) {
     char path[1024];
     static const struct { const char *name; uint64_t base; } mods[] = {
@@ -222,6 +245,7 @@ void loader_load(const char *exefs) {
         m->name = mods[i].name;
         snprintf(path, sizeof path, "%s/%s", exefs, m->name);
         load_nso(m, path, mods[i].base);
+        if (i == 0) exefs_patches(m, m->size);   // [UIT 0479] main
     }
     for (int i = 0; i < g_nmodules; i++) relocate(&g_modules[i]);
 }

@@ -1,4 +1,5 @@
 """NSO loader: decompress segments, build the memory image, parse MOD0/dynamic info."""
+import os
 import struct
 import sys
 import lz4.block
@@ -9,8 +10,25 @@ DT_RELRSZ, DT_RELR, DT_GNU_HASH = 35, 36, 0x6FFFFEF5
 R_AARCH64_ABS64, R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE = 257, 1025, 1026, 1027
 
 
+def exefs_patch_list(path, build_id):
+    """[UIT 0479] [(offset in the image, bytes)] of a patch list (tools/exefs_patches.py) made for this build id."""
+    try:
+        lines = open(path).read().splitlines()
+    except OSError:
+        return []
+    head = lines[0].split() if lines else []
+    if len(head) < 4 or head[:3] != ['#', 'uit-exefs-patches', '1'] or head[3].rstrip('0') != build_id.rstrip('0'):
+        return []
+    out = []
+    for l in lines[1:]:
+        f = l.split()
+        if len(f) >= 2 and not l.startswith('#'):
+            out.append((int(f[0], 16), bytes.fromhex(f[1])))
+    return out
+
+
 class Nso:
-    def __init__(self, path):
+    def __init__(self, path, patches=True):
         raw = open(path, 'rb').read()
         assert raw[:4] == b'NSO0', path
         flags = struct.unpack_from('<I', raw, 0xC)[0]
@@ -33,6 +51,15 @@ class Nso:
         for off, d in segs:
             img[off:off + len(d)] = d
         self.image = img
+        # [UIT 0479] the mods' ExeFS code patches (TOTK_EXEFS_PATCHES: the list tools/setup.py made for this lift),
+        # written into the image before anything reads it: the lifted code has them
+        self.exefs_patches = []
+        lst = os.environ.get('TOTK_EXEFS_PATCHES') if patches else None
+        if lst:
+            for off, v in exefs_patch_list(lst, self.build_id):
+                if 0 <= off and off + len(v) <= self.size:
+                    img[off:off + len(v)] = v
+                    self.exefs_patches.append((off, v))
         self._parse_mod0()
 
     def u32(self, off): return struct.unpack_from('<I', self.image, off)[0]
