@@ -61,7 +61,8 @@ int main(void) {
         CHECK(dlm_phases(1920, 1080, 3840, 2160) == 32);   // Performance
         CHECK(dlm_phases(2227, 1253, 3840, 2160) == 24);   // Balanced (1/1.724)
         CHECK(dlm_phases(1280, 720, 3840, 2160) == 72);    // Ultra Performance
-        CHECK(dlm_phases(3840, 2160, 3840, 2160) == 8 && dlm_phases(0, 0, 1, 1) == 8);
+        CHECK(dlm_phases(3840, 2160, 3840, 2160) == 16 && dlm_phases(0, 0, 1, 1) == 16);   // DLAA: at least 16 [UIT 0484]
+        CHECK(dlm_phases(2880, 1620, 3840, 2160) == 16);   // 1.33x: 8 x 1.78 = 15 -> 16
     }
     // the inverse
     {

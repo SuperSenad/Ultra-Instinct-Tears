@@ -19,12 +19,13 @@
 static inline double dlm_halton(unsigned i, unsigned b) { double f = 1, r = 0; while (i) { f /= b; r += f * (i % b); i /= b; } return r; }
 
 // The jitter phase count for a scene cw x ch upscaled to ow x oh: 8 x the area ratio (NVIDIA's guide: at least 8 x
-// the scale squared), 8..72.
+// the scale squared), 16..72. [UIT 0484] At least 16: with 8 phases DLAA and the mild ratios (Quality at 1.33x) repeat
+// the same few sample positions often enough that thin edges (fences, hair, grass) settle less well.
 static inline unsigned dlm_phases(uint32_t cw, uint32_t ch, uint32_t ow, uint32_t oh) {
-    if (!cw || !ch) return 8;
+    if (!cw || !ch) return 16;
     double k2 = ((double)ow * oh) / ((double)cw * ch);
     unsigned ph = (unsigned)ceil(8.0 * k2 - 1e-9);
-    return ph < 8 ? 8 : ph > 72 ? 72 : ph;
+    return ph < 16 ? 16 : ph > 72 ? 72 : ph;
 }
 // Phase i (1-based) of the sequence: the viewport shift in render pixels, each -0.5..0.5.
 static inline void dlm_jitter(unsigned i, double *jx, double *jy) { *jx = dlm_halton(i, 2) - 0.5; *jy = dlm_halton(i, 3) - 0.5; }
