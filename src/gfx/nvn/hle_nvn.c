@@ -768,6 +768,79 @@ static void ft_note(uint64_t d, uint64_t f) {
     pthread_mutex_lock(&g_hw_mu); ft_frame_add(&g_ftf[fr % HWN], fr, d, t_fe_why, have, fl); pthread_mutex_unlock(&g_hw_mu);
 }
 static int synclog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_SYNC_LOG") != NULL; return on; }
+/* [UIT 0477] TOTK_FRAME_AHEAD=1 (test, off by default; uit_ahead.h): the game's per-frame nvnSyncWait, told by its
+   return address (TOTK_FRAME_AHEAD_SITE, default 0x08002db99c: 1.4.3's frame wait, main + 0x2db99c), waits for the frame
+   before the one it presented last when no GPU work in between reads game memory. With the translation thread the
+   asked submission is translated first, so every copy taken of game memory for it is done before the game goes on. */
+#include "../uit_ahead.h"
+int mtl_frame_ahead_on(void); int mtl_fence_clean(uint64_t f); uint64_t mtl_done(void);
+static _Atomic uint64_t g_ua_p0, g_ua_p1;   // tokens (translation thread) or fences at the last two presents
+static _Atomic uint64_t g_ua_hit, g_ua_why[UA_N], g_ua_hit_total;
+static uint64_t g_ua_lr[4], g_ua_lr_n[4]; static pthread_mutex_t g_ua_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t ahead_site(void) {
+    static uint64_t a = 1;
+    if (a == 1) { const char *e = getenv("TOTK_FRAME_AHEAD_SITE"); a = e && *e ? strtoull(e, NULL, 16) : 0x08002db99cull; }
+    return a;
+}
+static int ua_clean(void *ctx, uint64_t f) { (void)ctx; return mtl_fence_clean(f); }
+static void ahead_note_lr(uint64_t lr) {   // other blocking waits' return addresses, for the log when the site is never hit
+    pthread_mutex_lock(&g_ua_mu);
+    int i = 0;
+    for (; i < 4 && g_ua_lr_n[i] && g_ua_lr[i] != lr; i++) {}
+    if (i < 4) { g_ua_lr[i] = lr; g_ua_lr_n[i]++; }
+    pthread_mutex_unlock(&g_ua_mu);
+}
+static void ahead_present(void) {   // nvnQueuePresentTexture
+    if (!mtl_frame_ahead_on()) return;
+    int t; uint64_t v = fence_now(&t);
+    atomic_store(&g_ua_p1, atomic_load(&g_ua_p0)); atomic_store(&g_ua_p0, v);
+    static unsigned n;
+    if (++n % 300) return;
+    uint64_t hit = atomic_exchange(&g_ua_hit, 0), w[UA_N];
+    for (int i = 0; i < UA_N; i++) w[i] = atomic_exchange(&g_ua_why[i], 0);
+    char b[512]; size_t o = 0;
+    for (int i = 0; i < UA_N; i++) if (w[i]) o = bufcat(b, sizeof b, o, " %s %llu;", ua_why_name[i], (unsigned long long)w[i]);
+    if (!o) b[0] = 0;
+    LOG("[UIT 0477] frame ahead: the frame wait site %#llx was reached %llu times in the last 300 frames:%s",
+        (unsigned long long)ahead_site(), (unsigned long long)hit, b);
+    if (!atomic_load(&g_ua_hit_total)) {
+        pthread_mutex_lock(&g_ua_mu);
+        o = 0; b[0] = 0;
+        for (int i = 0; i < 4 && g_ua_lr_n[i]; i++) o = bufcat(b, sizeof b, o, " %#llx (%llu)", (unsigned long long)g_ua_lr[i], (unsigned long long)g_ua_lr_n[i]);
+        pthread_mutex_unlock(&g_ua_mu);
+        LOG("[UIT 0477] frame ahead: the site was never reached, so every wait is the full one; the waits that blocked came from:%s "
+            "(TOTK_FRAME_AHEAD_SITE=<hex address> picks another site)", o ? b : " none yet");
+    }
+}
+static uint64_t x_sub_fence(uint64_t k);   // below, with the translation thread
+static int x_sub_wait(uint64_t k, uint64_t timeout_ns);
+// -1: not this wait (the normal path); else the result (1 reached)
+static int ahead_wait(const sync_t *o, uint64_t timeout, int tok) {
+    atomic_fetch_add(&g_ua_hit, 1);
+    if (!atomic_fetch_add(&g_ua_hit_total, 1))
+        LOG("[UIT 0477] frame ahead: the frame wait site %#llx was reached (first time, frame %llu)", (unsigned long long)ahead_site(), (unsigned long long)g_frame);
+    uint64_t p0 = atomic_load(&g_ua_p0), p1 = atomic_load(&g_ua_p1);
+    int why;
+    if (!p1 || p1 >= p0) why = UA_NO_FRAMES;
+    else if (o->fence > p0 || o->fence <= p1) why = UA_NOT_LAST;
+    else {
+        uint64_t want = o->fence, older = p1;
+        if (tok) {   // the asked submission translated first: the copies of game memory for it are taken
+            if (!x_sub_wait(o->fence, timeout)) { atomic_fetch_add(&g_ua_why[UA_UNKNOWN], 1); return -1; }
+            want = x_sub_fence(o->fence); older = x_sub_fence(p1);
+        }
+        if (!want || !older) why = UA_UNKNOWN;
+        else {
+            uint64_t lag = ua_target(want, older, want, mtl_done(), ua_clean, NULL, &why);
+            if (why == UA_LATE) {
+                atomic_fetch_add(&g_ua_why[UA_LATE], 1);
+                return mtl_wait(lag, timeout);
+            }
+        }
+    }
+    atomic_fetch_add(&g_ua_why[why], 1);
+    return -1;
+}
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     NVN_BLOCKING();
     const sync_t *o = (const sync_t *)s;
@@ -779,6 +852,14 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
               atomic_fetch_add(&g_sw_calls[k], 1); if (!lag) atomic_fetch_add(&g_sw_newest[k], 1); }
     int fe = k ? 0 : mtl_fence_early_on() ? (atomic_load_explicit(&g_ab_fence_off, memory_order_relaxed) ? 1 : 2) : lg ? 1 : 0;   // [UIT 0449] fence syncs only (not the window's); [UIT 0470] the A/B's full-wait phases
     if (tok ? fence_wait(o->fence, 0, fe) : gpu_fence_wait(o->fence, 0, fe)) { survey_after_wait(s); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    if (!k && timeout && mtl_frame_ahead_on()) {   // [UIT 0477]
+        Cpu *gc = guest_cpu();
+        uint64_t lr = gc ? gc->x[30] : 0;
+        if (lr == ahead_site()) {
+            int r = ahead_wait(o, timeout, tok);
+            if (r >= 0) { if (r) survey_after_wait(s); return r ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; }
+        } else ahead_note_lr(lr);
+    }
     uint64_t t0 = lg ? now_ns() : 0;
     totk_tl(TL_WAIT_IN, o->fence, o->fence == mtl_last_fence());
     if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait sync=%p fence=%llu newest=%d", (const void *)s, (unsigned long long)o->fence, o->fence == mtl_last_fence()); guest_chain(w); }
@@ -2381,6 +2462,25 @@ static int fence_wait(uint64_t k, uint64_t timeout_ns, int fe) {   // fe: gpu_fe
     return gpu_fence_wait(f, timeout_ns > used ? timeout_ns - used : 0, fe);
 }
 
+// [UIT 0477] the fence submit k (a token) ended with, 0 when not translated yet or overwritten; and a wait until it is
+static uint64_t x_sub_fence(uint64_t k) {
+    pthread_mutex_lock(&g_xq_mu);
+    uint64_t f = k && g_xsub_done >= k && g_xsub_done - k < XF ? g_xsub_fence[k % XF] : 0;
+    pthread_mutex_unlock(&g_xq_mu);
+    return f;
+}
+static int x_sub_wait(uint64_t k, uint64_t timeout_ns) {
+    pthread_mutex_lock(&g_xq_mu);
+    if (g_xsub_done < k) {
+        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+        uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
+        dl.tv_sec += ns / 1000000000ull; dl.tv_nsec = ns % 1000000000ull;
+        while (g_xsub_done < k) if (pthread_cond_timedwait(&g_xq_cv, &g_xq_mu, &dl)) break;
+    }
+    int ok = g_xsub_done >= k;
+    pthread_mutex_unlock(&g_xq_mu);
+    return ok;
+}
 static void submit_call(NVNqueue *q, int n, const NVNcommandHandle *h);
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {   // [UIT 0019] timed for TOTK_PROFILE
     uint64_t t0 = uit_prof_on() || uit_cp_on() ? now_ns() : 0;
@@ -3409,6 +3509,7 @@ static void ab_present(uint64_t f, double fr) {
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     NVN_BLOCKING();
     (void)q; win_t *o = (win_t *)w; o->presents++;
+    ahead_present();   // [UIT 0477]
     totk_tl_frame(o->presents); totk_tl(TL_PRES_IN, (uint64_t)idx, 0);
     uit_cp_frame_thread = 1; uit_cp_frame_mark();   // [UIT 0232]
     plat_thread_frame();       // [UIT 0237]

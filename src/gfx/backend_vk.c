@@ -71,9 +71,27 @@ int mtl_fence_early_on(void) {
     }
     return v;
 }
-static int fw_times_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_SYNC_LOG") != NULL || mtl_fence_early_on(); return on; }
+// [UIT 0477] TOTK_FRAME_AHEAD=1 (src/gfx/uit_ahead.h): the game's frame wait may wait a frame late; it needs the
+// per-submission records (fw_*) and takes pool copies on the CPU, as TOTK_VK_FENCE_EARLY does.
+int mtl_frame_ahead_on(void) {
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("TOTK_FRAME_AHEAD");
+        int want = e && e[0] == '1' && !e[1], init = -1;
+        if (atomic_compare_exchange_strong(&on, &init, want) && want)
+            VLOG("[UIT 0477] frame ahead (TOTK_FRAME_AHEAD=1): pool copies are taken from game memory when recorded; the "
+                 "game's frame wait may wait for the frame before the last one when no GPU work in between reads game memory");
+        v = atomic_load_explicit(&on, memory_order_relaxed);
+    }
+    return v;
+}
+static int snap_copies_on(void) { return mtl_fence_early_on() || mtl_frame_ahead_on(); }
+static int fw_times_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_SYNC_LOG") != NULL || mtl_fence_early_on() || mtl_frame_ahead_on(); return on; }
 int mtl_fence_times(uint64_t f, uint64_t t[FW_T_N]) { return fw_times_on() && fw_times(&g_fw, f, t); }
 int mtl_fence_flags(uint64_t f, uint64_t *fl) { return fw_times_on() && fw_flags(&g_fw, f, fl); }   // [UIT 0469] (hle_nvn.c, the tail frames' waits)
+// [UIT 0477] submission f: 1 known and its GPU work reads no game memory, 0 it does, -1 no record (uit_ahead.h clean)
+int mtl_fence_clean(uint64_t f) { uint64_t fl; if (!mtl_fence_flags(f, &fl)) return -1; return !(fl & FW_GM); }
 static __thread uint64_t t_fw_begin;   // [UIT 0442] the submission number when this thread's recording began
 // [UIT 0442] a GPU access to game memory is being recorded (for the submission after the last one committed);
 // [UIT 0449] counted by what it is, for the log line (FWG_*)
@@ -425,7 +443,7 @@ static uint64_t g_snap_sub, g_snap_sub_bytes;   // (the pool lock, as the runs)
 static _Atomic uint64_t g_snap_bytes, g_snap_runs, g_snap_ns, g_snap_left, g_snap_left_bytes;   // the log line
 static void run_put_gm(const pool_ent *p, VkDeviceSize o, VkDeviceSize doff, VkDeviceSize n) {
     uintptr_t a = p->base + o;
-    if (mtl_fence_early_on() && vkb_slot() >= 0 && n <= SNAP_RUN_MAX && a >= p->lo && a + n <= p->hi) {
+    if (snap_copies_on() && vkb_slot() >= 0 && n <= SNAP_RUN_MAX && a >= p->lo && a + n <= p->hi) {   // [UIT 0477] frame ahead too
         uint64_t sub = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1;
         if (g_snap_sub != sub) { g_snap_sub = sub; g_snap_sub_bytes = 0; }
         if (g_snap_sub_bytes + n <= SNAP_SUB_MAX) {
@@ -442,7 +460,7 @@ static void run_put_gm(const pool_ent *p, VkDeviceSize o, VkDeviceSize doff, VkD
         }
     }
     g_runs_gm = 1;
-    if (mtl_fence_early_on()) { atomic_fetch_add_explicit(&g_snap_left, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_snap_left_bytes, n, memory_order_relaxed); }
+    if (snap_copies_on()) { atomic_fetch_add_explicit(&g_snap_left, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_snap_left_bytes, n, memory_order_relaxed); }
     run_put(p->buf, p->sbuf, o, doff, n);
 }
 static void run_written(void *ctx, size_t off, size_t n) {   // nvn_dirty_runs: off from the pool's start
@@ -491,7 +509,7 @@ static void iwbpc_note(uintptr_t lo, uint64_t len) {   // vkb_iwb_land, g_pool_m
 }
 static void sync_flush(void) {   // the gathered copies, outside a pass (threads recording: in the prologue)
     if (!g_nruns) { g_runs_gm = 0; return; }
-    if (g_runs_gm || !mtl_fence_early_on()) fw_gm(FWG_COPY);   // [UIT 0442] the GPU takes them from game memory ([UIT 0449] unless snapshots)
+    if (g_runs_gm || !snap_copies_on()) fw_gm(FWG_COPY);   // [UIT 0442] the GPU takes them from game memory ([UIT 0449] unless snapshots)
     g_runs_gm = 0;
     int mt = t_recording;
     if (mt) vkb_pro_begin();
