@@ -129,6 +129,9 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
     // [UIT 0451] the mouse camera (window_sdl.c; the stick value of the game's next frame)
     {OV_MOUSE, UIT_OV_TAB_GAME, UIT_OVS_BOOL, "Mouse camera", "Turn the camera and aim with the mouse. Off gives the pointer back.",
      "TOTK_MOUSE", "on", B("-", "0"), NULL, 0, 0, 0, NULL, NULL, NULL, "Game > Mouse > Mouse camera"},
+    // [UIT 0510] direct: the camera turns exactly with the mouse; classic: like a controller stick
+    {OV_MMODE, UIT_OV_TAB_GAME, UIT_OVS_CHOICE, "Mouse camera mode", "Direct turns the camera exactly with the mouse; Classic moves it like a controller stick.",
+     "TOTK_MOUSE_MODE", "-", B(NULL, NULL), "-:Direct|classic:Classic", 0, 0, 0, NULL, NULL, NULL, "Game > Mouse > Mouse camera mode"},
     {OV_MSENS, UIT_OV_TAB_GAME, UIT_OVS_FLOAT, "Mouse sensitivity", "How far the camera turns when you move the mouse (1 = standard).",
      "TOTK_MOUSE_SENS", "1", B(NULL, NULL), NULL, 0.1, 5, 0.1, "x", NULL, NULL, "Game > Mouse > Mouse sensitivity"},
     {OV_MAIMSENS, UIT_OV_TAB_GAME, UIT_OVS_FLOAT, "Bow aiming sensitivity", "The mouse speed while you draw a bow, compared with the camera's.",

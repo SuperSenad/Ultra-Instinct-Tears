@@ -1698,12 +1698,12 @@ static void test_quit(const char *fontdir, const char *outdir) {
         CHECK(o.panel.y0 >= 0 && o.panel.y1 <= sz.h);   // [UIT 0321] it fits the screen (1080p: 10 rows would not)
         uit_ov_mouse(&o, cx(o.tabbox[UIT_OV_TAB_GAME]), cy(o.tabbox[UIT_OV_TAB_GAME]), 1, 0);
         uit_ov_build(&o, &a, &f, q, 8192);
-        // [UIT 0321] [UIT 0386] the Game tab has 14 rows ([UIT 0451] the mouse's 4) with Restart and Quit, the panel shows 8:
-        // they are below, the list scrolls to them
-        CHECK(o.nrows == 14 && o.rvis == UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
+        // [UIT 0321] [UIT 0386] the Game tab has 15 rows ([UIT 0451] the mouse's 4, [UIT 0510] 5 with its mode) with Restart
+        // and Quit, the panel shows 8: they are below, the list scrolls to them
+        CHECK(o.nrows == 15 && o.rvis == UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, -1);   // the wheel, down
         uit_ov_build(&o, &a, &f, q, 8192);
-        CHECK(o.rscroll[UIT_OV_TAB_GAME] == 6 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0);
+        CHECK(o.rscroll[UIT_OV_TAB_GAME] == 7 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, 1);   // and up again: back to the top
         uit_ov_build(&o, &a, &f, q, 8192);
         CHECK(o.rscroll[UIT_OV_TAB_GAME] == 0 && o.rowbox[OV_VOLUME].y1 > 0);

@@ -34,6 +34,7 @@
 #include "host.h"
 #include "overlay_share.h"
 #include "uit_live.h"
+#include "mouse_direct.h"   // [UIT 0510]
 #include "uit_overlay.h"
 #include "../vk/dlss.h"
 #include "uit_fov.h"   // [UIT 0482]
@@ -147,6 +148,7 @@ static double hk_get(int id) {
     case OV_STICKOUT: return uit_stick_deadzone(2);
     case OV_TRIGPT: return uit_trigger_point();
     case OV_MOUSE: return uit_mouse_on();   // [UIT 0451]
+    case OV_MMODE: return uit_mouse_direct() ? 0 : 1;   // [UIT 0510]
     case OV_MSENS: return uit_mouse_sens();
     case OV_MAIMSENS: g = uit_mouse_aim_sens(); return g > 0 ? g : kUitOvSettings[OV_MAIMSENS].min - 1;
     case OV_MINVERT: return uit_mouse_invert();
@@ -203,6 +205,7 @@ static void hk_set(int id, double v) {
     case OV_STICKOUT: uit_set_stick_deadzone(2, i); break;
     case OV_TRIGPT: uit_set_trigger_point(i); break;
     case OV_MOUSE: uit_set_mouse_on(on); break;   // [UIT 0451]
+    case OV_MMODE: uit_set_mouse_direct(i == 0); break;   // [UIT 0510]
     case OV_MSENS: uit_set_mouse_sens(v); break;
     case OV_MAIMSENS: uit_set_mouse_aim_sens(v < kUitOvSettings[OV_MAIMSENS].min ? -1 : v); break;
     case OV_MINVERT: uit_set_mouse_invert(on); break;
@@ -241,6 +244,9 @@ static const char *hk_why(int id) {
     case OV_GYRODZ: runtime_hid_feedback_on("gyro", &started);
         return started && runtime_hid_feedback_on("gyro", NULL) ? NULL : "Applies with motion controls on";
     case OV_MSENS: case OV_MAIMSENS: case OV_MINVERT: return uit_mouse_on() ? NULL : "Applies with the mouse camera on";   // [UIT 0451]
+    case OV_MMODE:   // [UIT 0510]
+        return !uit_mouse_on() ? "Applies with the mouse camera on"
+             : uit_md_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     case OV_CHEAT_DUR: return uit_cheat_durability_available() ? NULL : "Not in this build: the game code it patches was not found";
     case OV_CHEAT_AMIIBO: return uit_cheat_amiibo_available() ? NULL : "Not in this build: the game code it patches was not found";
     case OV_CHEAT_STAMINA: return uit_cheat_stamina_available() ? NULL : "Not in this build: the game code it patches was not found";
