@@ -328,6 +328,41 @@ def _aspect(gen, addr):
 ASPECT = [(MAIN + off, _aspect) for off in _ASPECT_SITES]
 
 
+# ---------------------------------------------------------------- field of view (TOTK_FOV, src/host/uit_fov.c)
+# [UIT 0482] The two camera routines that hand the camera's vertical view angle (radians) to the perspective projection
+# load it a few words before the aspect ratio (1.4.3; the sites as totk-pc-recomp's patches-v143.txt lists them, MIT):
+#   main+0x628c3c ldr s0, [x19, #0x13c] (camera update), main+0xb4342c ldr s0, [x22, #0x64] (camera setup).
+# The load runs as shipped and then, when totk_fov_on(), s<d> is multiplied by totk_fov_factor (live: the overlay may
+# change it). Zooms the game makes itself (the bow, the scope) scale with it. Any other word warns and keeps the
+# original code (main_fov_patch = 0).
+_FOV_SITES = ((0x628c3c, 0xbd413e60), (0xb4342c, 0xbd4066c0))
+_fov_state = []
+
+
+def fov_ok(gen):
+    if not _fov_state:
+        bad = [(off, gen.word(MAIN + off)) for off, w in _FOV_SITES if gen.lo <= MAIN + off < gen.hi and gen.word(MAIN + off) != w]
+        _fov_state.append(not bad)
+        for off, got in bad:
+            print(f'WARNING: optional patch fov at {MAIN + off:#x}: found {got:#010x}, not the 1.4.3 word: skipped '
+                  '(the game\'s own field of view)', file=sys.stderr, flush=True)
+    return _fov_state[0]
+
+
+def _fov(gen, addr):
+    APPLIED.add(addr)
+    orig = _orig(gen, addr)
+    if not fov_ok(gen):
+        return orig
+    d = gen.word(addr) & 31
+    mul = (f'{{ extern float totk_fov_factor; float f_; __builtin_memcpy(&f_, &c->v[{d}], 4); f_ *= totk_fov_factor; '
+           f'c->v[{d}] = 0; __builtin_memcpy(&c->v[{d}], &f_, 4); }}')
+    return _switched('totk_fov_on', orig + ' ' + mul, orig)
+
+
+FOV = [(MAIN + off, _fov) for off, _ in _FOV_SITES]
+
+
 # ---------------------------------------------------------------- cheats (src/host/cheats.c, overlay / launcher Cheats)
 # [UIT 0175] Instruction words from the TotK 1.4.3 (build ID 277178B7DBA1B6D4) entries of TKMM's Cheats.json (MIT,
 # credits @Arch9SK7 / MyNXCheats); only the addresses and words are taken. Each site checks the shipped word; any
@@ -417,6 +452,7 @@ def table_flags(lo, hi):
     on = int(bool(_rr_state and _rr_state[0] and MAIN + 0x585e50 in APPLIED and MAIN + 0x585e60 in APPLIED))
     out = int(bool(_or_state and _or_state[0] and all(a in APPLIED for a, _ in OUTPUT_RES)))
     asp = int(bool(_as_state and _as_state[0] and all(a in APPLIED for a, _ in ASPECT)))
+    fov = int(bool(_fov_state and _fov_state[0] and all(a in APPLIED for a, _ in FOV)))   # [UIT 0482]
     import scan   # [UIT 0070] the sites tools/lifter/scan.py found in this main (0 = not found: unavailable)
     dur = int(bool(_dur_state and _dur_state[0] and all(MAIN + o in APPLIED for o, _ in _DUR_WORDS)))
     ami = int(bool(_amiibo_state and _amiibo_state[0] and MAIN + 0x1f87e08 in APPLIED))
@@ -430,6 +466,7 @@ def table_flags(lo, hi):
     return (f'const int main_render_res_patch = {on};\n'
             f'const int main_output_res_patch = {out};\n'
             f'const int main_aspect_patch = {asp};\n'
+            f'const int main_fov_patch = {fov};\n'
             f'const int main_cheat_durability_patch = {dur};\n'   # [UIT 0175]
             f'const int main_cheat_amiibo_patch = {ami};\n'
             f'const int main_cheat_stamina_patch = {sta};\n'   # [UIT 0344]
@@ -442,7 +479,8 @@ PATCHES = {
     **dict(RENDER_RES),
     **dict(OUTPUT_RES),
     **dict(ASPECT),
+    **dict(FOV),
     **dict(CHEATS),
 }
-OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
-assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(CHEATS), 'a patch site is listed twice'
+OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + FOV + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
+assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(FOV) + len(CHEATS), 'a patch site is listed twice'
