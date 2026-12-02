@@ -1829,7 +1829,7 @@ struct App {
             bool folder = SDL_GetPathInfo(join(ib, nm).c_str(), &pi) && pi.type == SDL_PATHTYPE_DIRECTORY;
             auto ends = [&](const char *e) { size_t l = SDL_strlen(e); return low.size() > l && low.compare(low.size() - l, l, e) == 0; };
             if (folder || ends(".zip") || ends(".7z") || ends(".rar") || ends(".tar") || ends(".tgz") || ends(".tar.gz") ||
-                ends(".zs") || ends(".ips") || ends(".pchtxt"))   // a bare game file (placed by name); code patches: told why not
+                ends(".zs") || ends(".ips") || ends(".pchtxt"))   // a bare game file (placed by name); code patches: built in at the rebuild
                 inbox.push_back(nm);
         }
         for (size_t a = 1; a < inbox.size(); a++)
@@ -3530,8 +3530,10 @@ struct App {
                 mini::string sub;
                 ImU32 sc2 = pal::dim;
                 unsigned code = m.unsupported & (MODFS_CODE | MODFS_U_CHEATS | MODFS_U_FPSRES | MODFS_U_DLL);
+                bool patches = (m.patches & MODFS_PATCHES) != 0;   // [UIT 0479] built in at the rebuild
                 if (grabbed) sub = "Moving: up / down, then drop it", sc2 = pal::teal;
                 else if (m.unsupported & MODFS_U_EMPTY) sub = code ? "Code patches only: nothing here can load" : "No game files in it: nothing to load", sc2 = pal::gold;
+                else if (!m.nfiles && patches) sub = mini::string(en ? "" : "Off \xC2\xB7 ") + "Code patches: built into the game at the next rebuild";
                 else {
                     sub = plural(m.nfiles, "file", "files") + " \xC2\xB7 " + fmt_bytes(m.bytes);
                     if (!en) sub = "Off \xC2\xB7 " + sub;
@@ -3539,7 +3541,8 @@ struct App {
                         if (m.nlost) sub += " \xC2\xB7 " + num(m.nlost) + " replaced by a higher mod";
                         else if (m.nwon) sub += " \xC2\xB7 wins " + num(m.nwon) + " over lower mods";
                     }
-                    if (code) sub += " \xC2\xB7 its code patches cannot load", sc2 = pal::gold;
+                    if (code) sub += " \xC2\xB7 some of its code cannot load", sc2 = pal::gold;
+                    else if (patches) sub += " \xC2\xB7 code patches built in at the rebuild";
                 }
                 if (!en && !grabbed && sc2 == pal::dim) sc2 = pal::faint;
                 d.text_fit(d.reg, d.fs(14.5f), {tx, nameY + d.px(26)}, sc2, sub, tw2);
@@ -3839,7 +3842,8 @@ struct App {
         float bx = x;
         badge_flow(bx, y, x, w, m.enabled ? "On" : "Off", m.enabled ? pal::ink : pal::dim, m.enabled ? pal::teal : pal::raised);
         badge_flow(bx, y, x, w, k == 0 ? "Top priority" : "Priority " + num(k + 1), pal::body, pal::raised);
-        if (m.unsupported & (MODFS_CODE | MODFS_U_CHEATS | MODFS_U_DLL)) badge_flow(bx, y, x, w, "Code patches: not loaded", pal::gold, pal::goldSoft);
+        if (m.unsupported & (MODFS_CODE | MODFS_U_CHEATS | MODFS_U_DLL)) badge_flow(bx, y, x, w, "Some code: not loaded", pal::gold, pal::goldSoft);
+        if (m.patches & MODFS_PATCHES) badge_flow(bx, y, x, w, "Code patches: built in at rebuild", pal::teal, pal::tealSoft);
         if (m.nrestbl) badge_flow(bx, y, x, w, "Size table", pal::teal, pal::tealSoft);
         y += d.px(24) + d.px(18);
         auto fits = [&] { return y < y1 - d.px(70); };
@@ -3851,6 +3855,7 @@ struct App {
             if (ds.size() > 320) ds = ds.substr(0, 317) + "\xE2\x80\xA6";
             y = section(x, y, "ABOUT", ds, w);
         }
+        if (m.patches && fits()) y = section(x, y, "CODE PATCHES", modfs_patches_text(m.patches), w);
         if (m.unsupported && fits()) y = section(x, y, "CANNOT LOAD", modfs_unsupported_text(m.unsupported), w, pal::gold);
         if (k < (int)mods_placed.size() && !mods_placed[k].empty() && fits()) {
             mini::vector<mini::string> ps;
@@ -3899,9 +3904,10 @@ struct App {
                    "screen fixes) goes where the game keeps the file of that name.";
             more_t = "ALSO", more = "Drop files or folders from Explorer onto this window to install them the same way. A .7z or .rar is read by "
                                     "Windows' own tar, or by 7-Zip when that is installed. Nothing is ever downloaded.\n\n"
-                                    "Code patches (exefs, .ips, .pchtxt) and cheats cannot load: they change the Switch program, which the "
-                                    "recompiled PC game does not run. The launcher says so instead of installing them. Frame rate and "
-                                    "resolution are settings here instead (Performance > Frame rate, Graphics > Image quality).";
+                                    "Code patches (.ips, .pchtxt in exefs) for this game version are built into the game when it is rebuilt "
+                                    "(About > Rebuild the game); rebuild after turning such a mod on or off. Replacement program code (main, "
+                                    ".nso) and cheat files cannot load. Frame rate and resolution are settings here instead (Performance > "
+                                    "Frame rate, Graphics > Image quality).";
             break;
         case B_ModFolder:
             body = "Choose an unpacked mod folder: it is copied into the mods folder (the original stays where it is) and goes on top of the "

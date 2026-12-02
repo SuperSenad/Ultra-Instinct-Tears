@@ -14,8 +14,9 @@ read, and a folder given is copied, never moved. What install does:
   detect    where the mod's files are: <Name>/romfs/..., romfs/... at the top, any depth (atmosphere/contents/<title>/
             romfs, mods/<Name>/romfs, ...), or the game's own folders (Actor, Pack, UI, ...) without a romfs folder. Several
             mods in one archive (variants) are installed as several mods; when they replace the same files only the
-            first is turned on. An archive with only exefs code patches (.ips/.pchtxt/NSO) or cheats is refused: those
-            cannot load here (FPS and resolution are built-in settings)
+            first is turned on. An archive with only exefs code patches (.ips/.pchtxt) is installed too: they are built
+            into the game at the next rebuild (tools/exefs_patches.py). One with only replacement program code (NSO) or
+            cheats is refused: those cannot load here (FPS and resolution are built-in settings)
   place     <mods>/<Name>/romfs/... (plus info.json, readme and the rest of the mod's own folder). A mod already
             installed under that name is replaced in place: its place in the load order and on/off stay as they were
   order     a new mod goes on top of load-order.txt (highest priority) and is turned on
@@ -332,7 +333,7 @@ def find_roots(top):
         if depth < MAX_DEPTH:
             for p in sorted(dirs.values(), key=lambda p: p.name.lower()): walk(p, depth + 1, test, out)
     for test in (lambda ds: 'romfs' in ds and 'romfs', lambda ds: any(n in GAME_DIRS for n in ds) and 'bare',
-                 lambda ds: ('exefs' in ds or 'cheats' in ds) and 'code'):
+                 lambda ds: ('exefs' in ds or 'exefs_patches' in ds or 'cheats' in ds) and 'code'):
         out = []
         walk(top, 0, test, out)
         if out: return out
@@ -379,10 +380,21 @@ def code_kinds(top):
     return [k for k in order if k in found]
 
 
-CODE_WHY = ('Code patches and cheats change the Switch program\'s machine code. Ultra Instinct Tears runs the game recompiled '
-            'for PC, so that code is not there and they cannot apply. A frame rate or resolution patch is not needed: '
-            'those are built in (Performance > Frame rate > Frame rate target, and Graphics > Image quality). Only RomFS '
-            'mods (a romfs folder, or the game\'s own folders such as Actor, Pack and UI) load.')
+CODE_WHY = ('Replacement program code (NSO) and cheats change the Switch program as it runs. Ultra Instinct Tears runs the '
+            'game recompiled for PC, so they cannot apply; .ips and .pchtxt code patches can (they are built in at the '
+            'rebuild). A frame rate or resolution patch is not needed: those are built in (Performance > Frame rate > '
+            'Frame rate target, and Graphics > Image quality).')
+PATCH_EXT = ('.ips', '.pchtxt')
+PATCH_NOTE = 'its code patches are built into the game at the next rebuild (About > Rebuild the game)'
+
+
+def patch_files(top):
+    """[UIT 0479] The .ips / .pchtxt files of a folder outside its romfs folders (tools/exefs_patches.py reads the same)."""
+    out = []
+    for d, ds, fs in os.walk(top):
+        ds[:] = [x for x in ds if x.lower() not in ('romfs', 'cheats')]
+        out += [pathlib.Path(d) / f for f in fs if f.lower().endswith(PATCH_EXT) and not junk(f)]
+    return out
 
 
 # ---------------------------------------------------------------- loose files: the game's own RomFS list
@@ -609,7 +621,8 @@ def install_one(src, md, name, say, results, take=False):
     label = src.name
     if not src.exists(): raise Fail(f'{label}: not found.')
     single = src.is_file() and not is_archive(src)   # one bare game file (dropped or picked): placed by its name
-    if single and (src.name.lower().endswith(CODE_EXT) or src.name.lower() in CODE_NAMES):
+    patch1 = single and src.name.lower().endswith(PATCH_EXT)   # [UIT 0479] one patch file: a mod with it in exefs/
+    if single and not patch1 and (src.name.lower().endswith(CODE_EXT) or src.name.lower() in CODE_NAMES):
         raise Fail(f'{label} is a code patch, not a file mod, so it was not installed. ' + CODE_WHY)
     if single and src.name.lower().endswith(NOT_ROMFS):
         raise Fail(f'{label}: not a mod archive (.zip, .7z, .rar), a mod folder, or a game file.')
@@ -625,7 +638,11 @@ def install_one(src, md, name, say, results, take=False):
         if single:
             top, copy = stage / 'x', False
             top.mkdir()
-            shutil.copy2(src, top / src.name)
+            if patch1:
+                (top / 'exefs').mkdir()
+                shutil.copy2(src, top / 'exefs' / src.name)
+            else:
+                shutil.copy2(src, top / src.name)
         elif src.is_dir():
             top, copy = src, not take    # take: a folder in the inbox is moved, not copied
             n, b = count(src)
@@ -644,7 +661,14 @@ def install_one(src, md, name, say, results, take=False):
                 top = nxt
         say('detect', 75, 'Looking for the mod\'s files')
         roots = find_roots(top)
-        good = [(r, k) for r, k in roots if k != 'code']
+        good = [(r, k) for r, k in roots if k != 'code' or patch_files(r)]   # [UIT 0479] code patches: kept
+        if not good and patch_files(top):   # patch files without an exefs folder: the folder that holds them all
+            r = top
+            while True:
+                ks = [p for p in kids(r) if not junk(p.name)]
+                if len(ks) != 1 or not ks[0].is_dir() or ks[0].name.lower() in CODE_DIRS: break
+                r = ks[0]
+            good = [(r, 'code')]
         loose = None
         if not good:
             code = code_kinds(top)
@@ -662,7 +686,7 @@ def install_one(src, md, name, say, results, take=False):
                 d = romfs_digest(r, k)
                 if d not in seen: seen.add(d), uniq.append((r, k))
             good = uniq
-        fb = loose_name(src.name, loose[1]) if single else stem(src) if src.is_file() else src.name
+        fb = pathlib.Path(src.name).stem if patch1 else loose_name(src.name, loose[1]) if single else stem(src) if src.is_file() else src.name
         raw = []
         for r, k in good:
             nm = clean_name(name) if name and len(good) == 1 else (root_name(loose[3], top, fb) if loose[3] != top else clean_name(fb)) if loose else root_name(r, top, fb)
@@ -715,11 +739,12 @@ def install_one(src, md, name, say, results, take=False):
         state = dict(order)
         for nm, en, up in placed:
             n, b = count(romfs_of(md / nm))
-            extra = [x for x in ('exefs', 'cheats') if (md / nm / x).is_dir()]
+            extra = ['cheats'] if (md / nm / 'cheats').is_dir() else []
             note = []
             if loose:
                 note.append('placed by file name: ' + ', '.join(loose[1][:3]) + (' and more' if len(loose[1]) > 3 else ''))
                 if loose[2]: note.append(f'{len(loose[2])} loose {"file" if len(loose[2]) == 1 else "files"} left out (the game has none, or several, of that name)')
+            if patch_files(md / nm): note.append(PATCH_NOTE)
             if extra: note.append(f'its {" and ".join(extra)} cannot load here (shown in the list)')
             if not en: note.append('off: it replaces the same files as another variant from this archive; turn on the one you want')
             if up: note.append('replaced the installed copy; its place in the load order kept')
@@ -827,9 +852,13 @@ What works: RomFS mods, the ones that replace or add game files (models, texture
 A mod's ResourceSizeTable (System\Resource\...rsizetable.zs) is merged with the game's and other mods' tables at start
 (Mods > Mod settings > Fit the resource size table to mods).
 
-What cannot work: exefs code patches (.ips, .pchtxt, NSO files), cheats, and .dll or .exe mods. They change the Switch
-program's machine code, and Ultra Instinct Tears runs the game recompiled for PC, so that code is not there. The launcher
-says so instead of installing them. Frame rate and resolution mods are not needed: Performance > Frame rate > Frame rate
+Code patches (.ips, .pchtxt in a mod's exefs folder) for game version 1.4.3 are built into the game when it is rebuilt
+(About > Rebuild the game): rebuild after adding one or turning it on or off. A patch that changes the code a built-in
+setting changes is left out (the launcher's setting does it instead).
+
+What cannot work: replacement program code (main, subsdk, .nso files), cheats, and .dll or .exe mods. They replace or
+change the Switch program as it runs, and Ultra Instinct Tears runs the game recompiled for PC. The launcher says so
+instead of installing them. Frame rate and resolution mods are not needed: Performance > Frame rate > Frame rate
 target, and Graphics > Image quality > Scene resolution.
 
 Mods are for game version 1.4.3. A mod made for another version may show "files the game does not have" in the launcher.

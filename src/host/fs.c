@@ -274,6 +274,9 @@ static void mods_init(void) {
         for (int i = 0; i < n; i++)
             if (mods.mods[i].enabled && mods.mods[i].unsupported)
                 fprintf(stderr, "[totk] mods:   %s is on but NOT LOADED: %s\n", mods.mods[i].name, modfs_unsupported_text(mods.mods[i].unsupported));
+        for (int i = 0; i < n; i++)
+            if (mods.mods[i].enabled && mods.mods[i].patches)
+                fprintf(stderr, "[totk] mods:   %s: code patches only, built in at the rebuild\n", mods.mods[i].name);
         fprintf(stderr, "[totk] mods: none active, playing the unmodified game (%d installed, %s)\n", n,
                 !non ? "all off" : "the ones on have no game files");
         modfs_free(&mods);
@@ -301,6 +304,7 @@ static void mods_init(void) {
         fprintf(stderr, "[totk] mods: %2d. %s%s%s: %d files (%.1f MB), %d used, %d new to the game, %d taken by a higher mod\n", i + 1, m->name,
                 m->version[0] ? " " : "", m->version, m->nfiles, m->bytes / 1048576.0, won, m->nnew, m->nlost);
         if (m->unsupported) fprintf(stderr, "[totk] mods:     NOT LOADED from it: %s\n", modfs_unsupported_text(m->unsupported));
+        if (m->patches) fprintf(stderr, "[totk] mods:     code patches: built in at the rebuild (the loader's \"ExeFS code patches\" line says how many bytes)\n");
         if (m->nnew > 0) {
             int shown = 0;
             for (size_t k = 0; k < mods.nfiles && shown < 5; k++)

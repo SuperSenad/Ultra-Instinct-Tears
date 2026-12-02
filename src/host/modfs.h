@@ -27,13 +27,17 @@ enum {
     MODFS_U_FPSRES = 64,   /* a code patch whose name says frame rate / resolution: built into Ultra Instinct Tears */
     MODFS_U_DLL = 128,     /* .dll / .exe (PC tools, not mods for this game) */
 };
-#define MODFS_CODE (MODFS_U_EXEFS | MODFS_U_IPS | MODFS_U_PCHTXT | MODFS_U_NSO)
+/* [UIT 0479] .ips / .pchtxt patches are built into the game when it is rebuilt (tools/exefs_patches.py): they go in
+   ModfsMod.patches, not .unsupported; only code that replaces a whole program (NSO) cannot load. */
+#define MODFS_PATCHES (MODFS_U_IPS | MODFS_U_PCHTXT)
+#define MODFS_CODE (MODFS_U_NSO)
 
 typedef struct {
     char name[256];          /* folder name */
     char root[4096];         /* host path of its RomFS files ("" when none) */
     int enabled, listed;     /* listed: named in load-order.txt */
     unsigned unsupported;    /* MODFS_U_* */
+    unsigned patches;        /* [UIT 0479] MODFS_PATCHES (| MODFS_U_FPSRES): code patches built in at the rebuild */
     char title[128], version[64], author[128], description[600];   /* info.json, optional */
     int nfiles;              /* RomFS files */
     uint64_t bytes;
@@ -81,6 +85,8 @@ int modfs_write_order(const char *dir, const char *const *names, const int *enab
 int modfs_known_game_dir(const char *name);
 /* One line about what a mod's unsupported flags mean (empty string when none). */
 const char *modfs_unsupported_text(unsigned u);
+/* [UIT 0479] One line about a mod's code patches (ModfsMod.patches; empty string when none). */
+const char *modfs_patches_text(unsigned p);
 /* RomFS path -> its resource size table name (no .zs / .zstd / .mc; .ta.zs kept); returns out. */
 char *modfs_restbl_name(const char *path, char *out, size_t cap);
 int modfs_is_restbl(const char *path);
