@@ -31,6 +31,7 @@
 #include "overlay_live.h"   // [UIT 0173] the in-game overlay
 #include "stick_dz.h"   // [UIT 0290] stick deadzones, [UIT 0291] trigger press point
 #include "mouse_aim.h"  // [UIT 0451] the mouse camera's limits
+#include "mouse_direct.h"   // [UIT 0510] the direct mouse camera
 #include "uit_live.h"
 #include "../gfx/vkb_capture.h"   // [UIT 0157] Shift+F7: a frame capture for diagnosis
 #include "../runtime/platform.h"   // [UIT 0293] plat_terminate_code, plat_restart_self
@@ -126,6 +127,11 @@ void uit_set_trigger_point(int pct) {
 //   go for the game too, and the click that brings the window back is not a press.
 #define NPAD_ZR 512u
 int runtime_handheld_mode(void);
+// [UIT 0510] Game > Mouse > Mouse camera mode (TOTK_MOUSE_MODE: unset = direct, classic = the stick as before), Mouse+ >
+// Pick from the wheels with the mouse (TOTK_MOUSE_PICKERS, 0 = off) and Show the pointer in the game's menus
+// (TOTK_MOUSE_MENU_POINTER, 0 = off): while the game's camera has stopped (a menu, the map, a pause, loading) the
+// pointer is let go and shown; its buttons still press the game's buttons; it is taken back as soon as the camera runs.
+static int m_direct = 1, m_pickers = 1, m_menu_ptr = 1, m_menu_free;
 static int m_on = 1, m_invert, m_min_pct, m_captured, m_pose;
 static double m_sens = 1.0, m_aim = -1, m_curve = 1.0;   // m_aim < 0: the camera's
 static unsigned m_held;      // bit b - 1: SDL mouse button b (1 left, 2 middle, 3 right, 4 back, 5 forward) is down for the game
@@ -140,6 +146,8 @@ static double env_num(const char *k, double def, double lo, double hi) {
 }
 static void mouse_push(void) {
     runtime_mouse_setup(m_on, m_sens, m_aim, m_invert, m_min_pct / 100.0, m_curve);
+    uit_md_setup(m_on && m_direct, m_sens, m_aim, m_invert);   // [UIT 0510]
+    runtime_mouse_pickers(m_pickers);
     runtime_motion_mouse_enable(m_on && runtime_gyro_enabled(), m_pose);   // [UIT 0454] the bow's sensor
 }
 static void mouse_button(int b, int down) {   // [UIT 0454] a mouse button as the key it is bound as
@@ -155,13 +163,21 @@ static void mouse_release_all(void) {
 }
 static void mouse_capture_sync(void) {   // captured while on and the overlay is closed (SDL lets go while unfocused)
     int want = m_on && window && !uit_overlay_open();
+    // [UIT 0510] the game's menus: the pointer is free while the camera has stopped (buttons still reach the game)
+    int menu = want && m_menu_ptr && uit_md_menu(runtime_now_ns());
+    if (menu != m_menu_free) {
+        m_menu_free = menu;
+        if (menu) fprintf(stderr, "[totk] [UIT 0510] mouse: the game's camera stopped (a menu): the pointer is shown\n");
+    }
+    if (menu) want = 0;
     if (want == m_captured) return;
     if (!SDL_SetWindowRelativeMouseMode(window, want)) {
         fprintf(stderr, "[totk] [UIT 0451] mouse capture: %s\n", SDL_GetError());
         want = 0;
     }
     m_captured = want;
-    if (!want) mouse_release_all();
+    if (!want && !m_menu_free) mouse_release_all();
+    uit_md_clear();   // [UIT 0510] captured or let go: no movement from before turns the camera
 }
 static void mouse_init(void) {
     const char *e = getenv("TOTK_MOUSE");
@@ -172,6 +188,14 @@ static void mouse_init(void) {
     m_invert = e && !strcmp(e, "1");
     m_min_pct = (int)env_num("TOTK_MOUSE_MIN", 0, 0, UIT_MOUSE_MIN_PUSH_MAX);
     m_curve = env_num("TOTK_MOUSE_CURVE", 1.0, 1.0, UIT_MOUSE_CURVE_MAX);
+    e = getenv("TOTK_MOUSE_MODE");   // [UIT 0510]
+    m_direct = !(e && !strcmp(e, "classic"));
+    if (e && *e && strcmp(e, "-") && strcmp(e, "classic") && strcmp(e, "direct"))
+        fprintf(stderr, "[totk] TOTK_MOUSE_MODE=%s is not direct or classic: direct\n", e);
+    e = getenv("TOTK_MOUSE_PICKERS");
+    m_pickers = !(e && !strcmp(e, "0"));
+    e = getenv("TOTK_MOUSE_MENU_POINTER");
+    m_menu_ptr = !(e && !strcmp(e, "0"));
     e = getenv("TOTK_MOUSE_POSE");
     m_pose = e && !strcmp(e, "upright") ? 1 : e && !strcmp(e, "flat") ? 0 : runtime_handheld_mode() ? 1 : 0;
     mouse_push();
@@ -180,13 +204,20 @@ static void mouse_init(void) {
     fprintf(stderr, "[totk] [UIT 0451] mouse camera %s: sensitivity %.2f, bow aiming %s, invert %s, slow movement boost %d%%, "
             "fine aim correction %.2f; [UIT 0454] the bow %s\n", m_on ? "on" : "off", m_sens, a, m_invert ? "on" : "off",
             m_min_pct, m_curve, !runtime_gyro_enabled() ? "through the stick (motion controls off)" : m_pose ? "through the motion sensor, upright" : "through the motion sensor, flat");
+    fprintf(stderr, "[totk] [UIT 0510] mouse camera mode %s%s; wheels and strips with the mouse %s; pointer in the game's menus %s\n",
+            m_direct ? "direct" : "classic (the right stick)",
+            m_direct && !uit_md_available() ? " wanted, but this build's game code has no camera hooks: the right stick (rebuild the game)"
+            : m_direct ? " (the camera turns by the mouse's movement; the bow too, not through the motion sensor)" : "",
+            m_pickers ? "on" : "off", m_menu_ptr ? "shown" : "kept hidden");
 }
 static void mouse_event(const SDL_Event *e) {   // the overlay did not take it
-    if (!m_captured) return;
+    if (!m_captured && !m_menu_free) return;
     if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (!m_captured) return;   // [UIT 0510] the pointer moving over a menu turns nothing
         if (e->motion.which == SDL_TOUCH_MOUSEID || (e->motion.xrel == 0 && e->motion.yrel == 0)) return;
         // [UIT 0454] the bow drawn: an exact angle for the game's motion aiming (the sensor's own setting can be off live)
-        if ((runtime_input_held() & NPAD_ZR) && runtime_motion_mouse_ready() && runtime_hid_feedback_on("gyro", NULL)) {
+        // [UIT 0510] not with the direct camera: it turns the bow's aim exactly itself
+        if (!uit_md_direct() && (runtime_input_held() & NPAD_ZR) && runtime_motion_mouse_ready() && runtime_hid_feedback_on("gyro", NULL)) {
             double yaw, pitch, sens = m_sens * (m_aim > 0 ? m_aim : 1.0);
             uit_mouse_aim_angles(e->motion.xrel, e->motion.yrel, sens, m_invert, &yaw, &pitch);
             runtime_motion_mouse(yaw, pitch);
@@ -206,6 +237,8 @@ double uit_mouse_aim_sens(void) { return m_aim; }
 void uit_set_mouse_aim_sens(double v) { m_aim = v < 0.1 ? -1 : v > 2.0 ? 2.0 : v; mouse_push(); }
 int uit_mouse_invert(void) { return m_invert; }
 void uit_set_mouse_invert(int on) { m_invert = !!on; mouse_push(); }
+int uit_mouse_direct(void) { return m_direct; }                              // [UIT 0510]
+void uit_set_mouse_direct(int on) { m_direct = !!on; mouse_push(); }
 
 // Switch npad button bits (libnx HidNpadButton): A B X Y StickL StickR L R ZL ZR Plus Minus Left Up Right Down
 static int32_t stick(Sint16 v, int invert) {
@@ -300,6 +333,12 @@ int window_init(void) {
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "480");   // 10 ms device buffer at 48 kHz
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");        // the exe's icon resource (assets/uit.ico via build/uit.rc) for the window
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+    // [UIT 0510] the mouse camera: raw counts at the mouse's own rate (relative mode reads raw input), with no Windows
+    // pointer speed or acceleration on them and no warping of the hidden pointer
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SPEED_SCALE, "1");
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_MODE_CENTER, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
         fprintf(stderr, "[totk] SDL: %s\n", SDL_GetError());
         return 0;
@@ -505,7 +544,7 @@ _Noreturn void window_loop(void) {
                 // [UIT 0348] audio_set_away: TOTK_BG_MUTE (it does nothing when that is off)
                 case SDL_EVENT_WINDOW_FOCUS_LOST: runtime_input_clear(); m_held = 0; uit_bg_set_away(1); audio_set_away(1); break;
                 // [UIT 0303] back in front: the cap is off before the next frame; minimised counts as away
-                case SDL_EVENT_WINDOW_FOCUS_GAINED: m_focus_ms = SDL_GetTicks(); uit_bg_set_away(0); audio_set_away(0); break;
+                case SDL_EVENT_WINDOW_FOCUS_GAINED: m_focus_ms = SDL_GetTicks(); uit_md_clear(); uit_bg_set_away(0); audio_set_away(0); break;
                 case SDL_EVENT_WINDOW_MINIMIZED: uit_bg_set_away(1); audio_set_away(1); break;
                 case SDL_EVENT_WINDOW_RESTORED:
                     if (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) uit_bg_set_away(0), audio_set_away(0);

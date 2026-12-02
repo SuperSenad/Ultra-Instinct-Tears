@@ -70,3 +70,5 @@ double uit_mouse_aim_sens(void);
 void uit_set_mouse_aim_sens(double v);
 int uit_mouse_invert(void);
 void uit_set_mouse_invert(int on);
+int uit_mouse_direct(void);            // [UIT 0510] Game > Mouse > Mouse camera mode: 1 direct, 0 classic
+void uit_set_mouse_direct(int on);
