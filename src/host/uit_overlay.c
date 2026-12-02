@@ -37,6 +37,13 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
     {OV_SHARP, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Sharpening", "FSR 1 sharpening: 0 is the strongest, 2 the softest (F9 cycles).",
      "TOTK_FSR_SHARPNESS", "0.25", B(NULL, NULL), NULL, 0, 2, 0.05, NULL, "Maximum", NULL,
      "Graphics > Image quality > Sharpening"},
+    // [UIT 0483, 0482] DLSS's own sharpening and the field of view, both read each frame
+    {OV_DLSS_SHARP, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Sharpening after DLSS", "A light sharpening pass on DLSS's picture. 0 leaves it as DLSS made it.",
+     "TOTK_DLSS_SHARPNESS", "0", B(NULL, NULL), NULL, 0, 1, 0.05, NULL, "Off", NULL,
+     "Graphics > Image quality > Sharpening after DLSS"},
+    {OV_FOV, UIT_OV_TAB_DISPLAY, UIT_OVS_CHOICE, "Field of view", "How much of the world the camera shows, as a share of the game's own view.",
+     "TOTK_FOV", "-", B(NULL, NULL), "-:Game's own|90:Narrower (90%)|110:Wider (110%)|120:Wide (120%)|130:Very wide (130%)|140:Widest (140%)",
+     0, 0, 0, NULL, NULL, NULL, "Graphics > Resolution and shape > Field of view"},
     {OV_FULLSCREEN, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "Fullscreen", "Borderless fullscreen (F11, Alt+Enter). Saved as how the game starts.",
      "TOTK_FULLSCREEN", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL,
      "Graphics > Display > Start in fullscreen"},

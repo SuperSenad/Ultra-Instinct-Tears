@@ -36,6 +36,7 @@
 #include "uit_live.h"
 #include "uit_overlay.h"
 #include "../vk/dlss.h"
+#include "uit_fov.h"   // [UIT 0482]
 #include "../vk/present.h"
 #include "../gfx/vkb_capture.h"   // [UIT 0157] Overlay > Capture a frame for diagnosis
 #include "../gfx/uit_frametime.h"   // [UIT 0301] the graph, [UIT 0303] the background cap
@@ -90,6 +91,14 @@ static double hk_get(int id) {
     case OV_FSR: return vkp_fsr_wanted();
     case OV_DLSS: return dlss_active();
     case OV_SHARP: return vkp_fsr_sharpness();
+    case OV_DLSS_SHARP: return vkb_dl_sharpness();
+    case OV_FOV: {   // the choice whose percent is in use (the game's own for any other)
+        char v[16];
+        int pct = uit_fov_get();
+        for (int i = 0; uit_ov_choice(&kUitOvSettings[OV_FOV], i, v, sizeof v, NULL, 0); i++)
+            if (uit_fov_parse(v) == pct) return i;
+        return 0;
+    }
     case OV_FULLSCREEN: return is_fullscreen();
     case OV_WINSIZE: {
         int w = 0, h = 0, cw, ch;
@@ -144,6 +153,12 @@ static void hk_set(int id, double v) {
     case OV_FSR: vkp_fsr_set(on); break;
     case OV_DLSS: if (dlss_active() != on) dlss_toggle(); break;
     case OV_SHARP: vkp_fsr_set_sharpness((float)v); break;
+    case OV_DLSS_SHARP: vkb_dl_set_sharpness((float)v); break;
+    case OV_FOV: {
+        char c[16];
+        if (uit_ov_choice(&kUitOvSettings[OV_FOV], i, c, sizeof c, NULL, 0)) uit_fov_set(uit_fov_parse(c));
+        break;
+    }
     case OV_FULLSCREEN: if (is_fullscreen() != on && fullscreen_cb) fullscreen_cb(); break;
     case OV_WINSIZE: {
         int w, h;
@@ -194,6 +209,8 @@ static const char *hk_why(int id) {
     double g;
     switch (id) {
     case OV_SHARP: return vkp_fsr_wanted() ? NULL : "Applies with AMD FSR 1 on";
+    case OV_DLSS_SHARP: return dlss_active() ? NULL : "Applies with NVIDIA DLSS on";
+    case OV_FOV: return uit_fov_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     case OV_WINSIZE: return is_fullscreen() ? "Leave fullscreen to change the window size" : NULL;
     case OV_FPS: return totk_fps_start() > 30 ? NULL : "This run started at 30 FPS: pick 60 or 120 in the launcher (Performance > Frame rate)";
     case OV_HOLD: case OV_MAXIV: return totk_fps_start() > 30 ? NULL : "Applies at 60 or 120 FPS";
@@ -213,7 +230,7 @@ static const char *hk_why(int id) {
     }
 }
 
-static int hk_shown(int id) { return id != OV_DLSS || dlss_available(); }
+static int hk_shown(int id) { return (id != OV_DLSS && id != OV_DLSS_SHARP) || dlss_available(); }
 
 static const char *hk_text(int id, double v, char *buf, size_t n) {
     if (id == OV_PRESENT && (int)v == 0) { snprintf(buf, n, "Automatic (now %s)", vkp_present_mode_name()); return buf; }

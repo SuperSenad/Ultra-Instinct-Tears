@@ -33,6 +33,8 @@ const char *dlss_mode_name(int mode);
 PFN_vkGetInstanceProcAddr dlss_vk_loader(PFN_vkGetInstanceProcAddr loader);
 void dlss_device_created(VkPhysicalDevice gpu);   // after vkCreateDevice: is DLSS supported on this GPU?
 int dlss_available(void);         // Streamline is up and DLSS is supported (fixed after device creation)
+float vkb_dl_sharpness(void);          // [UIT 0483] sharpening after DLSS, 0..1 (src/gfx/vkb_dlss.c)
+void vkb_dl_set_sharpness(float v);   // live (the overlay)
 int dlss_active(void);            // available and not turned off with F10
 void dlss_toggle(void);           // F10
 void dlss_note_failure(void);     // an evaluate failed: the replay falls back to the game's EASU for a while
