@@ -1,5 +1,6 @@
 // The shared Vulkan instance and device (see vk.h).
 #include "vk.h"
+#include "present_hdr.h"   // [UIT 0492]
 #include "latency.h"   // [UIT 0490]
 #include "dlss.h"
 
@@ -87,6 +88,27 @@ static int create_instance(SDL_Window *window) {
     const char *v = getenv("TOTK_VK_VALIDATION");
     int validate = v && strcmp(v, "0") && has_layer(layer);
     if (v && strcmp(v, "0") && !validate) LOG("TOTK_VK_VALIDATION: %s not installed", layer);
+    // [UIT 0492] TOTK_HDR=1: the HDR10 surface formats need VK_EXT_swapchain_colorspace (present_hdr.c; without it the
+    // display offers only SDR formats and the picture stays SDR)
+    const char *ext_buf[64];
+    if (window && exts && next < 63 && uit_hdr_wanted()) {
+        uint32_t ne = 0;
+        vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, NULL);
+        VkExtensionProperties *ie = calloc(ne ? ne : 1, sizeof *ie);
+        vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie);
+        int have = 0;
+        for (uint32_t i = 0; i < ne; i++) have |= !strcmp(ie[i].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        free(ie);
+        int dup = 0;
+        for (Uint32 i = 0; i < next; i++) dup |= !strcmp(exts[i], VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        if (have && !dup) {
+            for (Uint32 i = 0; i < next; i++) ext_buf[i] = exts[i];
+            ext_buf[next++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+            exts = ext_buf;
+        }
+        if (!have) LOG("[UIT 0492] TOTK_HDR: the Vulkan loader has no %s: the picture stays SDR", VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        vkc.has_colorspace = have;
+    }
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "Ultra Instinct Tears",
                              .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ci = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
@@ -211,7 +233,7 @@ static uint64_t fp_mix(uint64_t h, const void *p, size_t n) {
 static int fp_skip_name(const char *name) {
     // [UIT 0490] the low-latency extensions change no compiled shader either
     if (!strcmp(name, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) || !strcmp(name, VK_KHR_PRESENT_ID_EXTENSION_NAME) ||
-        !strcmp(name, VK_AMD_ANTI_LAG_EXTENSION_NAME)) return 1;
+        !strcmp(name, VK_AMD_ANTI_LAG_EXTENSION_NAME) || !strcmp(name, VK_EXT_HDR_METADATA_EXTENSION_NAME)) return 1;
 #ifdef VK_EXT_device_fault
     return !strcmp(name, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
 #else
@@ -291,6 +313,8 @@ static int create_device(void) {
         {VK_KHR_PRESENT_ID_EXTENSION_NAME, &fpid, &has_pid},
         {VK_NV_LOW_LATENCY_2_EXTENSION_NAME, NULL, &has_ll2},
         {VK_AMD_ANTI_LAG_EXTENSION_NAME, &fal, &has_al},
+        // [UIT 0492] TOTK_HDR: the display's peak and the picture's white sent with an HDR10 swapchain (optional)
+        {VK_EXT_HDR_METADATA_EXTENSION_NAME, NULL, &vkc.has_hdr_metadata},
 #ifdef VK_EXT_depth_bias_control
         // [UIT 0123] depth bias in depth units: D16 / D24 shadow maps are float buffers here (src/gfx/vkb_tex.c)
         {VK_EXT_DEPTH_BIAS_CONTROL_EXTENSION_NAME, &fdbc, &has_dbc},
@@ -310,6 +334,7 @@ static int create_device(void) {
         if (want[i].flag == &vkc.has_checkpoints && !getenv("TOTK_VK_CHECKPOINTS")) continue;
         if ((want[i].flag == &has_pid || want[i].flag == &has_ll2 || want[i].flag == &has_al) && !vk_latency_wanted()) continue;
         if (want[i].flag == &has_pid && !ext_in(&ex, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) continue;   // only for Reflex
+        if (want[i].flag == &vkc.has_hdr_metadata && !(uit_hdr_wanted() && vkc.has_colorspace && vkc.surface)) continue;
         // Anti-Lag 2 only for "auto", and only without Reflex
         if (want[i].flag == &has_al && (vk_latency_wanted() != 1 || has_ll2)) continue;
 #ifdef VK_EXT_device_fault

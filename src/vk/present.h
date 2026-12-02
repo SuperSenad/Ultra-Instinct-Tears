@@ -23,6 +23,8 @@ int vkp_active(void);               // a window with a swapchain is there (else 
 // copy of the game's frame into it (layout UNDEFINED -> TRANSFER_DST -> TRANSFER_SRC), then hand it over with the
 // timeline value after which the copy is done. -1 = none free (the frame is dropped).
 int vkp_out_acquire(uint32_t width, uint32_t height, VkImage *image);
+// [UIT 0492] f16: an R16G16B16A16_SFLOAT image (HDR10's float frame) instead of B8G8R8A8_UNORM
+int vkp_out_acquire_fmt(uint32_t width, uint32_t height, int f16, VkImage *image);
 void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int crop[4]);
 
 // [UIT 0346] a screenshot (src/host/screenshot.c): the next frame with a game picture is copied, as shown but without
@@ -32,6 +34,8 @@ typedef struct {
     const uint8_t *px;               // w * h pixels, 4 bytes each, rows pitch bytes apart
     uint32_t w, h, pitch;
     int bgr;                         // 1: B G R x bytes, 0: R G B x
+    int pq10;                        // [UIT 0492] HDR10: 10-bit PQ pixels (1 A2B10G10R10, 2 A2R10G10B10), made sRGB on saving
+    double ui_nits;                  // with pq10: the HUD's white (255 in the PNG)
     VkBuffer buf;
     VkDeviceMemory mem;
 } VkpShot;

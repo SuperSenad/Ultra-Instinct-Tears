@@ -10,6 +10,7 @@
 #include "present.h"
 #include "present_fsr.h"
 #include "present_color.h"   // [UIT 0488]
+#include "present_hdr.h"   // [UIT 0492]
 #include "latency.h"   // [UIT 0490]
 #include "overlay_vk.h"
 #include "../host/overlay_share.h"
@@ -50,6 +51,7 @@ static _Atomic uint64_t presented;
 static _Atomic int resized;
 static _Atomic int shot_req;       // [UIT 0346] a screenshot was asked for
 static int shot_src;               // the swapchain images can be copied from
+static int hdr_sc;                 // [UIT 0492] the swapchain is HDR10 (PQ, Rec. 2020)
 
 // Command buffers and sync objects of the present thread (the device is vk.c's).
 static int create_present_objects(void) {
@@ -70,6 +72,7 @@ static int create_present_objects(void) {
 static void destroy_swapchain(void) {
     vk_latency_swapchain(VK_NULL_HANDLE);   // [UIT 0490] the game's thread no longer sleeps on it
     ovk_swapchain_gone();   // [UIT 0172] the overlay's views of the images (the callers waited for the present work)
+    if (hdr_sc) vkp_hdr_swapchain(VK_NULL_HANDLE, (VkExtent2D){0, 0});   // [UIT 0492]
     for (uint32_t i = 0; i < nimages; i++) vk.vkDestroySemaphore(vkc.device, render_done[i], NULL);
     if (swapchain) vk.vkDestroySwapchainKHR(vkc.device, swapchain, NULL);
     swapchain = VK_NULL_HANDLE;
@@ -130,6 +133,11 @@ static int create_swapchain(void) {
     for (uint32_t i = 0; i < nf; i++)
         if ((fm[i].format == VK_FORMAT_B8G8R8A8_UNORM || fm[i].format == VK_FORMAT_R8G8B8A8_UNORM) &&
             fm[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { pick = fm[i]; break; }
+    // [UIT 0492] TOTK_HDR=1 with a display that reports HDR10: that format (present_hdr.c decided so for the run)
+    VkSurfaceFormatKHR hf;
+    hdr_sc = uit_hdr_on() && !vkp_hdr_failed() && vkp_hdr_pick_format(fm, nf, &hf);
+    if (hdr_sc) pick = hf;
+    else if (uit_hdr_on()) LOG("[UIT 0492] the display no longer reports HDR10: this swapchain is SDR (black picture until it does)");
     free(fm);
     format = pick.format;
     uint32_t nm = 0;
@@ -172,6 +180,7 @@ static int create_swapchain(void) {
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE};
     if (!vk_check(vk.vkCreateSwapchainKHR(vkc.device, &ci, NULL, &swapchain), "vkCreateSwapchainKHR")) return 0;
     vk_latency_swapchain(swapchain);   // [UIT 0490]
+    if (hdr_sc) vkp_hdr_swapchain(swapchain, extent);   // [UIT 0492] metadata
     nimages = MAX_IMAGES;
     vk.vkGetSwapchainImagesKHR(vkc.device, swapchain, &nimages, images);
     VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -200,6 +209,7 @@ static VkClearColorValue frame_colour(uint64_t n) {
 #define OUTS 3
 typedef struct {
     VkImage img; VkDeviceMemory mem; uint32_t w, h;
+    int f16;                     // [UIT 0492] R16G16B16A16_SFLOAT (HDR10: the game's float frame), else B8G8R8A8_UNORM
     int state;                   // 0 free, 1 written (pending), 2 being shown
     uint64_t seq;                // when it was written (newest pending wins)
     VkSemaphore timeline; uint64_t value; int crop[4];
@@ -231,7 +241,9 @@ void vkp_shot_release(VkpShot *s) {
 // NULL (and the reason to screenshot.c) when it cannot.
 static VkpShot *shot_record(VkCommandBuffer cb, VkImage img, int dx, int dy, int dw, int dh) {
     int bgr = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
-    if (!shot_src || (!bgr && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB)) {
+    // [UIT 0492] HDR10: the 10-bit PQ pixels, made sRGB by screenshot.c (hdr_math.h uit_hdr_to_srgb8)
+    int pq = hdr_sc ? (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? 1 : format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ? 2 : 0) : 0;
+    if (!shot_src || (!bgr && !pq && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB)) {
         LOG("screenshot: the window's image (format %d) cannot be read back", (int)format);
         uit_shot_failed("the display's picture cannot be read back");
         return NULL;
@@ -240,6 +252,7 @@ static VkpShot *shot_record(VkCommandBuffer cb, VkImage img, int dx, int dy, int
     VkpShot *s = calloc(1, sizeof *s);
     if (!s) { uit_shot_failed("out of memory"); return NULL; }
     s->w = (uint32_t)dw, s->h = (uint32_t)dh, s->pitch = (uint32_t)dw * 4, s->bgr = bgr;
+    s->pq10 = pq, s->ui_nits = uit_hdr_value(UIT_HDR_UI);
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)s->pitch * s->h,
                              .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VkMemoryRequirements mr;
@@ -277,7 +290,8 @@ static VkpShot *shot_record(VkCommandBuffer cb, VkImage img, int dx, int dy, int
 
 int vkp_active(void) { return swapchain != VK_NULL_HANDLE || g_window != NULL; }
 
-int vkp_out_acquire(uint32_t w, uint32_t h, VkImage *image) {
+int vkp_out_acquire(uint32_t w, uint32_t h, VkImage *image) { return vkp_out_acquire_fmt(w, h, 0, image); }
+int vkp_out_acquire_fmt(uint32_t w, uint32_t h, int f16, VkImage *image) {
     pthread_mutex_lock(&mu);
     int pick = -1;
     for (int i = 0; i < OUTS && pick < 0; i++) if (g_out[i].state == 0) pick = i;
@@ -288,13 +302,14 @@ int vkp_out_acquire(uint32_t w, uint32_t h, VkImage *image) {
     pthread_mutex_unlock(&mu);
     if (pick < 0) return -1;
     out_t *o = &g_out[pick];
-    if (o->img && (o->w != w || o->h != h)) {   // free: no present work uses it
+    if (o->img && (o->w != w || o->h != h || o->f16 != f16)) {   // free: no present work uses it
         vk.vkDestroyImage(vkc.device, o->img, NULL);
         vk.vkFreeMemory(vkc.device, o->mem, NULL);
         o->img = VK_NULL_HANDLE;
     }
     if (!o->img) {
-        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM,
+        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+            .format = f16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B8G8R8A8_UNORM,
             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,   // SAMPLED: FSR
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
@@ -309,7 +324,7 @@ int vkp_out_acquire(uint32_t w, uint32_t h, VkImage *image) {
             goto fail;
         }
         vk.vkBindImageMemory(vkc.device, o->img, o->mem, 0);
-        o->w = w; o->h = h;
+        o->w = w; o->h = h; o->f16 = f16;
     }
     *image = o->img;
     return pick;
@@ -374,12 +389,21 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
         // stands in for the frame (the game's images are never changed; the overlay below is not adjusted)
         VkImage pic = out->img;
         VkFormat pic_fmt = VK_FORMAT_B8G8R8A8_UNORM;
-        VkImage graded = vkp_color_record(cb, out->img, src_rect);
+        VkImage graded = VK_NULL_HANDLE;
+        int draw = 1;
+        if (hdr_sc) {   // [UIT 0492] HDR10: encoded (the colour profile in linear light there) into RGBA16F PQ values
+            graded = vkp_hdr_encode(cb, out->img, out->f16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B8G8R8A8_UNORM, src_rect);
+            draw = graded != VK_NULL_HANDLE;   // none: black this once (8-bit values in a PQ swapchain would be far too bright)
+            if (vkp_hdr_failed()) atomic_store(&resized, 1);   // and an SDR swapchain from the next frame (create_swapchain)
+            if (graded) pic_fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+        } else if (out->f16) draw = 0;   // (cannot happen: the replayer gives a float frame only with HDR10 on)
+        else graded = vkp_color_record(cb, out->img, src_rect);
+        if (graded && pic_fmt != VK_FORMAT_R16G16B16A16_SFLOAT) pic_fmt = VK_FORMAT_R8G8B8A8_UNORM;
         if (graded) {
-            pic = graded, pic_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+            pic = graded;
             src_rect[0] = src_rect[1] = 0, sx = sy = 0;
         }
-        if (!vkp_fsr_record(cb, pic, pic_fmt, src_rect, images[idx], dx, dy, dw, dh)) {
+        if (draw && !vkp_fsr_record(cb, pic, pic_fmt, src_rect, images[idx], dx, dy, dw, dh)) {
             VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{sx, sy, 0}, {sx + sw, sy + sh, 1}},
                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
             vk.vkCmdBlitImage(cb, pic, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -391,9 +415,13 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     }
     // [UIT 0172] the in-game overlay over the finished picture (overlay_vk.c); while it is closed this load is all it costs
     if (!atomic_load_explicit(&g_uit_ov_visible, memory_order_relaxed) ||
-        !ovk_record(cb, images[idx], idx, format, extent, slot, in_flight, FRAMES))
+        !(hdr_sc ? vkp_hdr_overlay(cb, images[idx], idx, format, extent, slot, in_flight, FRAMES)   // [UIT 0492] blended at the HUD brightness
+                 : ovk_record(cb, images[idx], idx, format, extent, slot, in_flight, FRAMES))) {
+        if (hdr_sc && vkp_hdr_failed()) atomic_store(&resized, 1);   // [UIT 0492] no HDR blend: SDR from the next frame
+
         barrier(cb, images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    }
     vk.vkEndCommandBuffer(cb);
     // wait for the swapchain image and, with a game frame, for the replayer's copy into the output image
     VkSemaphoreSubmitInfo waits[2] = {

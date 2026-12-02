@@ -77,6 +77,8 @@ typedef struct {
     // [UIT native] TOTK_VK_MEMLOG's [memory] log line; set when the GPU is picked, enabled with the device)
     PFN_vkGetInstanceProcAddr gipa;
     int has_memory_budget;
+    int has_colorspace;      // [UIT 0492] VK_EXT_swapchain_colorspace enabled (TOTK_HDR=1 only): HDR10 surface formats
+    int has_hdr_metadata;    // [UIT 0492] VK_EXT_hdr_metadata enabled (TOTK_HDR=1 with the above)
     int latency;             // [UIT 0490] TOTK_REFLEX in use: 0 none, 1 NVIDIA Reflex, 2 AMD Anti-Lag 2 (latency.c)
     // [UIT 0123] VK_EXT_depth_bias_control with floatRepresentation: depth bias given in depth units (r = 1), so the
     // guest's D16 / D24 bias keeps its size on the float depth buffers that stand for them (src/gfx/vkb_draw.c)

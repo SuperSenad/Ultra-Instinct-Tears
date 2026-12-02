@@ -19,7 +19,8 @@ vec3 pq(vec3 nits) {
 
 void main() {
     vec4 u = texture(ui, uv);
-    if (u.a <= 0.0) discard;
+    // no discard (it would need the demote feature): with no coverage the blend leaves the picture as it is
+    if (u.a <= 0.0) { color = vec4(0.0); return; }
     vec3 c = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));
     const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
     color = vec4(pq(max(to2020 * c, vec3(0.0)) * pc.p.x), u.a);

@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include "vkb_restart.h"   // [UIT 0158]
+#include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_sampkeep.h"   // [UIT 0207]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
@@ -690,6 +691,7 @@ static int fb_sampled(const vkb_image *im) { int b = fb_index(im); return b >= 0
 static VkBuffer g_zero;   // 64 KiB of zeros for unbound buffers
 static __thread const char *g_akey;   // the shader whose bindings are written (audit)
 static VkBuffer g_support;
+static uint8_t *g_support_p;   // [UIT 0492] its mapping (vkb_support_write)
 // [UIT 0133] The stand-in for a storage buffer that is not in an imported pool (shader 1df991d98c87's 12-16 pointers
 // of size 0, logged just before each of the five shrine-exit device losses of 2026-10-31): a buffer of its own, 16 MiB
 // of zeros, instead of the 64 KiB g_zero that uniform and vertex stand-ins read. A shader indexing such a buffer by its
@@ -748,7 +750,30 @@ static void fixed_buffers(void) {
         memset(p, 0, 65536);
         if (k) for (int i = 0; i < 73; i++) { float one = 1.0f; memcpy(p + 192 + 16 * i, &one, 4); }
         if (k) { float one = 1.0f; memcpy(p + ATTR_CONST_OFF + 12, &one, 4); }   // [UIT 0394]
+        if (k) g_support_p = p;
     }
+    vkb_hdr_frame();   // [UIT 0492] the HDR tonemap's constants from the first draw on
+}
+// [UIT 0492] the support buffer is read by every draw: a change shows from the draws recorded after it (live settings)
+void vkb_support_write(uint32_t off, const void *src, size_t n) {
+    if (g_support_p && off + n <= ATTR_CONST_OFF) memcpy(g_support_p + off, src, n);
+}
+// [UIT 0492] HDR10 (vkb_hdr.c): a full-screen copy of one same-size float texture into an 8-bit target, else NULL
+static int hdr_float(VkFormat f) {
+    return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || f == VK_FORMAT_R16G16B16A16_SFLOAT || f == VK_FORMAT_R32G32B32A32_SFLOAT;
+}
+static void hdr_note(const vkb_shader *fs) {
+    const p_set_rt *rt = vkb_rt();
+    if (!rt || rt->n < 1 || !rt->color[0]) return;
+    vkb_image *dst = vkb_image_of(rt->color[0]), *src = NULL;
+    if (!dst) return;
+    if (fs && fs->ntex == 1 && !fs->tex[0].separate && !rt->depth && !hdr_float(dst->format)) {
+        const view_t *v = NULL;
+        src = handle_image(S.tex[1][fs->tex[0].slot], &v);
+        if (src && (src == dst || !hdr_float(src->format) || src->width != dst->width || src->height != dst->height ||
+                    src->d.samples > 1 || src->depth > 1)) src = NULL;
+    }
+    vkb_hdr_drawn(dst, src);
 }
 
 // ---------------- device-local mirrors of written storage buffers ----------------
@@ -1153,7 +1178,8 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
     uint32_t base = stage == 1 ? VKB_STAGE_BINDINGS : 0;
     VkDeviceSize ua = vkc.props.limits.minUniformBufferOffsetAlignment, sa = vkc.props.limits.minStorageBufferOffsetAlignment;
     g_akey = sh->key;
-    put_buf(W, set, base + VKB_B_SUPPORT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (VkDescriptorBufferInfo){g_support, 0, 1392});
+    // [UIT 0492] with HDR10 the replaced tonemap also reads its constants at byte 1472 (UIT_HDR_SUPPORT_END 1488)
+    put_buf(W, set, base + VKB_B_SUPPORT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (VkDescriptorBufferInfo){g_support, 0, vkb_hdr_on() ? 1488 : 1392});
     for (int slot = 0; slot < VKB_NCBUF; slot++) {
         if (!(sh->cbuf_mask & (1u << slot))) continue;
         VkDescriptorBufferInfo info;
@@ -2955,6 +2981,7 @@ void vkb_draw(const uint8_t *a, int indexed) {
     }
     if (dl_draw(a, indexed, vkb_mt_on() ? 0 : 2)) { vkb_cnt_add(g_why[DS_UPSCALER], 1); return; }
     if (fxaa_draw()) { vkb_cnt_add(g_why[DS_UPSCALER], 1); return; }   // [UIT 0070] TOTK_GAME_FXAA=off
+    if (vkb_hdr_on()) hdr_note(S.sh[1]);   // [UIT 0492]
     const vkb_shader *vs = S.sh[0], *fs = S.sh[1];
     if (vkb_shader_pending(vs) || vkb_shader_pending(fs)) {   // [UIT 0039] TOTK_SHADER_ASYNC: a shader still compiling
         if (async_skippable(vs, fs, indexed ? di->count : dr->count, indexed ? di->instances : dr->instances)) { vkb_shader_async_skipped(); vkb_cnt_add(g_why[DS_COMPILING], 1); if (trace) VLOG("[draw]   skipped: shader compiling (TOTK_SHADER_ASYNC)"); return; }

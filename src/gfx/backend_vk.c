@@ -20,6 +20,8 @@
 #include "nvn/nvn_dirty.h"
 #include "nvn/nvn_obj.h"
 #include "../vk/present.h"
+#include "vkb_hdr.h"   // [UIT 0492]
+#include "../vk/present_hdr.h"
 #include "vkb.h"
 #include "vkb_imgwb.h"
 #include "vkb_pool_tcache.h"
@@ -2766,6 +2768,11 @@ void mtl_tex_release(tex_t *t) { vkb_tex_release(t); }
 // TOTK_SHOT=<present number>:<file.bmp>: saves that presented frame (development check of the picture).
 static VkBuffer g_shot_buf;
 static VkDeviceMemory g_shot_mem;
+static int shot_due(uint64_t n) {   // [UIT 0492] TOTK_SHOT=<frame>: this one
+    const char *e = getenv("TOTK_SHOT");
+    long long at = e ? atoll(e) : 0;
+    return at > 0 && (uint64_t)at == n;
+}
 static VkBuffer shot_record(VkCommandBuffer cb, uint64_t n, VkImage out, uint32_t w, uint32_t h) {
     static long long at = -1;
     if (at == -1) { const char *e = getenv("TOTK_SHOT"); at = e ? atoll(e) : 0; }
@@ -3114,11 +3121,16 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     vkb_image *im = g_ok == 1 && (vkp_active() || shot_wanted) ? vkb_image_of(t) : NULL;   // headless: only for TOTK_SHOT
     if (!im) { vkp_frame(); return n; }
     VkImage out;
-    int slot = vkp_out_acquire(im->width, im->height, &out);
+    // [UIT 0492] HDR10: the game's float frame (vkb_hdr.c) into an RGBA16F output image, when there is one
+    vkb_hdr_frame();
+    vkb_image *hs = vkb_hdr_on() && !vkp_hdr_failed() ? vkb_hdr_source(im) : NULL;
+    if (hs && shot_due(n)) hs = NULL;   // TOTK_SHOT's frame: the 8-bit texture, as its BMP expects (shown as SDR that once)
+    int slot = vkp_out_acquire_fmt(im->width, im->height, hs != NULL, &out);
     if (slot < 0) return n;   // the window is behind: this frame is dropped
     mtl_sub_begin();
     VkCommandBuffer cb = vkb_cmd();
     vkb_image_use(cb, im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    if (hs) vkb_image_use(cb, hs, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
         .dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT, .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -3128,7 +3140,7 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     vk.vkCmdPipelineBarrier2(cb, &di);
     VkImageBlit r = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)im->width, (int32_t)im->height, 1}},
                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)im->width, (int32_t)im->height, 1}}};
-    vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
+    vk.vkCmdBlitImage(cb, hs ? hs->img : im->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
     b.srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT; b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     b.dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT; b.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;

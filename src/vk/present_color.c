@@ -40,6 +40,13 @@ void vkp_color_set_value(int which, double v) {
     atomic_store(&g_val[which], milli(uit_color_clamp(which, v)));
 }
 
+int vkp_color_consts_now(float adj[4], float adj2[4]) {
+    if (!vkp_color_preset()) return 0;
+    double v[UIT_COLOR_N];
+    for (int i = 0; i < UIT_COLOR_N; i++) v[i] = vkp_color_value(i);
+    return uit_color_consts(v, adj, adj2);
+}
+
 // ---- Vulkan objects (present thread only)
 typedef struct { int32_t offset[2], size[2]; float adj[4], adj2[4]; } push_t;
 static int g_state;   // 0 not tried, 1 ready, -1 failed (no adjustment for the run, said once)

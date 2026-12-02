@@ -34,6 +34,7 @@
 uint64_t runtime_now_ns(void);
 #include "vkb_mvprobe.h"
 #include "vkb_dlss_math.h"
+#include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_mvfit.h"
 
 #include <math.h>
@@ -1186,7 +1187,10 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     f.motion = own_dl(&g_mv); f.bias = own_dl(&g_mask); f.output = own_dl(&g_out);
     f.in_w = cw; f.in_h = ch;
     dlm_jitter_report(e->ejx, e->ejy, jitter_sign(), &f.jitter_x, &f.jitter_y);   // [UIT 0161] see vkb_dlss_math.h
-    f.reset = e->reset; f.hdr = d->easu == 2;
+    f.reset = e->reset;
+    // [UIT 0492] HDR10: after the replaced tonemap the colours go above 1.0 at the game's FSR point too, so DLSS
+    // (colorBuffersHDR) and FSR 3.1 (HIGH_DYNAMIC_RANGE) are told so
+    f.hdr = d->easu == 2 || vkb_hdr_on();
     memcpy(f.clip_to_prev, e->reproj, sizeof f.clip_to_prev);
     memcpy(f.prev_to_clip, e->inv, sizeof f.prev_to_clip);
     f.near_z = e->nz; f.far_z = e->fz; f.fov_y = e->fov;

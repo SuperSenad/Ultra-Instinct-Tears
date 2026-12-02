@@ -76,11 +76,13 @@ static int g_state;                       // 0 not tried, 1 ready, -1 failed (FS
 static VkDescriptorSetLayout g_dsl;
 static VkPipelineLayout g_layout;
 static VkPipeline g_easu, g_rcas;
+static VkPipeline g_easu16, g_rcas16;   // [UIT 0492] HDR10: the same passes on RGBA16F (PQ signal values keep 10 bits)
 static VkSampler g_sampler;
 static VkDescriptorPool g_pool;
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; } img_t;
 static img_t g_mid, g_fin;                // the rectangle's size
 static uint32_t g_w, g_h;
+static VkFormat g_fmt;                    // [UIT 0492] the images' format: R8G8B8A8_UNORM, or R16G16B16A16_SFLOAT for HDR10
 static VkImageView g_src_view;            // of the last call's source (destroyed by the next call)
 
 static VkPipeline make_pipeline(const uint32_t *code, size_t bytes) {
@@ -110,6 +112,8 @@ static int init(void) {
     g_easu = make_pipeline(fsr1_easu_spv, sizeof fsr1_easu_spv);
     g_rcas = make_pipeline(fsr1_rcas_spv, sizeof fsr1_rcas_spv);
     if (!g_easu || !g_rcas) return 0;
+    g_easu16 = make_pipeline(fsr1_easu16_spv, sizeof fsr1_easu16_spv);   // [UIT 0492] (none: HDR10 uses the blit)
+    g_rcas16 = make_pipeline(fsr1_rcas16_spv, sizeof fsr1_rcas16_spv);
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
@@ -142,8 +146,8 @@ static void free_image(img_t *t) {
     *t = (img_t){0};
 }
 
-static int make_image(img_t *t, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+static int make_image(img_t *t, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkFormat f) {
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
         .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = usage, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     if (!vk_check(vk.vkCreateImage(vkc.device, &ci, NULL, &t->img), "FSR image")) return 0;
@@ -153,21 +157,21 @@ static int make_image(img_t *t, uint32_t w, uint32_t h, VkImageUsageFlags usage)
                                .memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     if (ai.memoryTypeIndex == UINT32_MAX || !vk_check(vk.vkAllocateMemory(vkc.device, &ai, NULL, &t->mem), "FSR memory")) return 0;
     vk.vkBindImageMemory(vkc.device, t->img, t->mem, 0);
-    return (t->view = make_view(t->img, VK_FORMAT_R8G8B8A8_UNORM)) != VK_NULL_HANDLE;
+    return (t->view = make_view(t->img, f)) != VK_NULL_HANDLE;
 }
 
-static int size_images(uint32_t w, uint32_t h) {
-    if (g_mid.img && g_w == w && g_h == h) return 1;
+static int size_images(uint32_t w, uint32_t h, VkFormat f) {
+    if (g_mid.img && g_w == w && g_h == h && g_fmt == f) return 1;
     free_image(&g_mid);   // the last call's work is done (the caller waited for its fence)
     free_image(&g_fin);
     g_w = g_h = 0;
-    if (!make_image(&g_mid, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) ||
-        !make_image(&g_fin, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+    if (!make_image(&g_mid, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, f) ||
+        !make_image(&g_fin, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, f)) {
         free_image(&g_mid);
         free_image(&g_fin);
         return 0;
     }
-    g_w = w; g_h = h;
+    g_w = w; g_h = h; g_fmt = f;
     return 1;
 }
 
@@ -205,7 +209,11 @@ int vkp_fsr_record(VkCommandBuffer cb, VkImage src, VkFormat src_fmt, const int 
     // the last call's work is finished (present_one waits for the fence of a frame with a game picture)
     if (g_src_view) { vk.vkDestroyImageView(vkc.device, g_src_view, NULL); g_src_view = VK_NULL_HANDLE; }
     vk.vkResetDescriptorPool(vkc.device, g_pool, 0);
-    if (!size_images((uint32_t)dw, (uint32_t)dh)) return 0;
+    // [UIT 0492] an RGBA16F source (HDR10's PQ signal values): the 16-bit passes, so 8 bits never cut its 10
+    int f16 = src_fmt == VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (f16 && (!g_easu16 || !g_rcas16)) return 0;
+    VkPipeline easu = f16 ? g_easu16 : g_easu, rcas = f16 ? g_rcas16 : g_rcas;
+    if (!size_images((uint32_t)dw, (uint32_t)dh, f16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM)) return 0;
     if (!(g_src_view = make_view(src, src_fmt))) return 0;
     VkDescriptorSet sets[2];
     VkDescriptorSetLayout dsl[2] = {g_dsl, g_dsl};
@@ -226,7 +234,7 @@ int vkp_fsr_record(VkCommandBuffer cb, VkImage src, VkFormat src_fmt, const int 
     push_t pc = {{(float)crop[2] / dw, (float)crop[3] / dh, 0, 0}, {crop[0], crop[1], crop[2], crop[3]}, {dw, dh}, {0, 0}};
     pc.con[2] = 0.5f * pc.con[0] - 0.5f;
     pc.con[3] = 0.5f * pc.con[1] - 0.5f;
-    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu);
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, easu);
     vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_layout, 0, 1, &sets[0], 0, NULL);
     vk.vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vk.vkCmdDispatch(cb, gx, gy, 1);
@@ -235,7 +243,7 @@ int vkp_fsr_record(VkCommandBuffer cb, VkImage src, VkFormat src_fmt, const int 
 
     // RCAS: sharpness in stops -> 2^-stops, as FsrRcasCon (powf: the libm function the port already links)
     push_t rc = {{powf(2.0f, -atomic_load(&g_sharpness)), 0, 0, 0}, {0, 0, 0, 0}, {dw, dh}, {0, 0}};
-    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_rcas);
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rcas);
     vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_layout, 0, 1, &sets[1], 0, NULL);
     vk.vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof rc, &rc);
     vk.vkCmdDispatch(cb, gx, gy, 1);

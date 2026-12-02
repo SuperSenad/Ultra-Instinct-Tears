@@ -21,6 +21,7 @@
 #include "host/hle.h"
 #include "vkb.h"
 #include "vkb_shader.h"
+#include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_xnotes.h"
 #include "vkb_spv.h"
 #include "vkb_shbin.h"
@@ -639,6 +640,7 @@ static int load(vkb_shader *s, const char *key, int nvn_stage, int defer, const 
             free(j); free(spv); return 0;
         } else if (atomic_fetch_add(&g_cg_nosize, 1) < 4) VLOG("[UIT 0391] compute shader %.16s: no thread-group size in its program, left as translated", key);
     }
+    if (nvn_stage == 1) vkb_hdr_shader(&spv, &nspv, key);   // [UIT 0492] HDR10: the tonemap swap, FSR 1's clamps (before the remap)
     s->stage = nvn_stage;
     uint32_t base = nvn_stage == 1 ? VKB_STAGE_BINDINGS : 0;
     uint32_t remap[256];   // translator binding -> universal binding (UINT32_MAX: unknown)

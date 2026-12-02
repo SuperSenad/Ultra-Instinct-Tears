@@ -33,7 +33,7 @@ TARGETS = {'probe_cpu': ['src/probe/probe_cpu.c'],
                     'src/host/audio_renderer.c', 'src/host/audio_mixer.c', 'src/host/audio_effects.c',
                     'src/host/audio_reverb.c', 'src/host/opus_codec.c', 'src/host/movie_host.c', 'src/host/hid_feedback.c',
                     'src/host/shared_font.c',
-                    'src/host/window_sdl.c', 'src/vk/vk.c', 'src/vk/present.c', 'src/vk/present_fsr.c', 'src/vk/present_color.c', 'src/vk/latency.c', 'src/vk/dlss.c', 'src/host/motion_fusion.c',
+                    'src/host/window_sdl.c', 'src/vk/vk.c', 'src/vk/present.c', 'src/vk/present_fsr.c', 'src/vk/present_color.c', 'src/vk/present_hdr.c', 'src/vk/latency.c', 'src/vk/dlss.c', 'src/host/motion_fusion.c',
                     'src/host/profiler.c', 'src/host/watch.c', 'src/host/fps_unlock.c', 'src/host/pgo.c',
                     'src/host/uit_overlay.c', 'src/host/overlay_live.c', 'src/vk/overlay_vk.c',
                     'src/host/uit_bench.c', 'src/host/bench_live.c',   # [UIT 0302] the benchmark
@@ -48,7 +48,7 @@ GFX = ['src/gfx/nvn/hle_nvn.c', 'src/gfx/nvn/nvn_tex.c', 'src/gfx/nvn/totk_nvn_e
        'src/gfx/front_win.c', 'src/gfx/nvn/totk_vpool_win.c', 'src/gfx/backend_vk.c', 'src/gfx/vkb_tex.c', 'src/gfx/vkb_shader.c', 'src/gfx/vkb_spv.c', 'src/gfx/vkb_audit.c', 'src/gfx/vkb_copy.c', 'src/gfx/vkb_desc.c', 'src/gfx/vkb_shadow.c', 'src/gfx/vkb_ucap.c', 'src/gfx/vkb_gpuw.c', 'src/gfx/uit_prof.c', 'src/gfx/uit_frametime.c',
        'src/gfx/vkb_draw.c', 'src/gfx/tex/nvn_deswizzle.c', 'src/gfx/tex/astc.c', 'src/gfx/vkb_bc7.c',
        'src/gfx/tex/bc7.cpp', 'src/gfx/tex/bc7enc/bc7enc.cpp', 'src/gfx/tex/bc7enc/rgbcx.cpp', 'src/gfx/tex/bc7key.c',
-       'src/gfx/vkb_dlss.c', 'src/gfx/uit_camjit.c', 'src/vk/dlss_sl.c',
+       'src/gfx/vkb_dlss.c', 'src/gfx/uit_camjit.c', 'src/gfx/vkb_hdr.c', 'src/gfx/vkb_hdr_spv.c', 'src/vk/dlss_sl.c',
        'src/vk/vk_fsr3.cpp',   # [UIT 0487] AMD FSR 3.1, and below the FidelityFX SDK 1.1.4 subset it drives (MIT)
        'third_party/FidelityFX/sdk/src/backends/vk/ffx_vk.cpp', 'third_party/FidelityFX/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp',
        'third_party/FidelityFX/sdk/src/shared/ffx_assert.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_object_management.cpp',

@@ -21,6 +21,7 @@
 #include "tex/nvn_deswizzle.h"
 #include "nvn/totk_vpool.h"
 #include "vkb_audit.h"
+#include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_lock.h"
 #include "uit_crit.h"   // [UIT 0232] uit_cp_on: the images lock statistics
 #include "vkb_imgwb.h"
@@ -597,6 +598,7 @@ static void entry_drop(entry *e) {   // g_mu held: out of the indexes, destroyed
     }
     *e->all_pprev = e->all_next;
     if (e->all_next) e->all_next->all_pprev = e->all_pprev;
+    vkb_hdr_image_gone(&e->im);   // [UIT 0492]
     iwb_forget(&e->im);   // [UIT 0054] out of the copy-back lists
     bact_drop(&e->im);    // [UIT 0243]
     if (e->ix_all) vkb_ix_del(&g_ix_all, &e->ix_all);   // [UIT 0230]

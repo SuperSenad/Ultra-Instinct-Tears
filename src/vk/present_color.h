@@ -21,4 +21,6 @@ VkImage vkp_color_record(VkCommandBuffer cb, VkImage src, const int crop[4]);
 int vkp_color_preset(void);
 void vkp_color_set_preset(int i);
 double vkp_color_value(int which);
+// [UIT 0492] the profile's constants now (as vkp_color_record would use them); 0: the game's own colours
+int vkp_color_consts_now(float adj[4], float adj2[4]);
 void vkp_color_set_value(int which, double v);
