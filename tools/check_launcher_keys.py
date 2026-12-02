@@ -71,7 +71,30 @@ def overlay_live_keys():
     if i < 0:
         return set()
     table = t[i:t.index('\n};', i)]
-    return set(re.findall(r'"(TOTK_[A-Z0-9_]+)"', table)) | set(re.findall(r'edit\(out, max, \w+, "(TOTK_[A-Z0-9_]+)"', t))
+    keys = set(re.findall(r'"(TOTK_[A-Z0-9_]+)"', table)) | set(re.findall(r'edit\(out, max, \w+, "(TOTK_[A-Z0-9_]+)"', t))
+    # [UIT 0492] rows the overlay only saves for the next start: their settings stay "restart" (checked below)
+    return keys - OVERLAY_NEXT_START
+
+
+# [UIT 0492] Overlay rows whose change takes effect at the next start, not live. Each must be in the overlay's table
+# and its row's text must say so (hk_text in src/host/overlay_live.c writes "(after a restart)" for that id); the
+# settings.ini entry then keeps the default "applies = restart". TOTK_HDR: HDR10 needs the instance's colour-space
+# extension and the replaced tonemap shaders, both fixed when the game starts.
+OVERLAY_NEXT_START = {'TOTK_HDR'}
+OVERLAY_NEXT_START_IDS = {'TOTK_HDR': 'OV_HDR'}
+
+
+def overlay_next_start_problems():
+    t = (ROOT / 'src' / 'host' / 'uit_overlay.c').read_text(errors='replace')
+    live = (ROOT / 'src' / 'host' / 'overlay_live.c').read_text(errors='replace')
+    out = []
+    for k in sorted(OVERLAY_NEXT_START):
+        oid = OVERLAY_NEXT_START_IDS.get(k)
+        if not oid or not re.search(r'\{' + oid + r',[^}]*"' + k + '"', t, re.S):
+            out.append(f'{k}: listed as an overlay next-start row but not in kUitOvSettings with its id')
+        elif not re.search(r'id == ' + oid + r'\b.{0,400}after a restart', live, re.S):
+            out.append(f'{k}: the overlay row ({oid}) does not say "after a restart" (hk_text)')
+    return out
 
 
 def parse(text):
@@ -105,7 +128,7 @@ def main():
     s = parse(SCHEMA.read_text(encoding='utf-8'))
     global BINDS
     BINDS = bind_tables()
-    problems = []
+    problems = overlay_next_start_problems()   # [UIT 0492]
     if len(BINDS[0]) < 16 or len(BINDS[1]) < 40:
         problems.append(f'input_map.h: read only {len(BINDS[0])} controller and {len(BINDS[1])} key tokens')
     covered = set(s) | {e['alias'] for e in s.values() if 'alias' in e}
