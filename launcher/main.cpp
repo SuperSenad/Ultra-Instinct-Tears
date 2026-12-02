@@ -21,6 +21,7 @@
 #include "../src/host/input_map.h"
 #include "../src/host/modfs.h"
 #include "../src/host/game_exit.h"   // [UIT 0294] Restart game
+#include "../src/host/uit_playtime.h"   // [UIT 0481] play time on the Play tab
 #include "model.h"
 #include "notes.h"
 #include "platform.h"
@@ -2219,6 +2220,31 @@ struct App {
     // [UIT 0347] Game > Saves > Save backups (TOTK_SAVE_BACKUPS, 10 by default, 0 = off): the save folder zipped into
     // backups\ in the game folder before the game starts, the newest N kept. Never more than a few seconds (it gives up
     // and the game starts anyway); the saves themselves are only read. Returns a note for the status line.
+    // [UIT 0481] the save / profile folder the game uses (Advanced > Data folders > Save folder; default userdata)
+    mini::string saves_dir() {
+        int si = idx("saves");
+        mini::optional<mini::string> r = si >= 0 ? raw(si) : mini::optional<mini::string>();
+        mini::string saves = r && !r->empty() && *r != "-" ? *r : mini::string("userdata");
+        bool abs = saves[0] == '/' || saves[0] == '\\' || (saves.size() > 1 && saves[1] == ':');
+        return abs ? saves : join(dir, saves);
+    }
+    // [UIT 0481] the play time the game counted (<saves>/playtime.txt), read again every few seconds; "" when none
+    mini::string pt_shown;
+    Uint64 pt_read = 0;
+    const mini::string &play_time_text() {
+        Uint64 now = SDL_GetTicks();
+        if (pt_read && now - pt_read < 3000) return pt_shown;
+        pt_read = now ? now : 1;
+        mini::string t = read_text(join(saves_dir(), "playtime.txt"));
+        uint64_t secs = 0;
+        pt_shown.clear();
+        if (!t.empty() && uit_pt_parse(t.c_str(), t.size(), &secs)) {
+            char b[32];
+            uit_pt_text(b, secs);
+            pt_shown = mini::string("Played ") + b;
+        }
+        return pt_shown;
+    }
     mini::string backup_saves() {
         int i = idx("TOTK_SAVE_BACKUPS");
         int keep = i >= 0 ? (int)val(i).num : 10;
@@ -4173,7 +4199,9 @@ struct App {
         float x0 = d.px(96), x1 = x0 + d.px(470);
         float y = top + d.px(64);
         y += d.text(d.semi, d.fs(46), {x0 - d.px(2), y}, pal::text, "Ultra Instinct Tears") + d.px(4);
-        y += d.text(d.reg, d.fs(18), {x0, y}, pal::dim, "Tears of the Kingdom 1.4.3, rebuilt for PC") + d.px(40);
+        y += d.text(d.reg, d.fs(18), {x0, y}, pal::dim, "Tears of the Kingdom 1.4.3, rebuilt for PC") + d.px(6);
+        const mini::string &pt = play_time_text();   // [UIT 0481]
+        y += d.text(d.reg, d.fs(15), {x0, y}, pal::faint, pt.empty() ? mini::string("Play time appears here after you play") : pt) + d.px(28);
         play_button(0, {x0, y}, {x1, y + d.px(84)});
         y += d.px(84) + d.px(24);
         mini::string rec = want_dlss() ? "DLSS Quality" : "FSR 1";

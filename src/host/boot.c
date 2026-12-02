@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "uit_playtime.h"
 #include "version.h"   // build/version.h (tools/build_game.py, tools/version.py)
 #ifdef _WIN32
 #include <windows.h>
@@ -200,6 +201,7 @@ int main(int argc, char **argv) {
     const char *headless = getenv("TOTK_HEADLESS");
     if (headless && strcmp(headless, "0")) game_main(NULL);
     if (!window_init()) runtime_fail("window (TOTK_HEADLESS=1 runs without one)");
+    uit_playtime_start();   // [UIT 0481] play time across runs (<profile>/playtime.txt): not for headless runs
     pthread_attr_t a;
     pthread_attr_init(&a);
     // the host stack under the main guest thread's calls: [UIT 0121] Windows 64 MiB reserved, committed as used
