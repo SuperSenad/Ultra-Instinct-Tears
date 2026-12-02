@@ -33,6 +33,7 @@
 #include "sha256.h"
 #include "newest.h"        // [UIT 0435] the newest release
 #include "install_os.h"
+#include "cmdline.h"
 
 using namespace ut;
 
@@ -869,7 +870,7 @@ struct App {
         auto r = i >= 0 ? raw(i) : cfg.get(key);
         return r && !r->empty() && *r != "-" ? *r : mini::string();
     }
-    static mini::string quote(const mini::string &x) { return "\"" + x + "\""; }
+    static mini::string quote(const mini::string &x) { return ut::quote(x); }
     mini::string python_cmd() const {
         mini::string py = setting_text("TOTK_LAUNCHER_PYTHON");
 #ifdef _WIN32
@@ -1770,10 +1771,7 @@ struct App {
         mini::string m = setting_text("TOTK_MODS_DIR");
         return abs_path(m.empty() ? mini::string("mods") : m);
     }
-    static mini::string trim_slash(mini::string p) {
-        while (p.size() > 1 && (p.back() == '/' || p.back() == '\\') && !(p.size() == 3 && p[1] == ':')) p.pop_back();
-        return p;
-    }
+    static mini::string trim_slash(mini::string p) { return ut::trim_slash(p); }
     static mini::string parent_of(const mini::string &p) {
         size_t a = p.rfind('/'), b = p.rfind('\\'), n = mini::string::npos;
         size_t cut = a == n ? b : b == n ? a : mini::max(a, b);

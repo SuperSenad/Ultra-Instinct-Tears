@@ -361,6 +361,17 @@ def missing(d, *rels):
     return [f'{r} is missing' for r in rels if not (d / r).exists()]
 
 
+def prep_built_tree(d):
+    """a previous install that was built, but has no VERSION.txt at the root (a source tree after setup)."""
+    old = d / 'oldtree'
+    (old / 'tools').mkdir(parents=True)
+    (old / 'tools' / 'setup.py').write_text('# setup\n')
+    (old / 'data').mkdir()
+    (old / 'data' / 'setup.json').write_text('{}\n')
+    (old / 'UltraInstinctTearsLauncher.exe').write_bytes(b'stand-in')
+    (old / 'build').mkdir()
+
+
 def prep_installed(d):
     """an older install (not a git checkout) with a save and settings; remembered by the installer"""
     old = d / 'old'
@@ -500,6 +511,9 @@ def main():
         ('folder: not enough space', 'inext;ifolder:{D}/inst;ihas:enough free space;ihas:needs about 32 GB;inext;ipage:folder;shot:02c-folder-space.png', {'free_gb': '10'}),
         ('folder: a folder with files gets its own', 'inext;ifolder:{D}/busy;ihas:busy/UltraInstinctTears', {
             'prep': lambda d: ((d / 'busy').mkdir(), (d / 'busy' / 'x.txt').write_text('x'))}),
+        ('folder: an existing install without VERSION.txt is used, not nested',
+         'inext;ifolder:{D}/oldtree;ihas:already installed here;inot:oldtree/UltraInstinctTears',
+         {'prep': prep_built_tree}),
         ('folder: the game files folder refused', 'inext;ifolder:{D}/inst;inext;igame:{GOOD};iback;ifolder:{GOOD};ihas:This is where your game files are;inext;ipage:folder', {}),
         ('game: nothing chosen', to_game + ';ihas:Where are your game files;inext;ipage:game;shot:03-game.png', {}),
         ('game: fine', to_game + ';igame:{GOOD};ihas:Tears of the Kingdom 1.4.3 found;ifocus:Next;shot:03b-game-ok.png;inext;ipage:ready;ihas:Ready to install;shot:04-ready.png', {}),

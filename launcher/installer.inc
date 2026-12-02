@@ -111,9 +111,14 @@
         return cut == mini::string::npos ? q : q.substr(cut + 1);
     }
     static mini::string inst_lower(const mini::string &s) { mini::string o; for (char c : s) o += (char)SDL_tolower((unsigned char)c); return o; }
-    static bool inst_is_root(const mini::string &p) {
-        mini::string q = trim_slash(p);
-        return q.empty() || q == "/" || (q.size() == 2 && q[1] == ':');
+    static bool inst_is_root(const mini::string &p) { return ut::is_drive_root(p); }
+    // An existing install we can update in place: the tools are there, and either VERSION.txt
+    // or a previous build (the launcher, the game, or setup's state) so a source tree that was
+    // already built is recognized even if VERSION.txt was never written.
+    static bool inst_is_ours(const mini::string &f) {
+        if (!inst_has(f, "tools/setup.py")) return false;
+        return inst_has(f, "VERSION.txt") || inst_has(f, "UltraInstinctTearsLauncher.exe")
+            || inst_has(f, "UltraInstinctTears.exe") || inst_has(f, "data/setup.json");
     }
     static bool inst_inside(const mini::string &inner, const mini::string &outer) {   // inner is outer or below it
         mini::string a = inst_lower(inst_native(trim_slash(inner))), b = inst_lower(inst_native(trim_slash(outer)));
@@ -192,7 +197,7 @@
         SDL_SetAtomicInt(&inst.rm_done, 0);
         inst.remembered = trim_slash(read_shared(join(inst_pref(), "install.txt")));
         while (!inst.remembered.empty() && (inst.remembered.back() == '\n' || inst.remembered.back() == '\r')) inst.remembered.pop_back();
-        if (!inst.remembered.empty() && !(inst_has(inst.remembered, "tools/setup.py") && inst_has(inst.remembered, "VERSION.txt"))) inst.remembered.clear();
+        if (!inst.remembered.empty() && !inst_is_ours(inst.remembered)) inst.remembered.clear();
         {   // [UIT 0448] an unfinished install that was kept: its folder (still carrying the mark) and the game files chosen for it
             auto ls = split(read_shared(join(inst_pref(), "unfinished.txt")), '\n');
             mini::string f = ls.size() > 0 ? trim_slash(ls[0]) : mini::string(), g = ls.size() > 1 ? ls[1] : mini::string();
@@ -237,7 +242,7 @@
         inst.repair = false, inst.have_version.clear();
         if (f.empty()) { inst.folder.clear(); inst.folder_ok = 0; inst.folder_note = "Choose a folder for the game."; return; }
         // a folder that has other things in it gets a new folder of its own inside
-        bool ours = inst_has(f, "tools/setup.py") && inst_has(f, "VERSION.txt");
+        bool ours = inst_is_ours(f);
         if (!ours && (inst_is_root(f) || (is_dir(f) && !inst_empty_dir(f)))) f = join(f, "UltraInstinctTears");
         inst.folder = f;
         inst_check_folder();
@@ -265,7 +270,7 @@
             inst.folder_note = "This is where your game files are. Choose a separate folder for Ultra Instinct Tears.";
             return;
         }
-        if (inst_has(f, "tools/setup.py") && inst_has(f, "VERSION.txt")) {
+        if (inst_is_ours(f)) {
             if (file_exists(join(f, kInstMark))) {   // an install this installer started and did not finish: continue it
                 inst.folder_ok = 1, inst.fresh = true;
                 inst.folder_note = "An unfinished install is in this folder. It will pick up where it stopped.";
