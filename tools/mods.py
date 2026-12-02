@@ -851,6 +851,9 @@ By hand (the launcher reads it the same way):
 What works: RomFS mods, the ones that replace or add game files (models, textures, UI, text, actor packs).
 A mod's ResourceSizeTable (System\Resource\...rsizetable.zs) is merged with the game's and other mods' tables at start
 (Mods > Mod settings > Fit the resource size table to mods).
+HD texture packs work: the memory for the world's textures grows by the amount the pack's own heap table asks for
+(System\HeapSize\...HeapDef.byml.zs), by itself; for a pack without one, Mods > Mod settings > Extra texture memory
+for HD texture packs.
 
 Code patches (.ips, .pchtxt in a mod's exefs folder) for game version 1.4.3 are built into the game when it is rebuilt
 (About > Rebuild the game): rebuild after adding one or turning it on or off. A patch that changes the code a built-in

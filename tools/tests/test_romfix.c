@@ -84,7 +84,7 @@ int main(void) {
         uint8_t *d = malloc(n ? n : 1);
         memcpy(d, src->d, n);
         for (int f = 0; f < 1 + it % 8; f++) if (n) d[(size_t)rand() % (f % 2 && n > 512 ? 512 : n)] = (uint8_t)(f % 3 ? rand() : 0xff);
-        if (heap) romfix_heapdef(d, n, 2048, 1);
+        if (heap) romfix_heapdef(d, n, 2048, it % 2 ? 4096 : 0, 1);
         else {
             int k = romfix_sarc(d, n, &m);
             if (k > 0) { romfix_menu_bg(d, n, m, k), romfix_layouts(d, n, m, k, 21.0 / 9.0, 1); free(m); }
@@ -95,10 +95,10 @@ int main(void) {
 
     /* the HeapDef */
     Buf h = heapdef(113664, 201728);
-    CHECK(romfix_heapdef(h.d, h.n, 2048, 1) == 1);
+    CHECK(romfix_heapdef(h.d, h.n, 2048, 0, 1) == 1);
     CHECK(heap_size(h.d, 0) == 113664 + 2048 && heap_size(h.d, 1) == 201728 + 2048 && heap_size(h.d, 2) == 4096);
-    CHECK(romfix_heapdef(h.d, h.n, 2048, 1) < 0);    /* not the shipped sizes any more */
-    CHECK(romfix_heapdef(h.d, h.n, 1024, 0) == 1 && heap_size(h.d, 0) == 113664 + 3072);   /* a mod's: added on top */
+    CHECK(romfix_heapdef(h.d, h.n, 2048, 0, 1) < 0);    /* not the shipped sizes any more */
+    CHECK(romfix_heapdef(h.d, h.n, 1024, 0, 0) == 1 && heap_size(h.d, 0) == 113664 + 3072);   /* a mod's: added on top */
     free(h.d);
 
     /* the whole path, with a trained dictionary like the game's */

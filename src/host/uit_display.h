@@ -30,6 +30,12 @@ uint64_t uit_scene_budget(void);
 void uit_scene_plan(unsigned *w, unsigned *h);
 /* extra KiB for the DynamicTextureAllocatorMem and Graphics heaps (0 at the default) */
 uint64_t uit_heap_extra_kib(void);
+/* [UIT 0480] extra KiB for TextureHeap and its parent for HD texture packs: the larger of TOTK_TEX_HEAP_EXTRA_MB and
+   the growth the highest mod's HeapDef has (uit_mod_tex_heap_hook, set by src/host/fs.c), at most 4 GiB; decided once */
+uint64_t uit_tex_heap_extra_kib(void);
+uint64_t uit_tex_heap_extra_bytes(void);
+uint64_t uit_tex_heap_setting_kib(void);
+extern uint64_t (*uit_mod_tex_heap_hook)(void);
 /* [UIT 0154] TOTK_HEAP_EXTRA_MB in KiB (0 unset) */
 uint64_t uit_heap_extra_setting_kib(void);
 /* the HeapDef could not be grown (romfix.c): from now on the canvas is 1080p and the scene plan the game's own */

@@ -42,9 +42,17 @@ int romfix_layouts(uint8_t *d, size_t n, const RomfixMember *m, int nm, double a
    fields are i >= the pane count; kind 1: a pane field, 2: an animation float (pane = NULL, field = byte offset) */
 int romfix_layout_field(unsigned i, int corner, const char **layout, const char **pane, unsigned *field, float *shipped);
 extern const char *const romfix_keep_root[10];
-/* HeapDef BYML: DynamicTextureAllocatorMem and Graphics grow by extra_kib. shipped: also require 1.4.3's sizes.
-   1 done, <0 not a HeapDef this reads (or other sizes with shipped) */
-int romfix_heapdef(uint8_t *d, size_t n, uint32_t extra_kib, int shipped);
+/* HeapDef BYML: DynamicTextureAllocatorMem and Graphics grow by extra_kib; [UIT 0480] TextureHeap and its parent
+   (ROMFIX_TEX_PARENT) by tex_kib (left out, logged, when the table has no such sizes). shipped: also require 1.4.3's
+   sizes. 1 done, <0 not a HeapDef this reads (or other sizes with shipped) */
+int romfix_heapdef(uint8_t *d, size_t n, uint32_t extra_kib, uint32_t tex_kib, int shipped);
+/* [UIT 0480] the world texture heap: 1.4.3 ships 506880 KiB; HD texture packs ship a HeapDef with it grown */
+#define ROMFIX_TEX_HEAP_KIB 506880
+#define ROMFIX_TEX_PARENT "\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0\xe3\x82\xb0\xe3\x83\xa9\xe3\x83\x95\xe3\x82\xa3\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9"
+/* TextureHeap's size in KiB of a decoded HeapDef / of a HeapDef file as stored (zstd, maybe with a dictionary of
+   Pack/ZsDic.pack.zs through rd); 0: none or unreadable */
+int32_t romfix_heapdef_tex_kib(const uint8_t *d, size_t n);
+int32_t romfix_heapdef_file_tex_kib(const uint8_t *in, size_t n, RomfixRead rd);
 #ifdef __cplusplus
 }
 #endif

@@ -24,6 +24,7 @@
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 #include "romfix_fixtures.h"
+#include "heapdef_fixture.h"   /* [UIT 0480] */
 
 static char base[300];
 _Noreturn void runtime_fail(const char *m) { fprintf(stderr, "runtime_fail: %s\n", m); exit(3); }
@@ -166,6 +167,49 @@ static void c_output(void) {
     CHECK(uit_output_res(&w, &h) == 1 && w == 2560 && h == 1440);
     free(d), free(z);
 }
+/* [UIT 0480] HD texture packs: the heap names of the tables below, the pack's growth, RSDB of the content mod */
+static const char *const TEXN[] = {"DynamicTextureAllocatorMem", "Graphics", "TextureHeap", ROMFIX_TEX_PARENT, "RSDB"};
+#define TEX_GROW 3419000
+static int32_t served_heap(int which) {
+    size_t n = 0, dn = 0;
+    uint8_t *z = game_read(H_PATH, &n);
+    uint8_t *d = z ? unzs(z, n, &dn) : NULL;
+    HdBuf b = {d, dn};
+    int32_t v = d ? heapdef_n_size(&b, which) : -1;
+    free(d), free(z);
+    return v;
+}
+static void c_tex_pack_plain(void) {   /* the pack above a content mod: the content mod's table, grown */
+    CHECK(uit_tex_heap_extra_kib() == TEX_GROW);
+    CHECK(served_heap(2) == ROMFIX_TEX_HEAP_KIB + TEX_GROW && served_heap(3) == 1200000 + TEX_GROW);
+    CHECK(served_heap(4) == 77777 && served_heap(0) == 113664);
+}
+static void c_tex_pack(void) {         /* the pack alone: the game's own table, grown */
+    CHECK(uit_tex_heap_extra_kib() == TEX_GROW);
+    CHECK(served_heap(2) == ROMFIX_TEX_HEAP_KIB + TEX_GROW && served_heap(3) == 1200000 + TEX_GROW && served_heap(4) == 40000);
+}
+static void c_tex_setting(void) {      /* the setting is larger than the pack's growth: the setting's */
+    CHECK(uit_tex_heap_extra_kib() == 4096u * 1024);
+    CHECK(served_heap(2) == ROMFIX_TEX_HEAP_KIB + 4096 * 1024);
+}
+static void c_tex_none(void) {         /* mods off, no setting: nothing grows, the game's file as it is */
+    CHECK(uit_tex_heap_extra_kib() == 0 && !romfix_wants(ROMFIX_HEAPDEF));
+    size_t n = 0;
+    uint8_t *z = game_read(H_PATH, &n);
+    CHECK(z && n == game_heap.n && !memcmp(z, game_heap.d, n));
+    free(z);
+}
+static void wheap(const char *rel, const int32_t *sizes) {
+    HdBuf b = heapdef_n(5, TEXN, sizes);
+    size_t cap = ZSTD_compressBound(b.n);
+    uint8_t *z = malloc(cap);
+    size_t zn = ZSTD_compress(z, cap, b.d, b.n, 3);
+    wfile(rel, z, zn);
+    if (!strncmp(rel, "romfs/", 6)) free(game_heap.d), game_heap.d = z, game_heap.n = zn;
+    else free(z);
+    free(b.d);
+}
+
 static void c_output_refused(void) {
     unsigned w0 = 0, h0 = 0;
     CHECK(uit_output_res(&w0, &h0) == 0);              /* decided at the mount, before the game opens the file */
@@ -285,6 +329,27 @@ int main(void) {
     wfile("romfs/" ROMFIX_HEAPDEF, game_heap.d, game_heap.n);
     rmrf("romfix-cache");
     run("output-refused", "TOTK_OUTPUT_RES=2560x1440", c_output_refused);
+
+    {   /* [UIT 0480] */
+        const int32_t game[] = {113664, 201728, ROMFIX_TEX_HEAP_KIB, 1200000, 40000};
+        const int32_t pack[] = {113664, 201728, ROMFIX_TEX_HEAP_KIB + TEX_GROW, 1200000 + TEX_GROW, 40000};
+        const int32_t plain[] = {113664, 201728, ROMFIX_TEX_HEAP_KIB, 1200000, 77777};
+        wheap("romfs/" ROMFIX_HEAPDEF, game);
+        wheap("mods/Pack/romfs/" ROMFIX_HEAPDEF, pack);
+        wheap("mods/Plain/romfs/" ROMFIX_HEAPDEF, plain);
+        wfile("mods/load-order.txt", "+Pack\n+Plain\n", 13);
+        rmrf("romfix-cache");
+        run("tex-pack-plain", "", c_tex_pack_plain);
+        rmrf("romfix-cache");
+        run("tex-setting", "TOTK_TEX_HEAP_EXTRA_MB=4096", c_tex_setting);
+        run("tex-mods-off", "TOTK_MODS=0", c_tex_none);
+        rmrf("mods/Plain");
+        wfile("mods/load-order.txt", "+Pack\n", 6);
+        rmrf("romfix-cache");
+        run("tex-pack", "", c_tex_pack);
+        rmrf("mods");
+        rmrf("romfix-cache");
+    }
 
     put_rstb();
     rmrf("romfix-cache");

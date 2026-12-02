@@ -195,6 +195,37 @@ uint64_t uit_heap_extra_setting_kib(void) {
     return 0;
 }
 
+/* [UIT 0480] HD texture packs: more room in the world texture heap (TextureHeap) and the application pool. Packs made
+   for emulators with 8 GB of memory grow TextureHeap in their own HeapDef (System/HeapSize/...HeapDef.byml.zs); served
+   as it is, the game asks for room the pool does not have and runs out (the panic Blood Moon over and over, or a
+   crash at start). The growth over the shipped 506880 KiB of the highest mod's table (src/host/fs.c, through
+   uit_mod_tex_heap_hook) or TOTK_TEX_HEAP_EXTRA_MB (Mods > Mod settings), whichever is larger, at most 4 GiB. */
+uint64_t (*uit_mod_tex_heap_hook)(void);
+uint64_t uit_tex_heap_setting_kib(void) {
+    const char *e = getenv("TOTK_TEX_HEAP_EXTRA_MB");
+    if (!e || !*e || !strcmp(e, "-")) return 0;
+    char rest;
+    unsigned v;
+    if (sscanf(e, "%u%c", &v, &rest) == 1 && v <= 4096) return (uint64_t)v * 1024;
+    static int said; if (!said++) LOG("TOTK_TEX_HEAP_EXTRA_MB=%s is not 0..4096: no extra texture heap", e);
+    return 0;
+}
+uint64_t uit_tex_heap_extra_kib(void) {
+    static int done;
+    static uint64_t v;
+    if (!done) {
+        uint64_t set = uit_tex_heap_setting_kib(), mod = uit_mod_tex_heap_hook ? uit_mod_tex_heap_hook() : 0;
+        v = set > mod ? set : mod;
+        if (v > 4096ull << 10) v = 4096ull << 10;
+        done = 1;
+        if (v) LOG("texture heap +%llu MiB for HD textures (%s)", (unsigned long long)(v >> 10),
+                   mod >= set ? "a mod's HeapDef asks for it" : "TOTK_TEX_HEAP_EXTRA_MB");
+    }
+    return v;
+}
+/* the same in bytes, rounded up to 2 MiB (the application pool and the heap cap grow by this: src/host/svc.c) */
+uint64_t uit_tex_heap_extra_bytes(void) { return ((uit_tex_heap_extra_kib() << 10) + 0x1fffff) & ~0x1fffffull; }
+
 uint64_t uit_heap_extra_kib(void) {
     unsigned ow = 1920, oh = 1080, sw, sh;
     uit_output_res(&ow, &oh);
