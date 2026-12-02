@@ -48,7 +48,7 @@ GFX = ['src/gfx/nvn/hle_nvn.c', 'src/gfx/nvn/nvn_tex.c', 'src/gfx/nvn/totk_nvn_e
        'src/gfx/front_win.c', 'src/gfx/nvn/totk_vpool_win.c', 'src/gfx/backend_vk.c', 'src/gfx/vkb_tex.c', 'src/gfx/vkb_shader.c', 'src/gfx/vkb_spv.c', 'src/gfx/vkb_audit.c', 'src/gfx/vkb_copy.c', 'src/gfx/vkb_desc.c', 'src/gfx/vkb_shadow.c', 'src/gfx/vkb_ucap.c', 'src/gfx/vkb_gpuw.c', 'src/gfx/uit_prof.c', 'src/gfx/uit_frametime.c',
        'src/gfx/vkb_draw.c', 'src/gfx/tex/nvn_deswizzle.c', 'src/gfx/tex/astc.c', 'src/gfx/vkb_bc7.c',
        'src/gfx/tex/bc7.cpp', 'src/gfx/tex/bc7enc/bc7enc.cpp', 'src/gfx/tex/bc7enc/rgbcx.cpp', 'src/gfx/tex/bc7key.c',
-       'src/gfx/vkb_dlss.c', 'src/gfx/uit_camjit.c', 'src/gfx/vkb_hdr.c', 'src/gfx/vkb_hdr_spv.c', 'src/vk/dlss_sl.c',
+       'src/gfx/vkb_dlss.c', 'src/gfx/uit_camjit.c', 'src/gfx/vkb_hdr.c', 'src/gfx/vkb_hdr_spv.c', 'src/gfx/vkb_fogprobe.c', 'src/vk/dlss_sl.c',
        'src/vk/vk_fsr3.cpp',   # [UIT 0487] AMD FSR 3.1, and below the FidelityFX SDK 1.1.4 subset it drives (MIT)
        'third_party/FidelityFX/sdk/src/backends/vk/ffx_vk.cpp', 'third_party/FidelityFX/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp',
        'third_party/FidelityFX/sdk/src/shared/ffx_assert.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_object_management.cpp',

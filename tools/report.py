@@ -162,6 +162,7 @@ def main():
     if prof.is_file(): pick.append((prof, 'diag/profile.txt'))
     # [UIT 0342] the image-write watch (TOTK_WATCH_IMAGE_WRITES)
     for p in newest((ROOT / 'diag').glob('image-writes-*.txt'), 2): pick.append((p, f'diag/{p.name}'))
+    for p in newest((ROOT / 'diag').glob('fog-probe-*.txt'), 2): pick.append((p, f'diag/{p.name}'))   # [UIT 0494]
     sh = ROOT / 'data' / 'shaders'
     for p in [sh / 'ryujinx-results-new.tsv'] + newest(sh.glob('ryujinx-stderr-*.txt'), 2):
         if p.is_file(): pick.append((p, p.relative_to(ROOT).as_posix()))

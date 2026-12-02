@@ -17,6 +17,7 @@
 #include <stdatomic.h>
 #include "vkb_restart.h"   // [UIT 0158]
 #include "vkb_hdr.h"   // [UIT 0492]
+#include "vkb_fogprobe.h"   // [UIT 0494]
 #include "vkb_sampkeep.h"   // [UIT 0207]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
@@ -774,6 +775,39 @@ static void hdr_note(const vkb_shader *fs) {
                     src->d.samples > 1 || src->depth > 1)) src = NULL;
     }
     vkb_hdr_drawn(dst, src);
+}
+
+// [UIT 0494] TOTK_FOG_PROBE (vkb_fogprobe.h): a blended draw into a float colour target, read for the log only
+static void fog_note(const vkb_shader *vs, const vkb_shader *fs) {
+    const p_set_rt *rt = vkb_rt();
+    if (!fs || !rt || rt->n < 1 || !rt->color[0] || !S.has_color || !(S.color.blend_en & 1)) return;
+    vkb_image *dst = vkb_image_of(rt->color[0]);
+    if (!dst || !hdr_float(dst->format)) return;
+    vkb_fog_draw d;
+    memset(&d, 0, sizeof d);
+    d.fs_key = fs->key, d.vs_key = vs ? vs->key : NULL;
+    d.rt_serial = rt->color[0]->serial, d.rt_fmt = (uint32_t)dst->format, d.w = dst->width, d.h = dst->height;
+    if (rt->depth) {
+        vkb_image *di = vkb_image_of(rt->depth);
+        d.d_serial = rt->depth->serial, d.d_fmt = di ? (uint32_t)di->format : 0;
+    }
+    if (S.has_ds) d.dt = (uint8_t)S.ds.dt, d.dw = (uint8_t)S.ds.dw, d.df = (uint8_t)S.ds.df;
+    if (S.has_blend[0]) {
+        const blend_st *b = &S.blend[0];
+        d.src_rgb = (uint8_t)b->src_rgb, d.dst_rgb = (uint8_t)b->dst_rgb, d.eq_rgb = (uint8_t)b->eq_rgb;
+        d.src_a = (uint8_t)b->src_a, d.dst_a = (uint8_t)b->dst_a, d.eq_a = (uint8_t)b->eq_a;
+    }
+    for (int slot = 3; slot < VKB_NCBUF && d.ncb < VKB_FOG_CB; slot++) {
+        if (!(fs->cbuf_mask & (1u << slot))) continue;
+        const p_bind_buf *u = &S.ubo[1][slot - 3];
+        d.cb[d.ncb].slot = (uint8_t)slot;
+        d.cb[d.ncb].size = (uint32_t)(u->size > 65536 ? 65536 : u->size);
+        d.cb[d.ncb].p = u->addr && u->size ? (const void *)(uintptr_t)u->addr : NULL;
+        d.ncb++;
+    }
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    vkb_fog_note(&d, vkb_frame() + 1, (double)ts.tv_sec + ts.tv_nsec * 1e-9);
 }
 
 // ---------------- device-local mirrors of written storage buffers ----------------
@@ -2982,6 +3016,7 @@ void vkb_draw(const uint8_t *a, int indexed) {
     if (dl_draw(a, indexed, vkb_mt_on() ? 0 : 2)) { vkb_cnt_add(g_why[DS_UPSCALER], 1); return; }
     if (fxaa_draw()) { vkb_cnt_add(g_why[DS_UPSCALER], 1); return; }   // [UIT 0070] TOTK_GAME_FXAA=off
     if (vkb_hdr_on()) hdr_note(S.sh[1]);   // [UIT 0492]
+    if (vkb_fog_probe_on()) fog_note(S.sh[0], S.sh[1]);   // [UIT 0494] read only
     const vkb_shader *vs = S.sh[0], *fs = S.sh[1];
     if (vkb_shader_pending(vs) || vkb_shader_pending(fs)) {   // [UIT 0039] TOTK_SHADER_ASYNC: a shader still compiling
         if (async_skippable(vs, fs, indexed ? di->count : dr->count, indexed ? di->instances : dr->instances)) { vkb_shader_async_skipped(); vkb_cnt_add(g_why[DS_COMPILING], 1); if (trace) VLOG("[draw]   skipped: shader compiling (TOTK_SHADER_ASYNC)"); return; }
