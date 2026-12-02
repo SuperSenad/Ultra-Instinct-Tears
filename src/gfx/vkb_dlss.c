@@ -164,8 +164,59 @@ static int jitter_wanted(void);
 // DLSS is evaluated with non-zero motion when "camera motion" counts frames, and with jitter when "jittered" does. The
 // motion is the camera's at 20 units (dlm_motion_max), what the motion-vector pass writes for a still world.
 enum { STATUS_EVERY = 1800 };
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+// [UIT 0475] GPU time of the DLSS block (the motion vectors, DLSS, the copy to the canvas): a timestamp pair a frame in a
+// ring, read a few frames later without waiting; mean and max in the status line. (Under g_mu.)
+enum { DT_RING = 8 };
+static VkQueryPool g_dtq;
+static int g_dtq_tried;
+static uint64_t g_dt_frame[DT_RING];   // the frame the pair was recorded in (0: free)
+static unsigned g_dt_i;
+static double g_dt_sum, g_dt_max, g_dt_ns_per_tick;
+static unsigned g_dt_n;
+static void dt_collect(void) {
+    uint64_t now = vkb_frame();
+    for (unsigned k = 0; k < DT_RING; k++) {
+        if (!g_dt_frame[k] || now < g_dt_frame[k] + 4) continue;
+        uint64_t t[2];
+        VkResult r = vk.vkGetQueryPoolResults(vkc.device, g_dtq, k * 2, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT);
+        if (r == VK_NOT_READY && now < g_dt_frame[k] + 64) continue;
+        g_dt_frame[k] = 0;
+        if (r != VK_SUCCESS || t[1] <= t[0]) continue;
+        double ms = (double)(t[1] - t[0]) * g_dt_ns_per_tick / 1e6;
+        if (ms > 1000) continue;
+        g_dt_sum += ms; g_dt_n++;
+        if (ms > g_dt_max) g_dt_max = ms;
+    }
+}
+static int dt_begin(VkCommandBuffer cb) {
+    if (!g_dtq) {
+        if (g_dtq_tried++) return -1;
+        VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = DT_RING * 2};
+        if (vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_dtq) != VK_SUCCESS) { g_dtq = VK_NULL_HANDLE; return -1; }
+        g_dt_ns_per_tick = vkc.props.limits.timestampPeriod;
+    }
+    dt_collect();
+    unsigned k = g_dt_i % DT_RING;
+    if (g_dt_frame[k]) return -1;   // not read yet: this frame goes untimed
+    vk.vkCmdResetQueryPool(cb, g_dtq, k * 2, 2);
+    vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g_dtq, k * 2);
+    return (int)k;
+}
+static void dt_end(VkCommandBuffer cb, int k) {
+    if (k < 0) return;
+    vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, g_dtq, (uint32_t)k * 2 + 1);
+    g_dt_frame[k] = vkb_frame() ? vkb_frame() : 1;
+    g_dt_i++;
+}
+
 static void status_line(void) {
     if (++W.st.draws < STATUS_EVERY) return;
+    char gt[96] = "";
+    pthread_mutex_lock(&g_mu);   // [UIT 0475]
+    if (g_dt_n) snprintf(gt, sizeof gt, "; DLSS block on the GPU: mean %.2f ms, max %.2f ms (%u frames)", g_dt_sum / g_dt_n, g_dt_max, g_dt_n);
+    g_dt_sum = g_dt_max = 0; g_dt_n = 0;
+    pthread_mutex_unlock(&g_mu);
     unsigned ev = atomic_load(&g_evals), kept = 0;
     char ks[256] = "";
     size_t kl = 0;
@@ -179,9 +230,9 @@ static void status_line(void) {
     }
     DLOG("status: %u upscale draws: DLSS %u, kept %u (%s); accepted %u, jittered %u (max |j| %.2f px, %u phases, told "
          "(%.3f, %.3f), jitter %s, sign %+d); camera motion: %u frames moving, max %.1f px; history resets: start %u, gap %u, "
-         "size %u, cut %u", W.st.draws, ev - W.st.evals0, kept, kl ? ks : "-", W.st.acc, W.st.jit, W.st.jmax, W.phases,
+         "size %u, cut %u%s", W.st.draws, ev - W.st.evals0, kept, kl ? ks : "-", W.st.acc, W.st.jit, W.st.jmax, W.phases,
          W.st.rjx, W.st.rjy, jitter_wanted() ? "on" : "off (TOTK_DLSS_JITTER=0)", (int)jitter_sign(), W.st.mv_n, W.st.mvmax,
-         W.st.rs[0], W.st.rs[1], W.st.rs[2], W.st.rs[3]);
+         W.st.rs[0], W.st.rs[1], W.st.rs[2], W.st.rs[3], gt);
     W.st.evals0 = ev;
     W.st.draws = W.st.acc = W.st.jit = W.st.mv_n = 0;
     memset(W.st.rs, 0, sizeof W.st.rs);
@@ -297,7 +348,6 @@ void vkb_dl_failed(void) {   // from the recording: an evaluate failed; the walk
 // ---------------------------------------------------------------- Vulkan objects (lazily, any recording thread)
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkFormat fmt; VkImageUsageFlags usage; uint32_t w, h; } own_img;
 enum { SETS = 16 };
-static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ready;                       // 0 not tried, 1 ready, -1 failed
 static VkDescriptorSetLayout g_dsl;
 static VkPipelineLayout g_pl;
@@ -947,6 +997,7 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
     VkImageView dview = vkb_view(depth, NULL, 0, VK_IMAGE_VIEW_TYPE_2D), cview = vkb_view(color, NULL, 0, VK_IMAGE_VIEW_TYPE_2D);
     if (!dview || !cview) { pthread_mutex_unlock(&g_mu); return 0; }
     vkb_pass_end_r(PE_OTHER);
+    int dt = dt_begin(cb);   // [UIT 0475]
     // [UIT 0473] the per-draw motion: the positions buffer cleared once (the walk hands out slots from the next frame on),
     // then each frame the paired draws drawn again on the scene's depth
     int dmv = 0;
@@ -1043,6 +1094,7 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
         vk.vkCmdBlitImage(cb, g_out.img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
         vkb_image_written_by(dst, VKB_W_UPSCALE, 0);
     }
+    dt_end(cb, dt);   // [UIT 0475]
     pthread_mutex_unlock(&g_mu);
     static atomic_uint said;
     if (ok && atomic_fetch_add(&said, 1) == 0)

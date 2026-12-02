@@ -26,6 +26,7 @@
 #include "../host/hle.h"
 #include "nvn_protos.h"
 #include "nvn_count.h"
+#include "../uit_ftstats.h"   // [UIT 0475]
 #include "nvn_tex.h"
 #include "nvn_hmap.h"
 #include "nvn_mtl.h"
@@ -2924,11 +2925,18 @@ void nvn_gpu_recent(double *avg, double *p95, unsigned *n) {
 }
 static int dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
 static void tsummary(uint64_t frame) {
-    char line[1024]; size_t o = 0;
+    char line[1536]; size_t o = 0;
     for (int k = 0; k < 6; k++) {
         unsigned n = g_tn[k] < TWIN ? g_tn[k] : TWIN; if (!n) continue;
         double v[TWIN]; memcpy(v, g_tw[k], n * sizeof *v); qsort(v, n, sizeof *v, dcmp);
         o = bufcat(line, sizeof line, o, " %s p50 %.2f / p95 %.2f / max %.2f ms (%u frames);", g_tname[k], v[n / 2], v[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1], v[n - 1], n);
+    }
+    {   // [UIT 0475] the frame time's spread (uit_ftstats.h), in the order the frames came
+        unsigned n = g_tn[0] < TWIN ? g_tn[0] : TWIN, at = g_tn[0] < TWIN ? 0 : g_tn[0] % TWIN;
+        double c[TWIN];
+        for (unsigned i = 0; i < n; i++) c[i] = g_tw[0][(at + i) % TWIN];
+        uit_ftstats st = uit_ft_stats(c, n);
+        if (st.n) o = bufcat(line, sizeof line, o, " frame time stddev %.2f ms, mean change %.2f ms, 1%% low %.1f fps;", st.sd, st.mean_change, st.low1_fps);
     }
     LOG("[nvn] timing through frame %llu:%s", frame, line);
     { unsigned n = g_tn[0] < TWIN ? g_tn[0] : TWIN, over = 0; double v[TWIN];   // 帧间隔另起一行（M1 基线）：本窗口 > 16.7 ms 帧数与 p99 | frame interval gets its own line (M1 baseline): number of frames > 16.7 ms in this window and p99
