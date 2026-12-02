@@ -30,6 +30,7 @@ typedef struct AudioRenderer {
 } AudioRenderer;
 
 void audio_mixer_open(AudioRenderer *r);
+int audio_out_channels(void);   /* [UIT 0489] 2 or 6: what the game is told and the device gets (TOTK_AUDIO_CHANNELS) */
 void audio_mixer_set_running(AudioRenderer *r, int running);
 void audio_mixer_close(AudioRenderer *r);
 void audio_mixer_update_routing(AudioRenderer *r, const uint8_t *splitters, uint32_t splitter_bytes, const uint8_t *mixes, uint32_t mix_bytes, int mix_count);
