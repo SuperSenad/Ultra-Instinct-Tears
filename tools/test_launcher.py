@@ -229,7 +229,7 @@ CASES = [
     ("mods loose file", True, USER_CFG + "TOTK_ROMFS=data/romfs\n",
      "tab:4;drop:{LOOSE};waittask;title:Game file placed;ok;checkmods:Common (LayoutArchive)+,Beta+,Alpha+;"
      "checknew:Common (LayoutArchive)=0;checkplaced:Common (LayoutArchive)=UI/LayoutArchive/Common.Product.110.Nin_NX_NVN.blarc.zs;"
-     "checkplaced:Beta=;pickmod:{PCHTXT};waittask;title:Could not install;ok", None),
+     "checkplaced:Beta=;pickmod:{PCHTXT};waittask;title:Mod installed;ok", None),   # a lone .pchtxt: a code patch mod (built in at the rebuild)
     # Undo in the confirmation: controller (left to Undo, A), then keyboard; the list and load order are as before
     ("mods loose undo", True, USER_CFG + "TOTK_ROMFS=data/romfs\n",
      "tab:4;focusmod:Alpha;accept;checkmods:Beta+,Alpha-;pad;drop:{LOOSE};waittask;title:Game file placed;left;accept;waittask;"
