@@ -223,6 +223,16 @@ uint64_t mtl_done(void);   // backend_vk.c: the last submission the GPU complete
 int vkb_ucap_range(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);   // the copy of a bound uniform range
 void vkb_ucap_read(uint64_t addr, void *out, size_t n);   // CPU read of uniform memory, from the copy where there is one
 void vkb_ucap_drop(uint64_t addr, uint64_t len);
+void vkb_ucap_drop_own(uint64_t addr, uint64_t len);   // [UIT 0518] an update made an overlay: the copy only
+// [UIT 0518] uniform update overlays (backend_vk.c, vkb_ubov.h)
+int vkb_ubov_on(void);
+void vkb_ubov_foreign(uint64_t addr, uint64_t len);   // another GPU write at this position
+int vkb_ubov_pending(void);                            // this thread's overlays not yet copied into their buffers
+int vkb_ubov_pend_touch(uint64_t addr, uint64_t len);  // one of them overlaps the range
+int vkb_ubov_kind(uint64_t addr, uint64_t len);        // UBOV_NONE / UBOV_HIT / UBOV_MISS (vkb_ubov.h) at this position
+int vkb_ubov_range(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // a binding served from an overlay
+void vkb_ubov_early(void);                             // counted: a reader of pending bytes ended the pass
+int vkb_mirror_touch(uint64_t addr, uint64_t len);     // vkb_draw.c: a mirror overlaps the range
 // [UIT 0335] GPU writes to memory in the submission (inline updates, buffer copies), at this position: later CPU reads
 // (vkb_ucap_read) see their bytes. Several recording threads: the walk notes them (recording threads are ignored)
 void vkb_ucap_note_write(uint64_t dst, uint64_t n, const void *data);

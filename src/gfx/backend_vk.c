@@ -143,6 +143,7 @@ static void pool_gone_tag(uintptr_t a, uintptr_t b);
 static void dead_reap(uint64_t done);
 static void pass_end(void);
 static void pass_end_why(int why);
+static void ubov_sub_begin(void);   // [UIT 0518]
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);
 static uint64_t gpu_ticks(void) { return runtime_now_ns() * 12 / 625; }   // the Switch's 19.2 MHz counter
 
@@ -2171,6 +2172,7 @@ void mtl_sub_begin(void) {
         g_slot_wait_ns += runtime_now_ns() - t0;
     }
     g_cur = pick;
+    ubov_sub_begin();   // [UIT 0518]
     nvn_dirty_epoch_begin();   // write-watch scans: once per range in this submission (nvn_dirty_win.c)
     vkb_slot_reset(pick);   // its previous submission is complete: upload memory and descriptors are free
     vkb_mt_slot_reset(pick);
@@ -2307,6 +2309,7 @@ void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n) {
     }
     if (g_ok != 1 || !n) { if (g_ok != 1 && n) memmove((void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n); return; }
     pass_end_why(PE_COPY);
+    vkb_ubov_foreign(dst, n);   // [UIT 0518]
     vkb_mirrors_evict(src, n);   // ranges that straddle a mirror: game memory first
     vkb_mirrors_evict(dst, n);
     vkb_pool_use(src, n, 0);
@@ -2340,6 +2343,77 @@ void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n) {
     full_barrier(cb);
 }
 
+// ---- [UIT 0518] uniform update overlays (vkb_ubov.h: the rules; totk-pc-recomp's TOTK_UB_OVERLAY, MIT, see NOTICE)
+#include "vkb_ubov.h"
+static ubov_list g_ubov;                 // this submission's overlays (written by the walk or the one recording thread)
+static __thread ubov_pend t_ubov_pend;   // overlays this thread has not copied into their buffers yet
+static __thread int t_ubov_flushing;
+static vkb_cnt g_ubov_made, g_ubov_old, g_ubov_bound, g_ubov_copies, g_ubov_batches, g_ubov_early;
+static __thread int t_pro_depth;
+int vkb_ubov_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_VK_UB_OVERLAY");
+        on = !(e && e[0] == '0' && !e[1]);
+        VLOG("[UIT 0518] uniform updates: %s", on ? "written next to the pass, which goes on; copied into their buffers at its next end (TOTK_VK_UB_OVERLAY=0: as before)"
+                                                 : "each ends the pass (TOTK_VK_UB_OVERLAY=0)");
+    }
+    return on;
+}
+static void ubov_sub_begin(void) { ubov_reset(&g_ubov); ubov_pend_clear(&t_ubov_pend); }
+// The overlay of an update (the walk, or the one recording thread): its bytes in this slot's upload memory.
+static int ubov_make(uint64_t dst, uint64_t n, const uint8_t *data) {
+    if (!vkb_ubov_on() || g_ok != 1 || !n || n > 65536 || ((dst | n) & 3)) return -1;
+    if (atomic_load_explicit(&g_ubov.n, memory_order_relaxed) >= UBOV_MAX) return -1;
+    VkBuffer b; VkDeviceSize o;
+    uint64_t lead = dst & 255;   // the same offset within 256 bytes as the game's address: bindings keep their alignment
+    uint8_t *m = vkb_ring_alloc(lead + n, 256, &b, &o);
+    memcpy(m + lead, data, n);
+    return ubov_add(&g_ubov, dst, n, vkb_seq(), (uint64_t)(uintptr_t)b, o + lead);
+}
+void vkb_ubov_foreign(uint64_t addr, uint64_t len) {   // another GPU write (vkb_ucap_drop, and the old ways below)
+    if (vkb_mt_recording() || !len) return;   // with several threads the walk notes them
+    ubov_foreign(&g_ubov, addr, len, vkb_seq());
+}
+int vkb_ubov_pending(void) { return t_ubov_pend.n; }
+int vkb_ubov_pend_touch(uint64_t addr, uint64_t len) { return ubov_pend_overlap(&t_ubov_pend, &g_ubov, addr, len); }
+int vkb_ubov_kind(uint64_t addr, uint64_t len) {
+    if (!vkb_ubov_on()) return UBOV_NONE;
+    return ubov_find(&g_ubov, addr, len, vkb_seq(), NULL);
+}
+int vkb_ubov_range(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {   // a binding the overlays serve
+    if (!vkb_ubov_on()) return 0;
+    int k;
+    if (ubov_find(&g_ubov, addr, len, vkb_seq(), &k) != UBOV_HIT) return 0;
+    *buf = (VkBuffer)(uintptr_t)g_ubov.e[k].buf;
+    *off = g_ubov.e[k].off + (addr - g_ubov.e[k].lo);
+    vkb_cnt_add(g_ubov_bound, 1);
+    return 1;
+}
+// Outside a pass: this thread's pending overlays into their buffers (what the update did before, later).
+static void ubov_flush(void) {
+    if (!t_ubov_pend.n || t_ubov_flushing || t_pro_depth || g_ok != 1) return;
+    t_ubov_flushing = 1;
+    VkCommandBuffer cb = vkb_cmd();
+    int barrier = 0;
+    for (int i = 0; i < t_ubov_pend.n; i++) {
+        const ubov_ent *e = &g_ubov.e[t_ubov_pend.ent[i]];
+        uint64_t dst = e->lo, n = e->hi - e->lo;
+        vkb_mirrors_evict(dst, n);
+        vkb_pool_use(dst, n, 1);
+        VkBuffer db; VkDeviceSize off;
+        if (!vkb_gpu_addr(dst, n, &db, &off)) continue;   // as before: not in a pool, nothing to write
+        if (!barrier++) full_barrier(cb);
+        VkBufferCopy r = {e->off, off, n};
+        vk.vkCmdCopyBuffer(cb, (VkBuffer)(uintptr_t)e->buf, db, 1, &r);
+        vkb_cnt_add(g_ubov_copies, 1);
+    }
+    if (barrier) { full_barrier(cb); vkb_cnt_add(g_ubov_batches, 1); }
+    ubov_pend_clear(&t_ubov_pend);
+    t_ubov_flushing = 0;
+}
+void vkb_ubov_early(void) { vkb_cnt_add(g_ubov_early, 1); }   // vkb_draw.c: a reader of pending bytes ended the pass
+
 static void update_buffer(uint64_t dst, uint64_t n, const uint8_t *data) {
     vkb_ucap_note_write(dst, n, data);   // [UIT 0335] (one recording thread; with several the walk did)
     if (watched(dst, n)) {
@@ -2352,6 +2426,14 @@ static void update_buffer(uint64_t dst, uint64_t n, const uint8_t *data) {
     }
     if (g_ok != 1) { memcpy((void *)(uintptr_t)dst, data, n); return; }
     if (!n) return;
+    if (vkb_ubov_on() && t_ubov_pend.n < UBOV_PEND) {   // [UIT 0518]
+        int k = -1;
+        if (vkb_mt_recording()) k = ubov_at(&g_ubov, vkb_seq(), dst, n);   // made by the walk
+        else if (!vkb_mirror_touch(dst, n) && (k = ubov_make(dst, n, data)) >= 0) vkb_ucap_drop_own(dst, n);
+        if (k >= 0 && ubov_pend_add(&t_ubov_pend, &g_ubov, k)) { vkb_cnt_add(g_ubov_made, 1); return; }
+    }
+    vkb_cnt_add(g_ubov_old, 1);
+    vkb_ubov_foreign(dst, n);   // [UIT 0518] later bindings of these bytes no longer come from an older overlay
     pass_end_why(PE_UPDATE);
     vkb_mirrors_evict(dst, n);
     vkb_pool_use(dst, n, 1);
@@ -2704,6 +2786,7 @@ static void pass_end_why(int why) {
     pass_end();
     g_bm_owed = 0;
     if (owed) full_barrier(vkb_cmd());   // [UIT 0478] the merged barrier, now outside the pass
+    ubov_flush();   // [UIT 0518] the uniform updates the pass kept, into their buffers
     // [UIT 0478] what may write outside a pass next leaves no clean full barrier behind (the ends that only change
     // targets, sampled targets, image layouts or bring pools up to date with their own barriers keep it)
     if (why != PE_SET_RT && why != PE_FEEDBACK && why != PE_IMAGES && why != PE_SHADOW && why != PE_BARRIER) g_bm_cb = VK_NULL_HANDLE;
@@ -3157,6 +3240,16 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                 prev[k] = ended;
             }
             if (at) VLOG("passes ended per frame by:%s", line);
+            if (vkb_ubov_on()) {   // [UIT 0518]
+                static uint64_t pu[6];
+                uint64_t u[6] = {vkb_cnt_sum(g_ubov_made), vkb_cnt_sum(g_ubov_old), vkb_cnt_sum(g_ubov_bound), vkb_cnt_sum(g_ubov_copies),
+                                 vkb_cnt_sum(g_ubov_batches), vkb_cnt_sum(g_ubov_early)};
+                VLOG("per frame: [UIT 0518] uniform updates %.1f kept the pass (overlays), %.1f ended it as before; bindings read from an "
+                     "overlay %.1f; copied into their buffers %.1f in %.1f batches; passes ended early for a draw reading pending bytes %.1f",
+                     (double)(u[0] - pu[0]) / f, (double)(u[1] - pu[1]) / f, (double)(u[2] - pu[2]) / f, (double)(u[3] - pu[3]) / f,
+                     (double)(u[4] - pu[4]) / f, (double)(u[5] - pu[5]) / f);
+                memcpy(pu, u, sizeof pu);
+            }
             if (barrier_merge_on()) {   // [UIT 0478]
                 static uint64_t pm0, pk[4];
                 uint64_t m = vkb_cnt_sum(g_bm_merged), k[4];
@@ -3614,7 +3707,6 @@ static VkCommandBuffer g_pro_cb;
 static vkb_trk g_pro_trk;
 static __thread VkCommandBuffer t_pro_cb;
 static __thread vkb_trk *t_pro_trk;
-static __thread int t_pro_depth;
 // command buffers per slot and recording thread; [VKB_MAXREC]: the prologue's, the moves' and the end's
 typedef struct { VkCommandPool pool; VkCommandBuffer *cb; int n, used; } wpool_t;
 static wpool_t g_wp[SLOTS][VKB_MAXREC + 1];
@@ -3949,7 +4041,11 @@ static void walk_command(uint32_t op, const uint8_t *a) {
         if (n) { vkb_ucap_note_copy(sr, d, n); vkb_ucap_drop(d, n); }
         break;
     }
-    case OP_UPDATE_UB: { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, a + 8, 8); if (n) { vkb_ucap_note_write(d, n, a + 16); vkb_ucap_drop(d, n); } break; }
+    case OP_UPDATE_UB: {   // [UIT 0518] an overlay when it can be one (the chunk's thread finds it by position), else as before
+        uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, a + 8, 8);
+        if (n) { vkb_ucap_note_write(d, n, a + 16); if (ubov_make(d, n, a + 16) >= 0) vkb_ucap_drop_own(d, n); else vkb_ucap_drop(d, n); }
+        break;
+    }
     case OP_COPY_T2B: { uint64_t ad, len; if (vkb_copy_t2b_range((const p_copy_b2t *)a, &ad, &len)) vkb_ucap_drop(ad, len); break; }
     case OP_COPY_STRIDE: vkb_copy_stride(((const p_copy_stride *)a)->stride); break;
     case OP_SET_RT: memcpy(&g_rt, a, sizeof g_rt); break;

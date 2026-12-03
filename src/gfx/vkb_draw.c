@@ -18,6 +18,7 @@
 #include "vkb_restart.h"   // [UIT 0158]
 #include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_fogprobe.h"   // [UIT 0494]
+#include "vkb_ubov.h"   // [UIT 0518]
 #include "vkb_sampkeep.h"   // [UIT 0207]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
@@ -868,6 +869,10 @@ static const mirror_t *mirror_find(uint64_t addr, uint64_t len) {   // the mirro
     int k = mirror_first(addr);
     return k < g_nmir && addr >= g_mir[k].addr && addr + len <= g_mir[k].addr + g_mir[k].size ? &g_mir[k] : NULL;
 }
+int vkb_mirror_touch(uint64_t addr, uint64_t len) {   // [UIT 0518]
+    int k = mirror_first(addr);
+    return k < g_nmir && g_mir[k].addr < addr + len;
+}
 static int mirrors_straddle(uint64_t addr, uint64_t len) {   // a mirror overlaps [addr, addr+len) without holding it
     int k = mirror_first(addr);
     return k < g_nmir && g_mir[k].addr < addr + len && !(addr >= g_mir[k].addr && addr + len <= g_mir[k].addr + g_mir[k].size);
@@ -926,6 +931,9 @@ static VkDescriptorBufferInfo guest_range(uint64_t addr, uint64_t size, VkDevice
     VkDeviceSize off;
     t_gr_copy = 0;
     if (addr && size) vkb_iwb_buf_read(addr, size);   // [UIT 0155] (the capture path does not reach vkb_gpu_addr)
+    if (addr && size && vkb_ubov_range(addr, size, &buf, &off)) {   // [UIT 0518] a uniform update the pass kept
+        if (!(off % align)) return (VkDescriptorBufferInfo){buf, off, size};
+    }
     if (addr && size && vkb_ucap_range(addr, size, &buf, &off) && !(off % align)) {   // contents as of the submit call (stores dropped it)
         t_gr_copy = 1;
         return (VkDescriptorBufferInfo){buf, off, size};
@@ -2950,6 +2958,25 @@ static void async_note_targets(void) {   // after a draw's pass began: its targe
     if (rt->depth) note_target(rt->depth, f);
 }
 
+// [UIT 0518] whether the draw reads or writes bytes of this thread's pending uniform updates other than through a
+// binding the overlay serves whole (vkb_ubov.h): then they go into their buffers first
+static int ubov_reads(const vkb_shader *sh, int stage) {
+    for (int slot = 3; slot < VKB_NCBUF; slot++) {
+        if (!(sh->cbuf_mask & (1u << slot))) continue;
+        uint64_t a = S.ubo[stage][slot - 3].addr, n = S.ubo[stage][slot - 3].size > 65536 ? 65536 : S.ubo[stage][slot - 3].size;
+        if (a && n && vkb_ubov_pend_touch(a, n) && vkb_ubov_kind(a, n) != UBOV_HIT) return 1;
+    }
+    for (int i = 0; i < sh->nsbuf; i++) {
+        uint64_t a, n;
+        sbuf_range(sh, stage, i, &a, &n);
+        if (a && n && vkb_ubov_pend_touch(a, n) && (sh->sbuf[i].write || vkb_ubov_kind(a, n) != UBOV_HIT)) return 1;
+    }
+    return 0;
+}
+static int ubov_reads_fixed(int indexed, const p_draw_idx *di) {
+    for (uint32_t vb = 0; vb < 16; vb++) if (S.vbuf[vb].address && vkb_ubov_pend_touch(S.vbuf[vb].address, S.vbuf[vb].size)) return 1;
+    return indexed && di->ibuf && vkb_ubov_pend_touch(di->ibuf, (uint64_t)di->count * (di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4));
+}
 void vkb_draw(const uint8_t *a, int indexed) {
     big_init();
     fixed_buffers();
@@ -3076,6 +3103,10 @@ void vkb_draw(const uint8_t *a, int indexed) {
                         VLOG("[stores]   %s c%d %#llx+%llu", st ? "fs" : "vs", slot, (unsigned long long)S.ubo[st][slot - 3].addr, (unsigned long long)S.ubo[st][slot - 3].size);
             }
         }
+    }
+    if (vkb_ubov_pending() && (ubov_reads(vs, 0) || (fs && ubov_reads(fs, 1)) || ubov_reads_fixed(indexed, di))) {
+        vkb_ubov_early();   // [UIT 0518] it reads bytes of an update the pass kept: into their buffer first
+        vkb_pass_end_r(PE_UPDATE);
     }
     feedback_scan(vs, fs);
     if (vkb_in_pass() && vkb_pass_fb() != g_fb) vkb_pass_end_r(PE_FEEDBACK);   // [temporary] a pass per change of sampled targets

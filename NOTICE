@@ -9,6 +9,9 @@ totk-pc-recomp (MIT License, Copyright (c) 2026 Valiantsin Dzerakh)
   - tools/lifter/jt_symbolic.py: the static jump-table resolver (from recomp/jumptables.py), adapted.
   - tools/lifter/vlocals.py and the RT_VLOCALS part of src/runtime/simd.h: V registers in C locals (from
     recomp/vlocals.py and runtime/simd.h), adapted.
+  - src/gfx/vkb_ubov.h and its use in src/gfx/backend_vk.c and vkb_draw.c: uniform updates inside a render pass
+    kept as overlays and copied at the next pass end (after runtime/vk_exec_draw.c TOTK_UB_OVERLAY and
+    TOTK_UB_OVERLAY_OUT, and the flush in runtime/vk_exec.c), written anew for several recording threads.
   - Ideas without copied code: the callee-saved registers kept across calls (UIT 0512) and dynamic resolution on
     by default (UIT 0514).
   Full license text: tools/lifter/LICENSE-totk-pc-recomp
