@@ -2475,7 +2475,7 @@ int vkb_ready(void) { return g_ok == 1; }
 // timestamps serialise the GPU and inflate small draws. The report names each pass by its targets, draws and first
 // fragment shader, sorted by time (development).
 enum { PP_MAX = 4096 };
-typedef struct { uint32_t w, h, ncolor, fmt0, depth, draws; uint64_t draws0; char key[16]; } pp_info;
+typedef struct { uint32_t w, h, ncolor, fmt0, depth, draws; uint64_t draws0; char key[16]; uint32_t gap[PPG_N]; } pp_info;   // gap: [UIT 0519] recorded before it
 static VkQueryPool g_ppq;
 static pp_info g_pp[PP_MAX];
 static int g_ppn, g_pp_done, g_pp_open = -1;
@@ -2488,6 +2488,19 @@ static long long pp_frame(void) {
     static long long at = -1;
     if (at < 0) at = ppc_parse(getenv("TOTK_GPU_PASSPROF"), &g_pp_count);
     return at;
+}
+// [UIT 0519] what was recorded between passes: counted from the end of the last one (the op being read when a pass ends
+// is the one that ended it, so it belongs to the gap after it)
+static __thread int g_cur_op = -1;
+static uint64_t g_pp_mark[PPG_N];
+static int g_pp_marked;
+static void pp_counts(uint64_t v[PPG_N]) {
+    v[PPG_BARRIERS] = vkb_cnt_sum(g_n_barriers);
+    v[PPG_LAYOUTS] = vkb_cnt_sum(g_n_img_barriers);
+    v[PPG_DISPATCHES] = g_op_count[OP_DISPATCH];
+    v[PPG_UPDATES] = g_op_count[OP_UPDATE_UB];
+    v[PPG_COPIES] = g_op_count[OP_COPY_B2B] + g_op_count[OP_COPY_B2T] + g_op_count[OP_COPY_T2B] + g_op_count[OP_COPY_T2T];
+    v[PPG_CLEARS] = g_op_count[OP_CLEAR_TEX];
 }
 static int pp_on(void) {
     long long f = pp_frame();
@@ -2513,6 +2526,11 @@ static void pp_begin(VkCommandBuffer cb, VkExtent2D ext) {
     p->fmt0 = g_rt.n > 0 && g_rt.color[0] ? (uint32_t)g_rt.color[0]->d.format : 0;
     p->depth = g_rt.depth ? (uint32_t)g_rt.depth->d.format : 0;
     p->draws0 = vkb_draw_count();
+    if (g_ppn && g_pp_marked) {   // [UIT 0519] the gap before it (none before the frame's first pass)
+        uint64_t v[PPG_N];
+        pp_counts(v);
+        for (int j = 0; j < PPG_N; j++) p->gap[j] = (uint32_t)(v[j] - g_pp_mark[j]);
+    }
     vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g_ppq, (uint32_t)(2 * g_ppn));
     g_pp_open = g_ppn++;
 }
@@ -2521,6 +2539,12 @@ static void pp_end(VkCommandBuffer cb) {
     g_pp[g_pp_open].draws = (uint32_t)(vkb_draw_count() - g_pp[g_pp_open].draws0);
     vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, g_ppq, (uint32_t)(2 * g_pp_open + 1));
     g_pp_open = -1;
+    pp_counts(g_pp_mark);   // [UIT 0519] the op that ended the pass is recorded after this: it goes to the next gap
+    if (g_cur_op == OP_DISPATCH) g_pp_mark[PPG_DISPATCHES]--;
+    else if (g_cur_op == OP_UPDATE_UB) g_pp_mark[PPG_UPDATES]--;
+    else if (g_cur_op == OP_COPY_B2B || g_cur_op == OP_COPY_B2T || g_cur_op == OP_COPY_T2B || g_cur_op == OP_COPY_T2T) g_pp_mark[PPG_COPIES]--;
+    else if (g_cur_op == OP_CLEAR_TEX) g_pp_mark[PPG_CLEARS]--;
+    g_pp_marked = 1;
 }
 static int pp_cmp(const void *a, const void *b) {
     double x = ((const double *)a)[0], y = ((const double *)b)[0];
@@ -2542,6 +2566,12 @@ static void pp_compare(void) {   // [UIT 0497] after the last frame of a run of 
     VLOG("pass profile: slowest present %llu (%.2f ms, %u passes) against the median present %llu (%.2f ms, %u passes): "
          "%+.2f ms; the kinds of pass that took longer:", (unsigned long long)sf->frame, sf->span, sf->passes,
          (unsigned long long)mf->frame, mf->span, mf->passes, sf->span - mf->span);
+    {   // [UIT 0519] the time between passes, and what was recorded there, in both
+        char a[256], b[256];
+        ppc_gap_fmt(a, sizeof a, sf->gap_c);
+        ppc_gap_fmt(b, sizeof b, mf->gap_c);
+        VLOG("  between passes: slowest %.3f ms (%s), median %.3f ms (%s)", sf->gap_ms, a, mf->gap_ms, b);
+    }
     ppc_delta d[20];
     int n = ppc_diff(sf, mf, d, 20);
     for (int k = 0; k < n; k++)
@@ -2566,6 +2596,19 @@ static void pp_report(void) {   // at a present after the frame: wait for the GP
         inpass += row[i][0];
         if (i && ts[2 * i] > ts[2 * i - 1]) gaps += (double)(ts[2 * i] - ts[2 * i - 1]) * per;
     }
+    ppc_gap *gl = malloc(sizeof *gl * (size_t)g_ppn), top[8];   // [UIT 0519] the gaps and what was recorded in them
+    int ntop = 0;
+    double gms = 0;
+    uint32_t gtot[PPG_N] = {0};
+    if (gl) {
+        for (int i = 1; i < g_ppn; i++) {
+            gl[i - 1].ms = ts[2 * i] > ts[2 * i - 1] ? (double)(ts[2 * i] - ts[2 * i - 1]) * per : 0;
+            gl[i - 1].pass = i;
+            memcpy(gl[i - 1].c, g_pp[i].gap, sizeof gl[0].c);
+        }
+        ntop = ppc_gap_top(gl, g_ppn - 1, top, 8, &gms, gtot);
+        free(gl);
+    }
     double span = (double)(ts[2 * g_ppn - 1] - ts[0]) * per;
     VLOG("pass profile of present %llu: %d passes, %.2f ms in passes, %.2f ms between them, %.2f ms first to last",
          (unsigned long long)frame, g_ppn, inpass, gaps, span);
@@ -2574,6 +2617,7 @@ static void pp_report(void) {   // at a present after the frame: wait for the GP
         ppc_frame *pf = g_ppf && g_pp_nf < g_pp_count ? calloc(1, sizeof *pf) : NULL;
         if (pf) {
             pf->frame = frame; pf->span = span;
+            pf->gap_ms = gms; memcpy(pf->gap_c, gtot, sizeof gtot);   // [UIT 0519]
             for (int i = 0; i < g_ppn; i++) {
                 const pp_info *p = &g_pp[i];
                 char label[96];
@@ -2590,8 +2634,19 @@ static void pp_report(void) {   // at a present after the frame: wait for the GP
         VLOG("  %7.3f ms  pass %4d  %ux%u  %u colour (fmt %#x) depth %#x  %u draws  fs %s", row[k][0], (int)row[k][1], p->w, p->h,
              p->ncolor, p->fmt0, p->depth, p->draws, p->key[0] ? p->key : "-");
     }
+    {   // [UIT 0519]
+        char cb[256];
+        ppc_gap_fmt(cb, sizeof cb, gtot);
+        VLOG("  between passes %.3f ms: %s; the longest gaps:", gms, cb);
+        for (int k = 0; k < ntop && k < (g_pp_count > 1 ? 5 : 8); k++) {
+            const pp_info *a = &g_pp[top[k].pass - 1], *b = &g_pp[top[k].pass];
+            ppc_gap_fmt(cb, sizeof cb, top[k].c);
+            VLOG("  %7.3f ms  before pass %4d (%ux%u fs %s, after %ux%u fs %s): %s", top[k].ms, top[k].pass, b->w, b->h,
+                 b->key[0] ? b->key : "-", a->w, a->h, a->key[0] ? a->key : "-", cb);
+        }
+    }
     free(ts); free(row);
-    g_ppn = 0; g_pp_cur = 0;
+    g_ppn = 0; g_pp_cur = 0; g_pp_marked = 0;
     if (!last && vkb_frame() < (uint64_t)pp_frame() + (uint64_t)g_pp_count) vk.vkResetQueryPool(vkc.device, g_ppq, 0, PP_MAX);
     else {
         g_pp_done = 1;
@@ -3419,6 +3474,7 @@ static int exec_ops(const uint8_t *p, int depth, int mode, int hidx, const mt_ch
         t_seq++;
         const uint8_t *a = p + 8;
         if (mode != EX_CHUNK) g_op_count[h.op]++;
+        g_cur_op = (int)h.op;   // [UIT 0519] (the pass profile runs with one recording thread)
         if (mode == EX_WALK) {
             if (h.op == OP_END) return 0;
             if (h.op == OP_JUMP) { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }

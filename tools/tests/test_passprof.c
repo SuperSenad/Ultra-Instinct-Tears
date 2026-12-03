@@ -58,6 +58,25 @@ int main(void) {
     for (int i = 0; i < PPC_GROUPS + 10; i++) ppc_add(&big, (uint64_t)i + 1, 1.0, 1, "x");
     CHECK(big.ngroups == PPC_GROUPS && big.passes == PPC_GROUPS + 10);
     CHECK(big.g[PPC_GROUPS - 1].passes == 11 && near(big.inpass, PPC_GROUPS + 10.0));
+    // [UIT 0519] the longest gaps, their sum and counts, and the counts line
+    {
+        ppc_gap g[6] = {{0.10, 1, {2, 1, 0, 0, 0, 0}}, {0.50, 2, {4, 2, 1, 0, 0, 0}}, {0.05, 3, {1, 0, 0, 1, 0, 0}},
+                        {0.50, 4, {3, 3, 0, 0, 1, 0}}, {0.00, 5, {0}}, {0.30, 6, {1, 1, 0, 0, 0, 2}}};
+        ppc_gap top[3];
+        double ms;
+        uint32_t tot[PPG_N];
+        int m = ppc_gap_top(g, 6, top, 3, &ms, tot);
+        CHECK(m == 3 && top[0].pass == 2 && top[1].pass == 4 && top[2].pass == 6);   // ties: the earlier pass first
+        CHECK(near(ms, 1.45) && tot[PPG_BARRIERS] == 11 && tot[PPG_LAYOUTS] == 7 && tot[PPG_DISPATCHES] == 1 && tot[PPG_UPDATES] == 1
+              && tot[PPG_COPIES] == 1 && tot[PPG_CLEARS] == 2);
+        CHECK(ppc_gap_top(g, 2, top, 3, &ms, tot) == 2 && top[0].pass == 2 && top[1].pass == 1);
+        CHECK(ppc_gap_top(g, 0, top, 3, &ms, tot) == 0 && ms == 0 && tot[PPG_BARRIERS] == 0);
+        char b[256];
+        ppc_gap_fmt(b, sizeof b, g[1].c);
+        CHECK(!strcmp(b, "4 barriers, 2 image layout changes, 1 dispatches"));
+        ppc_gap_fmt(b, sizeof b, g[4].c);
+        CHECK(!strcmp(b, "nothing recorded"));
+    }
     printf("%s: %d checks, %d failed\n", bad ? "FAIL" : "ok", checks, bad);
     return bad != 0;
 }

@@ -12,10 +12,16 @@
 enum { PPC_GROUPS = 512, PPC_FRAMES_MAX = 64 };
 
 typedef struct { uint64_t key; double ms; uint32_t passes, draws; char label[96]; } ppc_group;
+// [UIT 0519] what the GPU was given between two passes (the gap before a pass): counted while recording
+enum { PPG_BARRIERS, PPG_LAYOUTS, PPG_DISPATCHES, PPG_UPDATES, PPG_COPIES, PPG_CLEARS, PPG_N };
+static const char *const ppg_name[PPG_N] = {"barriers", "image layout changes", "dispatches", "uniform updates", "copies", "texture clears"};
+typedef struct { double ms; int pass; uint32_t c[PPG_N]; } ppc_gap;
 typedef struct {
     uint64_t frame;
     double span, inpass;   // ms first to last timestamp; ms inside passes
     uint32_t passes, ngroups;
+    double gap_ms;         // [UIT 0519] ms between passes, and what was recorded there
+    uint32_t gap_c[PPG_N];
     ppc_group g[PPC_GROUPS];
 } ppc_frame;
 typedef struct { const ppc_group *slow; double base_ms, delta; uint32_t base_passes; } ppc_delta;
@@ -105,3 +111,33 @@ static inline long long ppc_parse(const char *e, int *count) {
     }
     return f;
 }
+
+// [UIT 0519] the k longest gaps (longest first) into out; their sum and counts into *ms / tot. Returns how many.
+static int ppc_gap_cmp(const void *a, const void *b) {
+    double x = ((const ppc_gap *)a)->ms, y = ((const ppc_gap *)b)->ms;
+    if (x != y) return x < y ? 1 : -1;
+    return ((const ppc_gap *)a)->pass - ((const ppc_gap *)b)->pass;
+}
+static inline int ppc_gap_top(const ppc_gap *g, int n, ppc_gap *out, int k, double *ms, uint32_t tot[PPG_N]) {
+    *ms = 0;
+    for (int j = 0; j < PPG_N; j++) tot[j] = 0;
+    for (int i = 0; i < n; i++) { *ms += g[i].ms; for (int j = 0; j < PPG_N; j++) tot[j] += g[i].c[j]; }
+    int m = 0;
+    for (int i = 0; i < n; i++) {   // insertion into the top k
+        if (m < k) out[m++] = g[i];
+        else if (ppc_gap_cmp(&g[i], &out[m - 1]) < 0) out[m - 1] = g[i];
+        else continue;
+        for (int j = m - 1; j > 0 && ppc_gap_cmp(&out[j], &out[j - 1]) < 0; j--) { ppc_gap t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+    }
+    return m;
+}
+// "N barriers, M image layout changes, ..." (the non-zero counts) into b
+static inline int ppc_gap_fmt(char *b, size_t n, const uint32_t c[PPG_N]) {
+    int o = 0;
+    b[0] = 0;
+    for (int j = 0; j < PPG_N; j++)
+        if (c[j] && o < (int)n) o += snprintf(b + o, n - (size_t)o, "%s%u %s", o ? ", " : "", c[j], ppg_name[j]);
+    if (!o) o = snprintf(b, n, "nothing recorded");
+    return o;
+}
+
