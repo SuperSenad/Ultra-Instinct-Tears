@@ -145,7 +145,10 @@ def main():
     # lift-scan-words.txt, which is never added) and what the game's shadow-size check saw
     for n in ('ultrainstincttears.cfg', 'VERSION.txt', 'VERSION', 'launcher-crash.txt', 'data/setup.json',
               'data/generated/lift-scan.txt', 'data/generated/lift-features.ini', 'diag/lift-probe.txt',
-              'diag/lift-confirm.txt', 'diag/amiibo.txt'):   # [UIT 0180] the amiibo reader and cheat, every run
+              'diag/lift-confirm.txt', 'diag/amiibo.txt',   # [UIT 0180] the amiibo reader and cheat, every run
+              # [UIT 0517] each module's translation log (tools/gen_game.py): jump tables resolved, functions left
+              # with every instruction a label (their files are built -O0), V registers in locals; counts and names only
+              'data/generated/main.log', 'data/generated/subsdk0.log', 'data/generated/sdk.log'):
         if (ROOT / n).is_file(): pick.append((ROOT / n, n))
     # [UIT 0259] the log of a run started without the launcher (UltraInstinctTears.exe by double-click), next to the exe
     # [UIT 0445] how setup built the game files that are normally -O0 and the split functions' fast parts (names and levels)
