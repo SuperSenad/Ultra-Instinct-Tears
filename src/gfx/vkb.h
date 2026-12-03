@@ -24,7 +24,7 @@ uint32_t vkb_pass_fb(void);   // the current pass's feedback targets
 uint64_t vkb_pass_serial(void);   // changes with every pass begun
 void vkb_pass_end(void);
 enum { PE_OTHER, PE_SET_RT, PE_BARRIER, PE_COPY, PE_UPDATE, PE_CLEAR_TEX, PE_SUBMIT, PE_STORES, PE_SNAP, PE_FEEDBACK, PE_IMAGES,
-       PE_MIRROR, PE_DISPATCH, PE_TEXCOPY, PE_SHADOW, PE_COUNT };   // why a pass ended (counted, the per-frame log line)
+       PE_MIRROR, PE_DISPATCH, PE_TEXCOPY, PE_SHADOW, PE_UB_EARLY /* [UIT 0520] a draw reads a kept update */, PE_COUNT };   // why a pass ended (counted, the per-frame log line)
 void vkb_pass_end_r(int why);
 int vkb_stores_take(void);
 int vkb_scissor(VkRect2D *r);
@@ -232,6 +232,11 @@ int vkb_ubov_pend_touch(uint64_t addr, uint64_t len);  // one of them overlaps t
 int vkb_ubov_kind(uint64_t addr, uint64_t len);        // UBOV_NONE / UBOV_HIT / UBOV_MISS (vkb_ubov.h) at this position
 int vkb_ubov_range(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // a binding served from an overlay
 void vkb_ubov_early(void);                             // counted: a reader of pending bytes ended the pass
+// [UIT 0520] CPU time of the overlay work (the periodic report): a tick, and the time since t0 to one of UBT_*
+enum { UBT_READS, UBT_LOOKUP, UBT_FLUSH, UBT_MAKE, UBT_FOREIGN, UBT_N };
+int vkb_ubt_sample(int what);                          // counts the call; whether to time it (every call; every 16th of UBT_READS, UBT_LOOKUP)
+uint64_t vkb_ubt_tick(void);
+void vkb_ubt_add(int what, uint64_t t0);
 int vkb_mirror_touch(uint64_t addr, uint64_t len);     // vkb_draw.c: a mirror overlaps the range
 // [UIT 0335] GPU writes to memory in the submission (inline updates, buffer copies), at this position: later CPU reads
 // (vkb_ucap_read) see their bytes. Several recording threads: the walk notes them (recording threads are ignored)

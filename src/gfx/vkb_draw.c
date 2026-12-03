@@ -3104,9 +3104,14 @@ void vkb_draw(const uint8_t *a, int indexed) {
             }
         }
     }
-    if (vkb_ubov_pending() && (ubov_reads(vs, 0) || (fs && ubov_reads(fs, 1)) || ubov_reads_fixed(indexed, di))) {
-        vkb_ubov_early();   // [UIT 0518] it reads bytes of an update the pass kept: into their buffer first
-        vkb_pass_end_r(PE_UPDATE);
+    if (vkb_ubov_pending()) {
+        uint64_t t0 = vkb_ubt_sample(UBT_READS) ? vkb_ubt_tick() : 0;   // [UIT 0520]
+        int reads = ubov_reads(vs, 0) || (fs && ubov_reads(fs, 1)) || ubov_reads_fixed(indexed, di);
+        if (t0) vkb_ubt_add(UBT_READS, t0);
+        if (reads) {
+            vkb_ubov_early();   // [UIT 0518] it reads bytes of an update the pass kept: into their buffer first
+            vkb_pass_end_r(PE_UB_EARLY);   // [UIT 0520] its own reason: the clean full barrier stays (vkb_bmerge.h)
+        }
     }
     feedback_scan(vs, fs);
     if (vkb_in_pass() && vkb_pass_fb() != g_fb) vkb_pass_end_r(PE_FEEDBACK);   // [temporary] a pass per change of sampled targets

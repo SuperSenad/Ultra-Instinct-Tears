@@ -157,3 +157,16 @@ static inline int ubov_pend_overlap(const ubov_pend *p, const ubov_list *L, uint
     for (int i = 0; i < p->n; i++) if (ubov_overlaps(L->e[p->ent[i]].lo, L->e[p->ent[i]].hi, a, a + sz)) return 1;
     return 0;
 }
+// [UIT 0520] Whether pending entry i needs no copy: a later pending entry covers it whole, so its bytes end up as that
+// one's (the copies run in order, and nothing else writes pending bytes before they are copied: a reader or writer of
+// them copies them first). Looked for in short lists only (UBOV_COVER_MAX), else every one is copied.
+enum { UBOV_COVER_MAX = 64 };
+static inline int ubov_pend_covered(const ubov_pend *p, const ubov_list *L, int i) {
+    if (p->n > UBOV_COVER_MAX) return 0;
+    const ubov_ent *e = &L->e[p->ent[i]];
+    for (int j = i + 1; j < p->n; j++) {
+        const ubov_ent *o = &L->e[p->ent[j]];
+        if (o->lo <= e->lo && e->hi <= o->hi) return 1;
+    }
+    return 0;
+}

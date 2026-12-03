@@ -92,8 +92,20 @@ static void ref_run(void) {
 }
 // the recording thread state
 static ubov_pend P;
+// [UIT 0520] the copies left out (a later pending update covers them whole), as backend_vk.c ubov_flush; and a wrong
+// rule (a later one only overlapping) that the replay must catch
+static long covered;
+static int broken_cover(const ubov_pend *p, const ubov_list *L, int i) {
+    for (int j = i + 1; j < p->n; j++)
+        if (ubov_overlaps(L->e[p->ent[j]].lo, L->e[p->ent[j]].hi, L->e[p->ent[i]].lo, L->e[p->ent[i]].hi)) return 1;
+    return 0;
+}
+static int (*cover)(const ubov_pend *, const ubov_list *, int) = ubov_pend_covered;
 static void flush(int ch) {
-    for (int i = 0; i < P.n; i++) gput(ch, (gcmd){G_COPYOV, 0, 0, 0, P.ent[i], -1});
+    for (int i = 0; i < P.n; i++) {
+        if (cover(&P, &L, i)) { covered++; continue; }
+        gput(ch, (gcmd){G_COPYOV, 0, 0, 0, P.ent[i], -1});
+    }
     ubov_pend_clear(&P);
 }
 // writer side (the walk, or the one thread): an update made an overlay?
@@ -191,6 +203,9 @@ static int run(int n, int mt, int dense, const char *what) {
     }
     gpu_run(nch);
     int bad = 0;
+    if (memcmp(pool, ref_pool, SPAN)) {   // [UIT 0520] and memory after the submission
+        if (bad++ < 5) fprintf(stderr, "%s: memory after the submission differs\n", what);
+    }
     for (int i = 0; i < nops; i++)
         if ((ops[i].op == O_BIND || ops[i].op == O_SREAD) && ref_seen[i] != new_seen[i]) {
             if (bad++ < 5) fprintf(stderr, "%s: op %d (%s %#llx+%llu) differs\n", what, i, ops[i].op == O_BIND ? "bind" : "sread",
@@ -238,7 +253,28 @@ int main(void) {
         if (before != UBOV_MAX) { fprintf(stderr, "full lists: %u overlays, not %d\n", before, UBOV_MAX); fails++; }
     }
     heavy = 0;
+    // [UIT 0520] the wrong cover rule must be caught (reads or memory differ) in some runs
+    {
+        long keep = covered;
+        int caught = 0;
+        cover = broken_cover;
+        for (int r = 0; r < 40; r++) caught += run(200 + (int)(rnd() % 4000), r & 1, r % 4 == 3, "broken cover rule (expected to differ)") != 0;
+        cover = ubov_pend_covered;
+        covered = keep;
+        if (!caught) { fprintf(stderr, "a cover rule that only needs an overlap was not caught\n"); fails++; }
+        printf("test_ubov: broken cover rule caught in %d of 40 runs (expected: some)\n", caught);
+    }
+    {   // unit: covered only by a later one that holds it whole
+        ubov_reset(&L); ubov_pend_clear(&P);
+        int a = ubov_add(&L, 0x1000, 256, 1, 0, 0), b = ubov_add(&L, 0x1040, 64, 2, 0, 0), c = ubov_add(&L, 0x1000, 512, 3, 0, 0);
+        int d = ubov_add(&L, 0x2000, 64, 4, 0, 0), e = ubov_add(&L, 0x2020, 64, 5, 0, 0);
+        ubov_pend_add(&P, &L, a); ubov_pend_add(&P, &L, b); ubov_pend_add(&P, &L, c); ubov_pend_add(&P, &L, d); ubov_pend_add(&P, &L, e);
+        if (!ubov_pend_covered(&P, &L, 0) || !ubov_pend_covered(&P, &L, 1) || ubov_pend_covered(&P, &L, 2) || ubov_pend_covered(&P, &L, 3)
+            || ubov_pend_covered(&P, &L, 4)) { fprintf(stderr, "cover rule\n"); fails++; }
+        ubov_pend_clear(&P);
+    }
     printf("test_ubov: %d runs; updates that ended a pass: old way %ld, overlays %ld (%ld updates kept the pass, %ld bindings "
-           "served from overlays); %s\n", runs, upd_pass_ends_old, upd_pass_ends_new, made, served, fails ? "FAILED" : "all ok");
+           "served from overlays, %ld copies left out as covered); %s\n", runs, upd_pass_ends_old, upd_pass_ends_new, made, served, covered,
+           fails ? "FAILED" : "all ok");
     return fails != 0;
 }
