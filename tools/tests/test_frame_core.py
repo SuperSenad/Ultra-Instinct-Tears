@@ -30,7 +30,7 @@ check('__attribute__((weak)) int plat_thread_frame(void) { return 0; }' in nvn, 
 pc = win[win.find('int plat_thread_pcores(void) {'):]
 pc = pc[:pc.find('\n}\n')]
 check('g_rids' in pc and 'g_nr' in pc, 'plat_thread_pcores: the shared set when split')
-check('[TOTK_FRAME_CORE]' in (ROOT / 'launcher/settings.ini').read_text(), 'launcher key')
+check('TOTK_FRAME_CORE = - |' in (ROOT / 'launcher/fixed-settings.ini').read_text(), 'fixed setting: on as the code has it (UIT 0513)')
 if a >= 0 and b > a:
     with tempfile.TemporaryDirectory() as d:
         src = pathlib.Path(d) / 'ptf.c'

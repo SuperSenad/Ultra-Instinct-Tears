@@ -48,7 +48,8 @@ try:
     os.environ['TOTK_LIFT_SPLIT_HUGE'] = '0'
     check(setup.lift_options().get('TOTK_LIFT_SPLIT_HUGE') == '0', 'the environment\'s 0 wins over the default')
     del os.environ['TOTK_LIFT_SPLIT_HUGE']
-    check(setup.lift_options().get('TOTK_LIFT_REGCACHE') is None, 'other lift options stay unset when not set (old stamps kept)')
+    check(setup.lift_options().get('TOTK_ROWCACHE') is None and setup.lift_options().get('TOTK_LIFT_RESTRICT_ALL') is None,
+          'lift options without a default stay unset when not set (old stamps kept)')
     # the record
     for text, want in (('TOTK_FPS=60\n', '1'), ('TOTK_LIFT_SPLIT_HUGE=0\n', '0')):
         cfg.write_text(text)

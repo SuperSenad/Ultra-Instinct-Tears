@@ -74,7 +74,16 @@ const char *uit_cfg_path(void) { return g_cfg_path; }
 #include "uit_defaults.h"
 #else
 static const char *const uit_default_env[][2] = {{0, 0}};   /* (a build without tools/build_game.py) */
+static const char *const uit_fixed_keys[] = {0};
 #endif
+/* [UIT 0513] A setting the launcher no longer shows (launcher/fixed-settings.ini): its line in an older
+   ultrainstincttears.cfg is ignored, so every install runs the fixed value (the environment still sets it). */
+static int g_fixed_skipped;
+static inline int fixed_key(const char *k) {
+    for (int i = 0; uit_fixed_keys[i]; i++)
+        if (!strcmp(k, uit_fixed_keys[i])) return 1;
+    return 0;
+}
 static void apply_default_env(void) {
     int n = 0;
     char said[1024];
@@ -86,6 +95,8 @@ static void apply_default_env(void) {
         n++;
         if (o + 48 < sizeof said) o += (size_t)snprintf(said + o, sizeof said - o, "%s%s=%s", o ? " " : "", uit_default_env[i][0] + 5, uit_default_env[i][1]);
     }
+    if (g_fixed_skipped)
+        fprintf(stderr, "[totk] [UIT 0513] %d line(s) in ultrainstincttears.cfg for settings that are now fixed were ignored\n", g_fixed_skipped);
     if (n) fprintf(stderr, "[totk] [UIT 0511] %d default(s) from the launcher's settings (not in ultrainstincttears.cfg): %s\n", n, said);
 }
 static const char *default_exefs(void) {
@@ -114,6 +125,7 @@ static const char *default_exefs(void) {
                 {"romfs", "TOTK_ROMFS"}, {"shaders", "TOTK_SHADER_DIR"}, {"textures", "TOTK_BC7_DIR"},
                 {"saves", "TOTK_PROFILE_DIR"}, {"fonts", "TOTK_SHARED_FONTS"}};
             if (!strcmp(line, "exefs")) snprintf(g_exefs, sizeof g_exefs, "%s", eq + 1), exefs = g_exefs;
+            else if (!strncmp(line, "TOTK_", 5) && fixed_key(line)) g_fixed_skipped++;   // [UIT 0513]
             else if (!strncmp(line, "TOTK_", 5)) setenv(line, eq + 1, 0);
             else
                 for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++)

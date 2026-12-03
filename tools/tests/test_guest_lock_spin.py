@@ -38,12 +38,12 @@ tw = (ROOT / 'src/host/thr_wait.h').read_text()
 check('#define TW_RELOCK(m) g_relock(m)' in thr and 'static void g_relock(pthread_mutex_t *m) { if (m == &G) g_lock();' in thr
       and '    TW_RELOCK(m);\n    return rc;' in tw and tw.count('pthread_mutex_lock(m)') == 1,
       'WaitOnAddress path takes G back with g_lock (TW_RELOCK)')
-ini = (ROOT / 'launcher/settings.ini').read_text()
-check('[TOTK_GUEST_LOCK_SPIN]' in ini, 'launcher key')
+ini = (ROOT / 'launcher/fixed-settings.ini').read_text()   # [UIT 0513] fixed: the code's own default
+check('TOTK_GUEST_LOCK_SPIN = - |' in ini, 'fixed setting')
 # [UIT 0361] the yield looks at the core waiters without G only to skip the lock; with waiters it takes G as before
 check("if (yield_fast_on() && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))" in thr
-      and "                g_lock();   // Horizon yield" in thr and '[TOTK_SCHED_YIELD_FAST]' in ini and '[TOTK_SCHED_DEFER_WAKE]' in ini,
-      '[UIT 0361] yield fast path and its launcher keys')
+      and "                g_lock();   // Horizon yield" in thr and 'TOTK_SCHED_YIELD_FAST = - |' in ini and 'TOTK_SCHED_DEFER_WAKE = - |' in ini,
+      '[UIT 0361] yield fast path and its fixed settings')
 
 HEAD = r'''
 #define _GNU_SOURCE

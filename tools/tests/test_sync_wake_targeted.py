@@ -45,7 +45,7 @@ check('wake_sync_waiters(t);' in thr, 'thread exit passes the thread')
 check('if (w->wkind == 4) wake(w, -1)' not in thr, 'no wake-everyone loop left')
 check('t->whs = hs;' in thr and 't->whs = NULL;' in thr, 'whs set and cleared around WaitSynchronization')
 ini = (ROOT / 'launcher/settings.ini').read_text()
-check('[TOTK_SYNC_WAKE_TARGETED]' in ini, 'launcher key')
+check('TOTK_SYNC_WAKE_TARGETED = - |' in (ROOT / 'launcher/fixed-settings.ini').read_text(), 'fixed setting (UIT 0513)')
 
 HEAD = r'''
 #include <stdint.h>

@@ -18,16 +18,22 @@ import setup  # noqa: E402
 t = pathlib.Path(tempfile.mkdtemp(prefix='uit-rebuild-'))
 r0 = t / 'rec'; (r0 / 'launcher').mkdir(parents=True)
 shutil.copy(HERE / 'launcher/settings.ini', r0 / 'launcher/settings.ini')
-(r0 / 'ultrainstincttears.cfg').write_text('TOTK_FPS=60\nTOTK_LIFT_SPLIT_HUGE=1\nTOTK_LIFT_ZSTD=0\n')
+shutil.copy(HERE / 'launcher/fixed-settings.ini', r0 / 'launcher/fixed-settings.ini')
+(r0 / 'ultrainstincttears.cfg').write_text('TOTK_FPS=60\nTOTK_LIFT_SPLIT_HUGE=0\nTOTK_LIFT_ZSTD=0\n')
 keys = setup.rebuild_keys(r0)
-check('TOTK_LIFT_SPLIT_HUGE' in keys and 'TOTK_SETUP_O0_TRY' in keys and 'TOTK_ROWCACHE' in keys, 'record: lift, compile and row cache keys are rebuild keys')
+check('TOTK_LIFT_SPLIT_HUGE' in keys and 'TOTK_SETUP_O0_TRY' not in keys and 'TOTK_ROWCACHE' not in keys,
+      'record: the build setting the launcher shows is a rebuild key; fixed ones (UIT 0513) are not')
 check('TOTK_FPS' not in keys and 'TOTK_SETUP_REWARM' not in keys, 'record: game-start and warm-up settings are not')
-os.environ.pop('TOTK_LIFT_REGCACHE', None); os.environ['TOTK_ROWCACHE'] = '1'
+os.environ.pop('TOTK_LIFT_REGCACHE', None)
 setup.write_built_settings(r0)
-del os.environ['TOTK_ROWCACHE']
 rec = dict(l.split('=', 1) for l in (r0 / 'data/built-settings.txt').read_text().splitlines() if l and not l.startswith('#'))
-check(rec.get('TOTK_LIFT_SPLIT_HUGE') == '1' and rec.get('TOTK_LIFT_ZSTD') == '0', 'record: values from the settings file')
-check(rec.get('TOTK_LIFT_REGCACHE') == '' and rec.get('TOTK_ROWCACHE') == '1', 'record: unset is empty, the environment wins')
+check(rec.get('TOTK_LIFT_SPLIT_HUGE') == '0', 'record: values from the settings file')
+check('TOTK_LIFT_ZSTD' not in rec and 'TOTK_LIFT_REGCACHE' not in rec, 'record: fixed settings (and their old lines) are not recorded')
+os.environ['TOTK_LIFT_SPLIT_HUGE'] = '1'
+setup.write_built_settings(r0)
+del os.environ['TOTK_LIFT_SPLIT_HUGE']
+rec = dict(l.split('=', 1) for l in (r0 / 'data/built-settings.txt').read_text().splitlines() if l and not l.startswith('#'))
+check(rec.get('TOTK_LIFT_SPLIT_HUGE') == '1', 'record: the environment wins')
 check(set(rec) == set(keys) and not (r0 / 'data/built-settings.txt.new').exists(), 'record: every rebuild key, written in one go')
 
 # update.py rebuild on a fake folder

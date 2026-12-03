@@ -57,18 +57,17 @@ CASES = [
     # Performance > Stutter (the old Stutter tab) and the shadow-verify diagnostic in Advanced
     ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:6;tab:0", ["# shaders"]),
     ("shadow verify", True, USER_CFG, "jump:TOTK_VK_SHADOW_VERIFY;accept;check:TOTK_VK_SHADOW_VERIFY=60;jump:TOTK_VK_SHADOW_VERIFY_MIB;reset;check:TOTK_VK_SHADOW_VERIFY_MIB=-", None),
-    ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_POOL_FASTPATH;check:TOTK_VK_POOL_FASTPATH=-;accept;check:TOTK_VK_POOL_FASTPATH=0;accept;check:TOTK_VK_POOL_FASTPATH=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=0;accept;check:TOTK_VK_PCORES=-", None),   # [UIT 0511] on by default
-    ("async submit", True, USER_CFG, "jump:TOTK_VK_ASYNC_SUBMIT;check:TOTK_VK_ASYNC_SUBMIT=-;accept;check:TOTK_VK_ASYNC_SUBMIT=0;"
-     "accept;check:TOTK_VK_ASYNC_SUBMIT=-", None),
+    ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_BARRIER_MERGE;check:TOTK_VK_BARRIER_MERGE=-;accept;check:TOTK_VK_BARRIER_MERGE=0;accept;check:TOTK_VK_BARRIER_MERGE=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=0;accept;check:TOTK_VK_PCORES=-", None),   # [UIT 0511] on by default
+    ("frame ahead", True, USER_CFG, "jump:TOTK_FRAME_AHEAD;check:TOTK_FRAME_AHEAD=-;accept;check:TOTK_FRAME_AHEAD=0;"
+     "accept;check:TOTK_FRAME_AHEAD=-", None),
     ("thread mmcss", True, USER_CFG, "jump:TOTK_THREAD_MMCSS;check:TOTK_THREAD_MMCSS=-;accept;check:TOTK_THREAD_MMCSS=0;accept;check:TOTK_THREAD_MMCSS=-", None),   # [UIT native-1031, 0511: on by default]
-    ("copy token async", True, USER_CFG, "jump:TOTK_COPY_TOKEN_ASYNC;check:TOTK_COPY_TOKEN_ASYNC=-;accept;check:TOTK_COPY_TOKEN_ASYNC=1;accept;check:TOTK_COPY_TOKEN_ASYNC=-", None),   # [UIT native-1031]
     ("memory log", True, USER_CFG, "jump:TOTK_VK_MEMLOG;check:TOTK_VK_MEMLOG=-;accept;check:TOTK_VK_MEMLOG=1;accept;check:TOTK_VK_MEMLOG=-", None),   # [UIT native-1031]
     ("shader early", True, USER_CFG, "jump:TOTK_SHADER_EARLY;check:TOTK_SHADER_EARLY=-;accept;check:TOTK_SHADER_EARLY=1;accept;check:TOTK_SHADER_EARLY=-", None),   # [UIT native-1031]
-    ("shader bin bg", True, USER_CFG, "jump:TOTK_SHADER_BINARY_CACHE;check:TOTK_SHADER_BINARY_CACHE=-;jump:TOTK_SHADER_BIN_BG;check:TOTK_SHADER_BIN_BG=-;accept;check:TOTK_SHADER_BIN_BG=0;accept;check:TOTK_SHADER_BIN_BG=-", None),   # [UIT native-1031]
+    ("shader bin bg", True, USER_CFG, "jump:TOTK_SHADER_BINARY_CACHE;check:TOTK_SHADER_BINARY_CACHE=-;jump:TOTK_SHADER_WARM_YIELD;check:TOTK_SHADER_WARM_YIELD=-;accept;check:TOTK_SHADER_WARM_YIELD=0;accept;check:TOTK_SHADER_WARM_YIELD=-", None),   # [UIT native-1031]
     ("dlss mv probe", True, USER_CFG, "jump:TOTK_DLSS_MV_PROBE;check:TOTK_DLSS_MV_PROBE=-;accept;check:TOTK_DLSS_MV_PROBE=1;"
      "accept;check:TOTK_DLSS_MV_PROBE=-;check:TOTK_DLSS_DEBUG_MV=-;check:TOTK_UPSCALER=dlss", None),
     # 0065-0069: menu background fix (on by default), output resolution / aspect, filtering, present, frame step
-    ("menu bg fix", True, USER_CFG, "jump:TOTK_MENU_BG_FIX;check:TOTK_MENU_BG_FIX=-;accept;check:TOTK_MENU_BG_FIX=0;accept;check:TOTK_MENU_BG_FIX=-", None),
+    ("texture streaming", True, USER_CFG, "jump:TOTK_TEX_ASYNC;check:TOTK_TEX_ASYNC=-;accept;check:TOTK_TEX_ASYNC=0;accept;check:TOTK_TEX_ASYNC=-", None),
     ("output res", True, USER_CFG, "jump:TOTK_OUTPUT_RES;check:TOTK_OUTPUT_RES=-;accept;check:TOTK_OUTPUT_RES=display;accept;check:TOTK_OUTPUT_RES=1440p;reset;check:TOTK_OUTPUT_RES=-", None),
     ("aspect", True, USER_CFG, "jump:TOTK_ASPECT;accept;check:TOTK_ASPECT=21x9;jump:TOTK_ASPECT_HUD;accept;check:TOTK_ASPECT_HUD=center", None),
     ("aniso present", True, USER_CFG, "jump:TOTK_ANISO;accept;check:TOTK_ANISO=2;jump:TOTK_PRESENT_MODE;accept;check:TOTK_PRESENT_MODE=mailbox;"
@@ -77,14 +76,13 @@ CASES = [
     # [UIT 0070] Graphics > Detail and pop-in: greyed out (accept does nothing) unless data/generated/lift-features.ini
     # says the build-time scan found that code; Game's own FXAA and the shadow-size check work in any build
     ("lift none", True, USER_CFG, "jump:TOTK_QUALITY_REDUCTION;accept;check:TOTK_QUALITY_REDUCTION=-;jump:TOTK_LOD_IMPROVE;accept;"
-     "check:TOTK_LOD_IMPROVE=-;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=-;jump:TOTK_GAME_FXAA;accept;check:TOTK_GAME_FXAA=off;"
-     "jump:TOTK_LIFT_PROBE;check:TOTK_LIFT_PROBE=-;accept;check:TOTK_LIFT_PROBE=0;each", None),
+     "check:TOTK_LOD_IMPROVE=-;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=-;jump:TOTK_GAME_FXAA;accept;check:TOTK_GAME_FXAA=off;each", None),
     ("lift found", True, USER_CFG, "jump:TOTK_QUALITY_REDUCTION;accept;check:TOTK_QUALITY_REDUCTION=off;jump:TOTK_LOD_IMPROVE;accept;"
      "check:TOTK_LOD_IMPROVE=1;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=512;reset;check:TOTK_SHADOW_RES=-;each", None),
     ("lift some", True, USER_CFG, "jump:TOTK_QUALITY_REDUCTION;accept;check:TOTK_QUALITY_REDUCTION=off;jump:TOTK_LOD_IMPROVE;accept;"
      "check:TOTK_LOD_IMPROVE=-;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=-", None),
     ("hitch options", True, USER_CFG, "jump:TOTK_SHADER_BINARY_CACHE;check:TOTK_SHADER_BINARY_CACHE=-;accept;check:TOTK_SHADER_BINARY_CACHE=1;accept;check:TOTK_SHADER_BINARY_CACHE=-;jump:TOTK_VK_PRESYNC_SUBS;check:TOTK_VK_PRESYNC_SUBS=-", None),
-    ("merge3", True, USER_CFG, "jump:TOTK_VK_WB_MERGE3;check:TOTK_VK_WB_MERGE3=-;accept;check:TOTK_VK_WB_MERGE3=0;reset;check:TOTK_VK_WB_MERGE3=-", None),
+    ("async shaders reset", True, USER_CFG, "jump:TOTK_SHADER_ASYNC;check:TOTK_SHADER_ASYNC=-;accept;check:TOTK_SHADER_ASYNC=0;reset;check:TOTK_SHADER_ASYNC=-", None),
     # About > Install update / Report a problem: the real tools/update.py and report.py, a stand-in tools/setup.py
     ("update none", True, USER_CFG, "press:update;waittask;title:No update package found;cancel;title:", None),
     ("update install", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;bodyhas:It takes longer.;bodyhas:put back either way;ok;waittask;title:Update installed;ok;check:TOTK_FPS=60", None),
@@ -112,11 +110,15 @@ CASES = [
     # differs from what the game was built with (data/built-settings.txt) and clears when set back; Play asks; About >
     # Rebuild the game runs the real tools/update.py rebuild (a stand-in tools/setup.py) on the update screen
     ("rebuild notice", True, USER_CFG, "checkrebuild:0;checknotice:0;jump:TOTK_LIFT_SPLIT_HUGE;accept;check:TOTK_LIFT_SPLIT_HUGE=0;"
-     "checkrebuild:1;checknotice:1;checkflash:This change needs the game to be rebuilt;jump:TOTK_LIFT_ZSTD;accept;check:TOTK_LIFT_ZSTD=0;"
-     "checkrebuild:2;gamerunning:1;checknotice:0;gamerunning:0;checknotice:1;accept;check:TOTK_LIFT_ZSTD=-;checkrebuild:1;"
-     "jump:TOTK_LIFT_SPLIT_HUGE;accept;check:TOTK_LIFT_SPLIT_HUGE=-;checkrebuild:0;checknotice:0;checkflash:no rebuild needed;"
-     "jump:TOTK_FPS;reset;checkrebuild:0;jump:TOTK_SETUP_O0_TRY;accept;checkrebuild:1;save;reload;checkrebuild:1;"
+     "checkrebuild:1;checknotice:1;checkflash:This change needs the game to be rebuilt;gamerunning:1;checknotice:0;gamerunning:0;"
+     "checknotice:1;accept;check:TOTK_LIFT_SPLIT_HUGE=-;checkrebuild:0;checknotice:0;checkflash:no rebuild needed;"
+     "jump:TOTK_FPS;reset;checkrebuild:0;jump:TOTK_LIFT_SPLIT_HUGE;accept;checkrebuild:1;save;reload;checkrebuild:1;"
      "press:reset;ok;checkrebuild:0;checknotice:0", ["# shaders"]),
+    # [UIT 0513] an older settings file with lines for settings the launcher no longer shows (launcher/fixed-settings.ini):
+    # it opens, edits and saves as usual and keeps those lines as they were (the game and setup ignore them)
+    ("fixed settings kept", True, USER_CFG + "TOTK_LIFT_REGCACHE=0\nTOTK_UNCAPPED=1\nTOTK_VK_POOL_FASTPATH=0\n",
+     "jump:TOTK_FPS;reset;check:TOTK_FPS=-;save;reload;check:TOTK_LIFT_REGCACHE=0;check:TOTK_UNCAPPED=1;check:TOTK_VK_POOL_FASTPATH=0;"
+     "checkrebuild:0;checknotice:0", None),
     ("rebuild hand edit", True, USER_CFG + "TOTK_LIFT_SPLIT_HUGE=on\nTOTK_LIFT_ZSTD=1\n", "checkrebuild:0;checknotice:0;"
      "jump:TOTK_LIFT_SPLIT_HUGE;accept;check:TOTK_LIFT_SPLIT_HUGE=0;checkrebuild:1;checknotice:1", None),   # "on" for a flag the build had as 1, ZSTD=1 (not off) for the default: no notice; [UIT 0447] Off is written as 0
     ("rebuild no record", True, USER_CFG, "jump:TOTK_LIFT_SPLIT_HUGE;accept;checkrebuild:0;checknotice:0;checknoflash:rebuilt;"
@@ -132,8 +134,7 @@ CASES = [
      "bodyhas:Your game is back to how it was.;checkrebuild:1;checknotice:1;ok", None),
     ("rebuild play", True, USER_CFG, "jump:TOTK_LIFT_SPLIT_HUGE;accept;press:play;title:Some changes need the game to be rebuilt;"
      "bodyhas:Optimize the big functions with unresolved jumps only takes effect after the game is rebuilt;bodyhas:About > Rebuild the game;"
-     "alt;title:Could not start the game;ok;press:play;title:Could not start the game;ok;jump:TOTK_LIFT_ZSTD;accept;press:play;title:Some changes need the game to be rebuilt;"
-     "bodyhas: and ;bodyhas:only take effect;cancel;title:", None),
+     "alt;title:Could not start the game;ok;press:play;title:Could not start the game;ok", None),
     ("rebuild play now", True, USER_CFG, "jump:TOTK_LIFT_SPLIT_HUGE;accept;press:play;title:Some changes need the game to be rebuilt;"
      "ok;waittask;title:Game rebuilt;cancel;checkrebuild:0;press:play;title:Could not start the game;ok", None),
     ("rebuild play unchanged", True, USER_CFG, "press:play;title:Could not start the game;ok", None),
@@ -257,7 +258,7 @@ CASES = [
      "padbtn:right;check:TOTK_FPS=120;padbtn:b;checkfocus:search;padbtn:a;checkfocus:osk;padbtn:b;checkfocus:search;"
      "padbtn:b;checkquery:-;padbtn:b;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:3", None),
     ("search other tabs", True, USER_CFG,
-     "tab:1;search:clock;checkrows:-;checkfocus:button:Show 4 matches in Performance;accept;checktab:2;checkquery:clock;"
+     "tab:1;search:clock;checkrows:-;checkfocus:button:Show 3 matches in Performance;accept;checktab:2;checkquery:clock;"
      "checkfocus:TOTK_REALTIME;tab:1;checkquery:clock", None),
     ("mods search", True, USER_CFG,
      "tab:4;checkmods:Beta+,Alpha+;search:beta;checkrows:mod:Beta;focusmod:Beta;moddown;grab;checkmods:Beta+,Alpha+;accept;"
@@ -296,7 +297,7 @@ CASES = [
     # runs (gamerunning:1 makes the launcher behave as while the game runs; nothing is started)
     ("applies tags", True, USER_CFG, "checkapplies:TOTK_FPS=live;checkapplies:TOTK_BG_FPS=live;checkapplies:TOTK_FSR=live;"
      "checkapplies:TOTK_PAD_A=live;checkapplies:TOTK_FREE_CORES=restart;checkapplies:TOTK_DLSS_MODE=restart;checkapplies:exefs=restart;"
-     "checkapplies:TOTK_LIFT_REGCACHE=setup;checkapplies:TOTK_LAUNCHER_PYTHON=launcher;tab:2;search:frame rate in the background;checkrows:TOTK_BG_FPS", None),
+     "checkapplies:TOTK_LIFT_SPLIT_HUGE=setup;checkapplies:TOTK_LAUNCHER_PYTHON=launcher;tab:2;search:frame rate in the background;checkrows:TOTK_BG_FPS", None),
     ("change while the game runs", True, USER_CFG, "gamerunning:1;tab:2;jump:TOTK_FREE_CORES;right;checkflash:Takes effect after restarting the game;"
      "check:TOTK_FREE_CORES=1;jump:TOTK_BG_FPS;right;checkflash:the in-game overlay changes it now;check:TOTK_BG_FPS=60;"
      "play;checkflash:already running;gamerunning:0;jump:TOTK_FREE_CORES;right;checknoflash:restarting", ["# shaders"]),

@@ -48,7 +48,7 @@ try:
     check(setup.lift_options().get('TOTK_LIFT_REGCACHE') == '1', 'existing install whose cfg lacks the line: on')
     cfg.write_text('TOTK_LIFT_REGCACHE=0\nTOTK_LIFT_RESTRICT=-\n')
     o = setup.lift_options()
-    check(o.get('TOTK_LIFT_REGCACHE') == '0', "the player's Off (0) is kept")
+    check(o.get('TOTK_LIFT_REGCACHE') == '1', "[UIT 0513] an older file's Off (0) for a fixed setting is ignored")
     check(o.get('TOTK_LIFT_RESTRICT') == '1', '"-" is the default (on)')
     os.environ['TOTK_LIFT_FPCR_HOST'] = '0'
     check(setup.lift_options().get('TOTK_LIFT_FPCR_HOST') == '0', "the environment's 0 wins")
@@ -56,14 +56,20 @@ try:
     cfg.write_text('')
     check(setup.setting_or_default('TOTK_SETUP_O0_TRY') == '1', 'setup: Try to optimize the unoptimized game files is on by default')
     cfg.write_text('TOTK_SETUP_O0_TRY=0\n')
-    check(setup.setting_or_default('TOTK_SETUP_O0_TRY') == '0', "setup: its Off is kept")
+    check(setup.setting_or_default('TOTK_SETUP_O0_TRY') == '1', "[UIT 0513] setup: an older file's Off for it is ignored (fixed)")
+    os.environ['TOTK_SETUP_O0_TRY'] = '0'
+    check(setup.setting_or_default('TOTK_SETUP_O0_TRY') == '0', "setup: the environment's 0 still wins")
+    del os.environ['TOTK_SETUP_O0_TRY']
+    cfg.write_text('TOTK_LIFT_SPLIT_HUGE=0\n')
+    check(setup.lift_options().get('TOTK_LIFT_SPLIT_HUGE') == '0', "a setting the launcher still shows: the player's Off (0) is kept")
     # the build record: the values the build used (so the launcher offers no rebuild for a default)
     (t / 'launcher').mkdir()
     shutil.copy(ROOT / 'launcher' / 'settings.ini', t / 'launcher' / 'settings.ini')
+    shutil.copy(ROOT / 'launcher' / 'fixed-settings.ini', t / 'launcher' / 'fixed-settings.ini')
     cfg.write_text('')
     setup.write_built_settings(t)
     rec = dict(l.split('=', 1) for l in (t / 'data' / setup.BUILT_SETTINGS).read_text().splitlines() if '=' in l and not l.startswith('#'))
-    check(rec.get('TOTK_LIFT_REGCACHE') == '1' and rec.get('TOTK_SETUP_O0_TRY') == '1', f'built-settings.txt records the defaults ({rec.get("TOTK_LIFT_REGCACHE")!r})')
+    check(rec.get('TOTK_LIFT_SPLIT_HUGE') == '1' and 'TOTK_LIFT_REGCACHE' not in rec, f'built-settings.txt records the defaults of the shown settings only ({rec})')
     # a lift stamp of an old install (without the options) differs from the new one, so the next setup run translates again
     old = 'TOTK_LIFT_ABI_FLAGS=1,TOTK_LIFT_NO_ENTRY_CHECK=1,TOTK_LIFT_SPLIT_HUGE=1'
     new = ','.join(f'{k}={v}' for k, v in sorted(setup.lift_options().items()))
@@ -75,7 +81,13 @@ finally:
     shutil.rmtree(t, ignore_errors=True)
 
 # the game's table: valid C, every implied key, and boot.c's rule (set only when not set)
-h = uit_defaults.header(imp)
+fx = uit_defaults.fixed()
+check(len(fx) > 100 and not (set(fx) & set(S)), f'[UIT 0513] {len(fx)} fixed settings, none of them still in settings.ini')
+check(fx.get('TOTK_LIFT_CALLEE_TRUST') == '1' and imp.get('TOTK_LIFT_CALLEE_TRUST') == '1', '[UIT 0512] the callee-saved trust is part of every build')
+check(all(imp.get(k) == v for k, v in fx.items() if v != '-') and not any(k in imp for k, v in fx.items() if v == '-'),
+      'fixed values reach the defaults table; "-" ones are left to the code')
+h = uit_defaults.header(imp, fx.keys())
+check(all(f'    "{k}",' in h for k in fx), 'build/uit_defaults.h lists every fixed key')
 check(all(f'{{"{k}", "{v}"}}' in h for k, v in imp.items()), 'build/uit_defaults.h lists every default')
 cc = shutil.which('cc') or shutil.which('clang')
 if cc:
@@ -87,6 +99,7 @@ if cc:
 #include "uit_defaults.h"
 int main(void) {
     setenv("TOTK_LIFT_REGCACHE", "0", 1);   /* as from the settings file */
+    (void)uit_fixed_keys;
     for (int i = 0; uit_default_env[i][0]; i++) if (!getenv(uit_default_env[i][0])) setenv(uit_default_env[i][0], uit_default_env[i][1], 0);
     printf("%s %s %s\\n", getenv("TOTK_LIFT_REGCACHE"), getenv("TOTK_VK_PCORES"), getenv("TOTK_HYBRID_PLACEMENT"));
     return 0;
@@ -101,5 +114,6 @@ int main(void) {
 boot = (ROOT / 'src' / 'host' / 'boot.c').read_text()
 check('apply_default_env();' in boot and boot.index('apply_default_env();') > boot.index('default_exefs();'),
       'boot.c applies the table after the settings file is read')
+check('fixed_key(line)) g_fixed_skipped++' in boot, '[UIT 0513] boot.c ignores lines for fixed settings in the settings file')
 print('test_uit_defaults: ' + ('PASS' if not fails else f'{fails} FAILED'))
 sys.exit(1 if fails else 0)

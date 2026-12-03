@@ -732,7 +732,8 @@ LIFT_OPTIONS = ('TOTK_LIFT_REGCACHE', 'TOTK_LIFT_REGCACHE_FLAGS', 'TOTK_LIFT_FPC
                'TOTK_LIFT_ISOLATE_O0', 'TOTK_LIFT_RESTRICT',
                'TOTK_LIFT_RESTRICT_ALL', 'TOTK_LIFT_REGCACHE_CLEAN', 'TOTK_LIFT_OTHER_TABLES',
                'TOTK_ROWCACHE', 'TOTK_LIFT_SPLIT_HUGE', 'TOTK_LIFT_SPLIT_REGION',
-               'TOTK_LIFT_ABI_FLAGS', 'TOTK_LIFT_NO_ENTRY_CHECK')   # read when the code is translated, not by the game
+               'TOTK_LIFT_ABI_FLAGS', 'TOTK_LIFT_NO_ENTRY_CHECK',
+               'TOTK_LIFT_CALLEE_TRUST')   # read when the code is translated, not by the game
 # [UIT 0447] lift options on unless the settings file (or the environment) says otherwise: the launcher's default for
 # them (settings.ini "default = on"; its Off is written as 0, so a player's Off is kept). TOTK_LIFT_SPLIT_HUGE: b8 at
 # Lookout Landing, 78.1 FPS / 8.7% of frames over 16.7 ms with it, 73.5 / 13.5% without.
@@ -749,8 +750,18 @@ except ImportError:   # (a test that copies setup.py alone)
 
 def _implied(path=None):
     if uit_defaults is None:
-        return {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}
+        return {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}   # (no tools/uit_defaults.py)
     return uit_defaults.implied(path) if path else uit_defaults.implied()
+
+
+def _fixed():
+    """[UIT 0513] launcher/fixed-settings.ini: {key: value} of the settings the launcher no longer shows ("-": none)"""
+    if uit_defaults is None:
+        return {}
+    try:
+        return uit_defaults.fixed()
+    except OSError:
+        return {}
 
 
 def lift_defaults():
@@ -761,6 +772,10 @@ def lift_defaults():
 def setting_or_default(key):
     """[UIT 0511] A setup-time TOTK_* value: the environment, else ultrainstincttears.cfg, else its settings.ini
     default (uit_defaults.implied), else None."""
+    fx = _fixed()
+    if key in fx:   # [UIT 0513] fixed: the environment, else the fixed value; a line in the settings file is ignored
+        v = os.environ.get(key, '').strip()
+        return v or (None if fx[key] == '-' else fx[key])
     v = warm_shaders.setting(ROOT, key)
     if v in (None, '', '-'):
         v = _implied().get(key, v)
@@ -773,10 +788,11 @@ def lift_options():
     those settings.ini gives an On default always (lift_defaults(), UIT 0511)."""
     cfg = ROOT / 'ultrainstincttears.cfg'
     found = {}
+    fixed = _fixed()
     if cfg.is_file():
         for line in cfg.read_text(errors='replace').splitlines():
             k, sep, v = line.strip().partition('=')
-            if sep and k.strip() in LIFT_OPTIONS:
+            if sep and k.strip() in LIFT_OPTIONS and k.strip() not in fixed:   # [UIT 0513] fixed: not from the file
                 found[k.strip()] = v.strip()
     for k in LIFT_OPTIONS:
         if os.environ.get(k) not in (None, ''):

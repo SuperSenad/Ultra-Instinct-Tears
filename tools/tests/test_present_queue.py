@@ -58,7 +58,7 @@ for p in (ROOT / 'src').rglob('*.[ch]'):
         continue
     check('vkc.pqueue' not in p.read_text(errors='replace'), f'{p} uses vkc.pqueue')
 ini = (ROOT / 'launcher/settings.ini').read_text()
-check('[TOTK_VK_PRESENT_QUEUE]' in ini, 'launcher key')
+check('TOTK_VK_PRESENT_QUEUE = - |' in (ROOT / 'launcher/fixed-settings.ini').read_text(), 'fixed setting (UIT 0513)')
 
 HEAD = r'''
 #include <pthread.h>

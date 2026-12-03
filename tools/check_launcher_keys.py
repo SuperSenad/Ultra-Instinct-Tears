@@ -124,6 +124,22 @@ def runtime_keys():
     return keys - NOT_KEYS
 
 
+def fixed_keys():
+    """[UIT 0513] the keys of launcher/fixed-settings.ini, each `KEY = value | old place | why`"""
+    f = ROOT / 'launcher' / 'fixed-settings.ini'
+    if not f.is_file():
+        return set()
+    out = set()
+    for line in f.read_text(encoding='utf-8').splitlines():
+        if line.startswith('TOTK_'):
+            k, sep, rest = line.partition('=')
+            if not sep or rest.count('|') != 2:
+                print(f'check_launcher_keys: fixed-settings.ini: bad line {line!r}')
+                sys.exit(1)
+            out.add(k.strip())
+    return out
+
+
 def main():
     s = parse(SCHEMA.read_text(encoding='utf-8'))
     global BINDS
@@ -131,7 +147,10 @@ def main():
     problems = overlay_next_start_problems()   # [UIT 0492]
     if len(BINDS[0]) < 16 or len(BINDS[1]) < 40:
         problems.append(f'input_map.h: read only {len(BINDS[0])} controller and {len(BINDS[1])} key tokens')
-    covered = set(s) | {e['alias'] for e in s.values() if 'alias' in e}
+    fixed = fixed_keys()   # [UIT 0513] settings the launcher no longer shows (launcher/fixed-settings.ini)
+    for k in sorted(fixed & set(s)):
+        problems.append(f'{k}: in launcher/fixed-settings.ini and also in settings.ini')
+    covered = set(s) | {e['alias'] for e in s.values() if 'alias' in e} | fixed
     rt = runtime_keys()
     for k in sorted(rt - covered):
         problems.append(f'{k}: read by src/ but missing from launcher/settings.ini')
@@ -150,7 +169,7 @@ def main():
     if not lifts_at:
         problems.append('tools/setup.py: LIFT_OPTIONS not found')
     build_keys = (lifts_at | setup_keys) - REBUILD_NOT
-    for k in sorted(lifts_at - set(s) - {'TOTK_LIFT_SPIN_GATES'}):   # SPIN_GATES: a developer switch, not in the launcher
+    for k in sorted(lifts_at - set(s) - fixed - {'TOTK_LIFT_SPIN_GATES'}):   # SPIN_GATES: a developer switch, not in the launcher
         problems.append(f'{k}: tools/setup.py LIFT_OPTIONS has it but it is not in launcher/settings.ini')
     for k, e in s.items():
         where = f'settings.ini:{e["_line"]} [{k}]'
