@@ -118,7 +118,11 @@
     static bool inst_is_ours(const mini::string &f) {
         if (!inst_has(f, "tools/setup.py")) return false;
         return inst_has(f, "VERSION.txt") || inst_has(f, "UltraInstinctTearsLauncher.exe")
-            || inst_has(f, "UltraInstinctTears.exe") || inst_has(f, "data/setup.json");
+            || inst_has(f, "UltraInstinctTears.exe") || inst_has(f, "data/setup.json")
+            // [UIT 0511] an install from before the rename or one never built: its settings file says it is ours, so
+            // it is updated in place (settings kept) instead of getting a fresh install in a folder inside it
+            || inst_has(f, "ultrainstincttears.cfg") || inst_has(f, "ultratears.cfg") || inst_has(f, "UltraTears.exe")
+            || inst_has(f, "UltraTearsLauncher.exe");
     }
     static bool inst_inside(const mini::string &inner, const mini::string &outer) {   // inner is outer or below it
         mini::string a = inst_lower(inst_native(trim_slash(inner))), b = inst_lower(inst_native(trim_slash(outer)));

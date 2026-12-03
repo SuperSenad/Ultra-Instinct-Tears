@@ -57,10 +57,10 @@ CASES = [
     # Performance > Stutter (the old Stutter tab) and the shadow-verify diagnostic in Advanced
     ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:6;tab:0", ["# shaders"]),
     ("shadow verify", True, USER_CFG, "jump:TOTK_VK_SHADOW_VERIFY;accept;check:TOTK_VK_SHADOW_VERIFY=60;jump:TOTK_VK_SHADOW_VERIFY_MIB;reset;check:TOTK_VK_SHADOW_VERIFY_MIB=-", None),
-    ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_POOL_FASTPATH;check:TOTK_VK_POOL_FASTPATH=-;accept;check:TOTK_VK_POOL_FASTPATH=0;accept;check:TOTK_VK_POOL_FASTPATH=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=1", None),
+    ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_POOL_FASTPATH;check:TOTK_VK_POOL_FASTPATH=-;accept;check:TOTK_VK_POOL_FASTPATH=0;accept;check:TOTK_VK_POOL_FASTPATH=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=0;accept;check:TOTK_VK_PCORES=-", None),   # [UIT 0511] on by default
     ("async submit", True, USER_CFG, "jump:TOTK_VK_ASYNC_SUBMIT;check:TOTK_VK_ASYNC_SUBMIT=-;accept;check:TOTK_VK_ASYNC_SUBMIT=0;"
      "accept;check:TOTK_VK_ASYNC_SUBMIT=-", None),
-    ("thread mmcss", True, USER_CFG, "jump:TOTK_THREAD_MMCSS;check:TOTK_THREAD_MMCSS=-;accept;check:TOTK_THREAD_MMCSS=1;accept;check:TOTK_THREAD_MMCSS=-", None),   # [UIT native-1031]
+    ("thread mmcss", True, USER_CFG, "jump:TOTK_THREAD_MMCSS;check:TOTK_THREAD_MMCSS=-;accept;check:TOTK_THREAD_MMCSS=0;accept;check:TOTK_THREAD_MMCSS=-", None),   # [UIT native-1031, 0511: on by default]
     ("copy token async", True, USER_CFG, "jump:TOTK_COPY_TOKEN_ASYNC;check:TOTK_COPY_TOKEN_ASYNC=-;accept;check:TOTK_COPY_TOKEN_ASYNC=1;accept;check:TOTK_COPY_TOKEN_ASYNC=-", None),   # [UIT native-1031]
     ("memory log", True, USER_CFG, "jump:TOTK_VK_MEMLOG;check:TOTK_VK_MEMLOG=-;accept;check:TOTK_VK_MEMLOG=1;accept;check:TOTK_VK_MEMLOG=-", None),   # [UIT native-1031]
     ("shader early", True, USER_CFG, "jump:TOTK_SHADER_EARLY;check:TOTK_SHADER_EARLY=-;accept;check:TOTK_SHADER_EARLY=1;accept;check:TOTK_SHADER_EARLY=-", None),   # [UIT native-1031]

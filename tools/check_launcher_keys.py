@@ -33,7 +33,7 @@ LAUNCHER_ONLY = {'TOTK_LAUNCHER_UPDATE_DIRS', 'TOTK_LAUNCHER_REPORT_DIR', 'TOTK_
                  'TOTK_LAUNCHER_UPDATE_ON_START',   # [UIT 0320] the launcher's start-up check
                  'TOTK_SAVE_BACKUPS'}   # [UIT 0347] the launcher zips the saves before Play
 FIELDS = {'name', 'tab', 'group', 'type', 'default', 'on', 'off', 'choices', 'min', 'max', 'step', 'unit', 'auto', 'zero',
-          'hint', 'summary', 'detail', 'tradeoff', 'recommended', 'needs', 'alias', 'tip', 'restart', 'section', 'lift',
+          'hint', 'summary', 'detail', 'tradeoff', 'recommended', 'env_default', 'needs', 'alias', 'tip', 'restart', 'section', 'lift',
           'ask', 'applies', 'rebuild'}
 TABS = {'graphics', 'performance', 'game', 'mods', 'advanced'}
 TYPES = {'bool', 'choice', 'int', 'float', 'text', 'pad', 'key'}

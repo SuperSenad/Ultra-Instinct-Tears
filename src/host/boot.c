@@ -66,6 +66,28 @@ static FILE *open_cfg(const char *dir, char *cfg, size_t cap) {
 // [UIT 0170] the settings file this run read ("" when there is none): the in-game overlay saves its changes there
 static char g_cfg_path[4096];
 const char *uit_cfg_path(void) { return g_cfg_path; }
+/* [UIT 0511] The settings whose launcher default is On with a value the code must see (settings.ini "default = on",
+   "on = 1", or "env_default = yes"): the launcher writes no line for a default, so without this a fresh install ran them
+   Off while the launcher showed On. Each is set only when neither the environment nor ultrainstincttears.cfg set it
+   (build/uit_defaults.h, made from launcher/settings.ini by tools/uit_defaults.py; a player's Off is written as 0). */
+#if __has_include("uit_defaults.h")
+#include "uit_defaults.h"
+#else
+static const char *const uit_default_env[][2] = {{0, 0}};   /* (a build without tools/build_game.py) */
+#endif
+static void apply_default_env(void) {
+    int n = 0;
+    char said[1024];
+    size_t o = 0;
+    said[0] = 0;
+    for (int i = 0; uit_default_env[i][0]; i++) {
+        if (getenv(uit_default_env[i][0])) continue;
+        setenv(uit_default_env[i][0], uit_default_env[i][1], 0);
+        n++;
+        if (o + 48 < sizeof said) o += (size_t)snprintf(said + o, sizeof said - o, "%s%s=%s", o ? " " : "", uit_default_env[i][0] + 5, uit_default_env[i][1]);
+    }
+    if (n) fprintf(stderr, "[totk] [UIT 0511] %d default(s) from the launcher's settings (not in ultrainstincttears.cfg): %s\n", n, said);
+}
 static const char *default_exefs(void) {
     const char *exefs = "data/exefs";
 #ifdef _WIN32
@@ -172,6 +194,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "Ultra Instinct Tears %s (commit %s)\n", ULTRS_VERSION, ULTRS_COMMIT);   // first line of every log
     if (argc > 2) { fprintf(stderr, "usage: UltraInstinctTears [exefs dir]\n"); return 2; }
     const char *exefs = argc == 2 ? argv[1] : default_exefs();
+    apply_default_env();   // [UIT 0511] after the settings file: what it lacks gets the launcher's default
     plat_log_settings();   // [UIT 0362] the settings file's TOTK_LOG_UNBUFFERED
     nv_shader_cache();   // [UIT 0471] before anything loads the Vulkan driver (window_init)
     plat_crash_handler_install();

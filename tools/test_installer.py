@@ -372,6 +372,14 @@ def prep_built_tree(d):
     (old / 'build').mkdir()
 
 
+def prep_cfg_only_tree(d):
+    """[UIT 0511] an older install known only by its settings file (no VERSION.txt, never built here)"""
+    old = d / 'cfgtree'
+    (old / 'tools').mkdir(parents=True)
+    (old / 'tools' / 'setup.py').write_text('# setup\n')
+    (old / 'ultrainstincttears.cfg').write_text('TOTK_FPS=120\nTOTK_LIFT_REGCACHE=1\n')
+
+
 def prep_installed(d):
     """an older install (not a git checkout) with a save and settings; remembered by the installer"""
     old = d / 'old'
@@ -514,6 +522,9 @@ def main():
         ('folder: an existing install without VERSION.txt is used, not nested',
          'inext;ifolder:{D}/oldtree;ihas:already installed here;inot:oldtree/UltraInstinctTears',
          {'prep': prep_built_tree}),
+        ('folder: an install known by its settings file is updated in place, not nested',
+         'inext;ifolder:{D}/cfgtree;ihas:already installed here;inot:cfgtree/UltraInstinctTears',
+         {'prep': prep_cfg_only_tree}),
         ('folder: the game files folder refused', 'inext;ifolder:{D}/inst;inext;igame:{GOOD};iback;ifolder:{GOOD};ihas:This is where your game files are;inext;ipage:folder', {}),
         ('game: nothing chosen', to_game + ';ihas:Where are your game files;inext;ipage:game;shot:03-game.png', {}),
         ('game: fine', to_game + ';igame:{GOOD};ihas:Tears of the Kingdom 1.4.3 found;ifocus:Next;shot:03b-game-ok.png;inext;ipage:ready;ihas:Ready to install;shot:04-ready.png', {}),

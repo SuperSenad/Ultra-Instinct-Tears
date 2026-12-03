@@ -192,6 +192,13 @@ def version_files(build):
     v, commit = version.current()
     n = ','.join(str(x) for x in version.numbers(v))
     write_if_changed(build / 'version.h', f'#define ULTRS_VERSION "{v}"\n#define ULTRS_COMMIT "{commit}"\n')
+    try:   # [UIT 0511] the defaults the settings file does not hold (src/host/boot.c)
+        import uit_defaults
+        text = uit_defaults.header(uit_defaults.implied())
+    except (ImportError, OSError) as e:
+        print(f'warning: launcher/settings.ini defaults not read ({e}): the game gets none', flush=True)
+        text = 'static const char *const uit_default_env[][2] = {\n    {0, 0}\n};\n'
+    write_if_changed(build / 'uit_defaults.h', text)
     write_if_changed(build / 'uit.rc', f'''1 ICON "assets/uit.ico"
 1 VERSIONINFO
 FILEVERSION {n}

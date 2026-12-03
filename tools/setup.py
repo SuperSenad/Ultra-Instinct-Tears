@@ -738,13 +738,39 @@ LIFT_OPTIONS = ('TOTK_LIFT_REGCACHE', 'TOTK_LIFT_REGCACHE_FLAGS', 'TOTK_LIFT_FPC
 # Lookout Landing, 78.1 FPS / 8.7% of frames over 16.7 ms with it, 73.5 / 13.5% without.
 # [UIT 0462, 0463] TOTK_LIFT_ABI_FLAGS (only used with TOTK_LIFT_REGCACHE_FLAGS=1; else converted as before) and
 # TOTK_LIFT_NO_ENTRY_CHECK: on by default from test build 5.
-LIFT_DEFAULTS = {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}
+# [UIT 0511] Which of them are on when the settings file has no line for them comes from launcher/settings.ini itself
+# (tools/uit_defaults.py: a bool with "default = on" and "on = 1"), the same table the game applies at start, so a fresh
+# install and one whose settings file never had the line build with the launcher's defaults.
+try:
+    import uit_defaults  # noqa: E402
+except ImportError:   # (a test that copies setup.py alone)
+    uit_defaults = None
+
+
+def _implied(path=None):
+    if uit_defaults is None:
+        return {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}
+    return uit_defaults.implied(path) if path else uit_defaults.implied()
+
+
+def lift_defaults():
+    d = _implied()
+    return {k: v for k, v in d.items() if k in LIFT_OPTIONS}
+
+
+def setting_or_default(key):
+    """[UIT 0511] A setup-time TOTK_* value: the environment, else ultrainstincttears.cfg, else its settings.ini
+    default (uit_defaults.implied), else None."""
+    v = warm_shaders.setting(ROOT, key)
+    if v in (None, '', '-'):
+        v = _implied().get(key, v)
+    return v
 
 
 def lift_options():
     """The lift-time TOTK_LIFT_* values: from the environment, else from ultrainstincttears.cfg (the launcher writes
     them there: Performance > CPU+). Only set ones are returned, so a build without any keeps its old stamp; [UIT 0447]
-    those of LIFT_DEFAULTS always (their default when not set)."""
+    those settings.ini gives an On default always (lift_defaults(), UIT 0511)."""
     cfg = ROOT / 'ultrainstincttears.cfg'
     found = {}
     if cfg.is_file():
@@ -755,7 +781,7 @@ def lift_options():
     for k in LIFT_OPTIONS:
         if os.environ.get(k) not in (None, ''):
             found[k] = os.environ[k].strip()
-    for k, v in LIFT_DEFAULTS.items():   # [UIT 0447] not set (or left at the default, "-"): the default
+    for k, v in lift_defaults().items():   # [UIT 0447, 0511] not set (or left at the default, "-"): the default
         if found.get(k, '') in ('', '-'):
             found[k] = v
     return found
@@ -1020,7 +1046,7 @@ def step_compile(dump, state, cpus):
     cmd = [sys.executable, 'tools/build_game.py', '--generated', DATA / 'generated', '--target', 'ultratears', '--cpus', cpus] + no_dlss
     # [UIT 0359] Performance > CPU+ > Try to optimize the unoptimized game files: those files at -O1 first, at most
     # O0_TRY_SECONDS each, else -O0 as before (tools/cc_try.py, which remembers a file that took too long)
-    if warm_shaders.setting(ROOT, 'TOTK_SETUP_O0_TRY') in ('1', 'on'):
+    if setting_or_default('TOTK_SETUP_O0_TRY') in ('1', 'on'):   # [UIT 0511] on by default
         cmd += ['--o0-try', str(O0_TRY_SECONDS)]
         say(f'  trying the files that are normally unoptimized at -O1 (at most {O0_TRY_SECONDS // 60} minutes each)')
     rc = run_rc(cmd + speed)
@@ -1240,8 +1266,8 @@ def write_built_settings(root=None):
              '# compares your settings with it and offers About > Rebuild the game when one differs).']
     for k in rebuild_keys(root):
         v = warm_shaders.setting(root, k)
-        if v in (None, '', '-') and k in LIFT_DEFAULTS:   # [UIT 0447] the value it was built with, not "not set"
-            v = LIFT_DEFAULTS[k]
+        if v in (None, '', '-'):   # [UIT 0447, 0511] the value it was built with (its default), not "not set"
+            v = _implied(root / 'launcher' / 'settings.ini').get(k, v) if (root / 'launcher' / 'settings.ini').is_file() else v
         lines.append(f'{k}={"" if v in (None, "-") else v}')
     (root / 'data').mkdir(exist_ok=True)
     tmp = root / 'data' / (BUILT_SETTINGS + '.new')

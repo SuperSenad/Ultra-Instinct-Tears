@@ -41,7 +41,8 @@ try:
     os.environ['TOTK_LIFT_ABI_FLAGS'] = '0'
     check(setup.lift_options().get('TOTK_LIFT_ABI_FLAGS') == '0', "the environment's 0 wins over the default")
     del os.environ['TOTK_LIFT_ABI_FLAGS']
-    check(setup.lift_options().get('TOTK_LIFT_REGCACHE_FLAGS') is None, 'Flags from the compared values is not switched on by this')
+    # [UIT 0511] since test build 11 the register cache and its flags are on by default too (settings.ini)
+    check(setup.lift_options().get('TOTK_LIFT_REGCACHE_FLAGS') == '1', 'Flags from the compared values is on by default (UIT 0511)')
 finally:
     setup.ROOT = root
     for k, v in saved.items():
