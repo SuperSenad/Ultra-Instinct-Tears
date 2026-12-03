@@ -28,7 +28,7 @@ BASE = 0x800100000
 POOL = list(range(0, 24))      # registers random code may write (x24/x25/x28: loop counts, x26: blr target, x27: buffer)
 READ = list(range(0, 29))
 r = random.Random(1)
-def rr(pool=POOL): return r.choice(pool)
+def rr(pool=None): return r.choice(POOL if pool is None else pool)   # (POOL read at the call: program(aapcs) narrows it)
 
 def alu():
     k = r.randrange(16); sf = r.random() < 0.75; S = 1 << 31 if sf else 0
@@ -60,20 +60,26 @@ def block(n, calls):
                  0x36000000 | r.randrange(32) << 19 | (off // 4) << 5 | rr(READ)][r.randrange(3)]
     return ws, calls
 
-def program():
-    """F0 (loops, may call F1 by bl, F2 by blr through the dispatcher, svc), F1 and F2 (leaf loops)."""
+def program(aapcs=False):
+    """F0 (loops, may call F1 by bl, F2 by blr through the dispatcher, svc), F1 and F2 (leaf loops). [UIT 0512]
+    aapcs: the leaves keep X19-X29 as AAPCS64 asks (they write X0-X17 only and count in X9 / X10), the case the
+    callee-saved trust is for."""
+    global POOL
     def leaf(cnt_reg):
+        global POOL
         ws = [0xA9BE7BFD]   # stp x29, x30, [sp, #-32]!
         ws += [0xD2800000 | r.randrange(1, 12) << 5 | cnt_reg]
+        keep, POOL = POOL, ([x for x in range(18) if x not in (9, 10)] if aapcs else POOL)
         body, _ = block(r.randrange(4, 30), [])
+        POOL = keep
         top = len(ws)
         ws += body
         ws += [0xF1000400 | cnt_reg << 5 | cnt_reg]   # subs xc, xc, #1
         ws += [0x54000001 | ((top - len(ws)) & 0x7FFFF) << 5]   # b.ne top
-        ws += [0xF9000FE0 | rr(READ), 0xF9400FE0 | rr()]   # str/ldr [sp, #24]
+        ws += [0xF9000FE0 | rr(READ), 0xF9400FE0 | (rr(list(range(9))) if aapcs else rr())]   # str/ldr [sp, #24]
         ws += [0xA8C27BFD, 0xD65F03C0]   # ldp x29, x30, [sp], #32; ret
         return ws
-    f1, f2 = leaf(25), leaf(24)
+    f1, f2 = (leaf(10), leaf(9)) if aapcs else (leaf(25), leaf(24))
     ncall = r.random()
     f0 = [0xA9BE7BFD, 0xD2800000 | r.randrange(1, 9) << 5 | 28]
     top = len(f0)
@@ -117,8 +123,8 @@ def program():
     words += f1 + f2
     return words, [(a0, a0 + 4 * f0n), (a0 + 4 * f0n, a0 + 4 * (f0n + len(f1))), (a0 + 4 * (f0n + len(f1)), a0 + 4 * len(words))]
 
-def lift(words, fns, on, fl=False, rst=False):
-    regcache.ON, regcache.FLAGS = on, on and fl
+def lift(words, fns, on, fl=False, rst=False, trust=False):
+    regcache.ON, regcache.FLAGS, regcache.TRUST = on, on and fl, on and trust   # [UIT 0512]
     restrict.ON = rst   # [UIT 0190] Cpu *__restrict c; loop barriers whenever it or the cache is on, as gen.py does
     mod = gen.Module.__new__(gen.Module)
     mod.name, mod.base, mod.lo, mod.hi, mod.words = 'main', BASE, BASE, BASE + 4 * len(words), words
@@ -235,11 +241,12 @@ check(r5 is None or 'RCOND_LT(rc_nz)' in r5[1], 'operand flags: after a ccmp (mi
 # ---------------------------------------------------------------- differential programs
 regcache.STATS.clear()
 mism, runs, compiled, cached_any, bad_exit = 0, 0, 0, 0, 0
-kinds, last_new, last_fl, last_rst, flags_any = Counter(), '', '', '', 0
+kinds, last_new, last_fl, last_rst, flags_any, trust_any = Counter(), '', '', '', 0, 0
 with tempfile.TemporaryDirectory() as d:
     t = pathlib.Path(d)
     for pi in range(NPROG):
-        words, fns = program()
+        aapcs = pi % 2 == 1   # [UIT 0512] every other program has AAPCS64 leaves and also runs with the trust
+        words, fns = program(aapcs)
         before = regcache.STATS['cached']
         old, new = lift(words, fns, False), lift(words, fns, True)
         fb = regcache.STATS['flags_operands']
@@ -247,6 +254,9 @@ with tempfile.TemporaryDirectory() as d:
         rst = lift(words, fns, False, False, True)   # [UIT 0190] TOTK_LIFT_RESTRICT=1 alone
         rfr = lift(words, fns, True, True, True)   # [UIT 0190] with the cache and the operand flags
         last_rst = rfr
+        tr0 = regcache.STATS['trust_calls']
+        tru = lift(words, fns, True, True, True, True) if aapcs else None   # [UIT 0512] TOTK_LIFT_CALLEE_TRUST=1 too
+        trust_any += aapcs and regcache.STATS['trust_calls'] > tr0
         flags_any += regcache.STATS['flags_operands'] > fb
         if fln != new:
             last_fl = fln
@@ -255,7 +265,7 @@ with tempfile.TemporaryDirectory() as d:
         last_new = new
         cached_any += regcache.STATS['cached'] > before
         res = []
-        for tag, src in (('old', old), ('new', new), ('fl', fln), ('rst', rst), ('rfr', rfr)):
+        for tag, src in (('old', old), ('new', new), ('fl', fln), ('rst', rst), ('rfr', rfr)) + ((('tru', tru),) if tru else ()):
             (t / f'{tag}.c').write_text(src)
             h = HARNESS.replace('FN0', gen.fname(fns[0][0])).replace('FN2', gen.fname(fns[2][0])).replace('A2', hex(fns[2][0]) + 'ull')
             (t / 'h.c').write_text(h)
@@ -286,6 +296,8 @@ with tempfile.TemporaryDirectory() as d:
 st = regcache.STATS
 check(mism == 0, f'{compiled} random programs x {NSTATE} states: old, register-cached, operand-flags, restrict (0190) and all-three code end in the same registers, flags, memory '
       f'({mism} differ)')
+check(trust_any >= NPROG // 10, f'callee-saved trust (0512): {regcache.STATS["trust_calls"]} calls read back fewer registers, in {trust_any} '
+      f'programs with AAPCS64 leaves (run with it and compared too)')
 check(all(kinds[k] for k in ('bl', 'blr', 'svc')), f'calls are covered: programs with bl {kinds["bl"]}, blr {kinds["blr"]}, svc {kinds["svc"]}')
 check(bad_exit == 0, f'every program ran to the end ({bad_exit} stopped early)')
 check(cached_any >= compiled // 2 and st['flags'] > 0 and st['regs'] > 0,

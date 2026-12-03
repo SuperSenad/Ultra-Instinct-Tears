@@ -92,6 +92,13 @@ FLAGS = ON and os.environ.get('TOTK_LIFT_REGCACHE_FLAGS', '0') == '1'
 # [UIT 0085] Performance > CPU+ > Faster game code translation > FP rounding in the PC's FP unit (needs the above):
 # gen.py defines SIMD_FPCR_HOST in every chunk (runtime/simd.h; tested by tools/tests/test_fpcr_host.c)
 FPCR_HOST = ON and os.environ.get('TOTK_LIFT_FPCR_HOST', '0') == '1'
+# [UIT 0512] Performance > CPU+ > Trust calls to keep X19-X29 and SP (needs the above; on by default): after a call
+# to a guest function (bl, blr: a line abi_flags.R_BL / R_BLR matches) the cached X19-X29 and SP are not read back
+# from the Cpu struct. AAPCS64 has the callee preserve them, and the write-back before the call already made the
+# struct equal to the locals, so the read-back would load the same values. The flags and every other register are
+# read back as before. The idea comes from totk-pc-recomp (its regs.py: a call reloads only X0-X18 and X30).
+TRUST = ON and os.environ.get('TOTK_LIFT_CALLEE_TRUST', '0') == '1'
+CALLEE_SAVED = {f'rc_x{r}' for r in range(19, 30)} | {'rc_sp'}
 SAFE = _safe_names() | HOST_SAFE if ON else set()
 
 R_CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
@@ -256,6 +263,7 @@ def apply(lines):
         return t
 
     reload = ' '.join(f'{v} = {m};' for v, m in cached)
+    reload_call = call_reload(cached)   # [UIT 0512]
     allv = [v for v, m in cached]
     dirty = _dirty(body, kinds, subst, [v for v in allv if v != 'rc_nz']) if CLEAN else None
     if dirty is not None and os.environ.get('TOTK_LIFT_REGCACHE_MUTANT') == '1':   # test only: no write-backs (must fail)
@@ -291,6 +299,9 @@ def apply(lines):
             ind = l[:len(l) - len(l.lstrip())]
             s = l[len(ind):]
             tail = '' if R_RET_END.search(s) else ' ' + reload
+            if tail and reload_call != reload and (abi_flags.R_BL.fullmatch(l) or abi_flags.R_BLR.fullmatch(l)):   # [UIT 0512]
+                tail = ' ' + reload_call if reload_call else ''
+                STATS['trust_calls'] += 1
             new.append(ind + spill_at(i) + wrap_gotos(s) + tail)
     decl = '    uint64_t ' + ', '.join(f'{v} = {m}' for v, m in cached) + ';'
     out = lines[:i0 + 1] + [decl] + new + lines[i1:]
@@ -310,15 +321,26 @@ def apply(lines):
     return out
 
 
+def call_reload(cached):
+    """[UIT 0512] the read-back after a call to a guest function: without TOTK_LIFT_CALLEE_TRUST all cached, with it
+    all but X19-X29 and SP"""
+    return ' '.join(f'{v} = {m};' for v, m in cached if not (TRUST and v in CALLEE_SAVED))
+
+
 def undo(new, cached):
     """The inverse of apply's edits (decl line first): the old body back, for the check. [UIT 0192] a write-back is any
     run of `c->x[N] = rc_xN; ` / `c->sp = rc_sp; ` / `c->nzcv = rc_nz; ` (the old body has no rc_ names, and in the
     rewritten plain lines a cached register never appears as c->x[N], so nothing else can match)."""
     reload = ' '.join(f'{v} = {m};' for v, m in cached)
+    reload_call = call_reload(cached)   # [UIT 0512]
     out = []
     for l in new[1:]:
         l = re.sub(r'\{ ' + re.escape(reload) + r' goto (L_\w+); \}', r'goto \1;', l)
         l = R_SPILL.sub('', l).replace(' ' + reload, '')
+        if reload_call != reload and reload_call and l.endswith(' ' + reload_call):   # [UIT 0512] a trusted call
+            k = l[:-len(' ' + reload_call)]
+            if abi_flags.R_BL.fullmatch(k) or abi_flags.R_BLR.fullmatch(k):
+                l = k
         l = re.sub(r'\brc_x(\d+)\b', r'c->x[\1]', l)
         l = re.sub(r'\brc_sp\b', 'c->sp', l)
         l = re.sub(r'\bRCOND_([A-Z]{2})\(rc_nz\)', r'COND_\1(c)', l)
