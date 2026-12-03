@@ -2722,10 +2722,19 @@ void nvn_set_framewait(int on) {
    its tick; it keeps stepping its time by the interval it chose, so its speed stays right (a slow frame slows the game
    down instead). A request for more than the maximum at that call is lowered together with the controller's current
    interval and x21, so the time step matches what is presented. */
-/* The game's dynamic scene resolution (tools/lifter/patches.py, drs_off): off unless TOTK_DRS=1. */
+/* The game's dynamic scene resolution (tools/lifter/patches.py, drs_off): on with TOTK_DRS=1, the launcher's default
+   since UIT 0514 (launcher/settings.ini, applied by boot.c when the settings file has no line). [UIT 0514] As in
+   totk-pc-recomp (dynamic_res = 1 by default, held at 100 % under a scene upscaler): the game may lower a heavy scene
+   to 90 or 80 %; DLSS, FSR 3.1 and a fixed scene resolution (TOTK_RENDER_RES) keep it at full size, since they size
+   the scene themselves. */
 int totk_drs_enabled(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("TOTK_DRS"); on = e && atoi(e) > 0; LOG("[nvn] dynamic resolution %s (TOTK_DRS)", on ? "on" : "off: fixed scene size"); }
+    if (on < 0) {
+        const char *e = getenv("TOTK_DRS"), *u = getenv("TOTK_UPSCALER"), *rr = getenv("TOTK_RENDER_RES");
+        int held = (u && (!strcmp(u, "dlss") || !strcmp(u, "fsr3"))) || (rr && *rr && strcmp(rr, "-"));
+        on = e && atoi(e) > 0 && !held;
+        LOG("[nvn] dynamic resolution %s (TOTK_DRS)", on ? "on" : held && e && atoi(e) > 0 ? "held at 100%: the scene upscaler or scene resolution sizes the scene" : "off: fixed scene size");
+    }
     return on;
 }
 
