@@ -733,7 +733,7 @@ LIFT_OPTIONS = ('TOTK_LIFT_REGCACHE', 'TOTK_LIFT_REGCACHE_FLAGS', 'TOTK_LIFT_FPC
                'TOTK_LIFT_RESTRICT_ALL', 'TOTK_LIFT_REGCACHE_CLEAN', 'TOTK_LIFT_OTHER_TABLES',
                'TOTK_ROWCACHE', 'TOTK_LIFT_SPLIT_HUGE', 'TOTK_LIFT_SPLIT_REGION',
                'TOTK_LIFT_ABI_FLAGS', 'TOTK_LIFT_NO_ENTRY_CHECK',
-               'TOTK_LIFT_CALLEE_TRUST')   # read when the code is translated, not by the game
+               'TOTK_LIFT_CALLEE_TRUST', 'TOTK_LIFT_JT_SYMBOLIC')   # read when the code is translated, not by the game
 # [UIT 0447] lift options on unless the settings file (or the environment) says otherwise: the launcher's default for
 # them (settings.ini "default = on"; its Off is written as 0, so a player's Off is kept). TOTK_LIFT_SPLIT_HUGE: b8 at
 # Lookout Landing, 78.1 FPS / 8.7% of frames over 16.7 ms with it, 73.5 / 13.5% without.

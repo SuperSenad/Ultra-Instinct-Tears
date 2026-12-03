@@ -505,6 +505,25 @@ class Module:
 
     # ------------------------------------------------------------ functions
 
+    def jump_table_symbolic(self, br_pc, entry, end):
+        """[UIT 0515] The targets of a computed br by totk-pc-recomp's static resolver (jt_symbolic.py: a symbolic
+        evaluation of the paths to the br that proves the table's bounds and reads its entries), or None. Only asked
+        for a br the emulation above left unresolved; TOTK_LIFT_JT_SYMBOLIC=0 turns it off."""
+        if not JT_SYMBOLIC:
+            return None
+        v = getattr(self, '_jt_view', None)
+        if v is None:
+            v = self._jt_view = jt_symbolic.View(self)
+        try:
+            t = jt_symbolic.resolve(v, br_pc, entry, end)
+        except Exception as e:   # (a resolver error leaves the br unresolved, as before)
+            self.stats['jumptables_symbolic_error'] += 1
+            print(f'  jump table at {br_pc:x}: symbolic resolver error {e!r}', file=sys.stderr)
+            return None
+        if not t or any(not (entry <= x < end) or x & 3 for x in t):
+            return None
+        return sorted(set(t))
+
     def computed_target(self, br_pc, entry):
         """True if the br register comes from address arithmetic (a table) rather than a load."""
         rn = bits(self.word(br_pc), 5, 5)
@@ -543,6 +562,11 @@ class Module:
                     tables[a] = jt
                     labels.update(jt)
                     self.stats['jumptables'] += 1
+                elif self.computed_target(a, entry) and (jt := self.jump_table_symbolic(a, entry, end)):
+                    tables[a] = jt   # [UIT 0515] resolved symbolically (jt_symbolic.py, from totk-pc-recomp)
+                    labels.update(jt)
+                    self.stats['jumptables'] += 1
+                    self.stats['jumptables_symbolic'] += 1
                 elif self.computed_target(a, entry):
                     # unresolved table jump: allow jumping to any instruction of the function
                     tables[a] = 'all'
@@ -814,6 +838,8 @@ import zstd_sites
 import restrict
 import native_libc
 import rowcache   # [UIT 0356]
+import jt_symbolic   # [UIT 0515] from totk-pc-recomp (MIT)
+JT_SYMBOLIC = os.environ.get('TOTK_LIFT_JT_SYMBOLIC', '0') not in ('', '0')
 from seeds import SEEDS
 
 
