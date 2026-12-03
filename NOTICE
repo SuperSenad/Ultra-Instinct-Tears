@@ -1,0 +1,20 @@
+Ultra Instinct Tears: third-party code
+======================================
+
+This project is licensed as described in LICENSE. Parts of it come from the projects below, under their own
+licenses, whose notices are kept with the code.
+
+totk-pc-recomp (MIT License, Copyright (c) 2026 Valiantsin Dzerakh)
+  https://github.com/valentderah/totk-pc-recomp, commit 889da4e
+  - tools/lifter/jt_symbolic.py: the static jump-table resolver (from recomp/jumptables.py), adapted.
+  - tools/lifter/vlocals.py and the RT_VLOCALS part of src/runtime/simd.h: V registers in C locals (from
+    recomp/vlocals.py and runtime/simd.h), adapted.
+  - Ideas without copied code: the callee-saved registers kept across calls (UIT 0512) and dynamic resolution on
+    by default (UIT 0514).
+  Full license text: tools/lifter/LICENSE-totk-pc-recomp
+
+LAS Recomp (MIT License, Copyright (c) 2026 Peiikai)
+  - The lifter in tools/lifter is derived from it.
+  Full license text: tools/lifter/LICENSE-LASRecomp
+
+The save editor's notices are in NOTICE-savegame-editor.md.

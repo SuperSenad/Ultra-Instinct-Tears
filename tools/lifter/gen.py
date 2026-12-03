@@ -839,6 +839,7 @@ import restrict
 import native_libc
 import rowcache   # [UIT 0356]
 import jt_symbolic   # [UIT 0515] from totk-pc-recomp (MIT)
+import vlocals   # [UIT 0516] from totk-pc-recomp (MIT)
 JT_SYMBOLIC = os.environ.get('TOTK_LIFT_JT_SYMBOLIC', '0') not in ('', '0')
 from seeds import SEEDS
 
@@ -924,6 +925,7 @@ def file_text(m, body, refs, fns, hle):
     HLE function in it, then the functions' lines (body). (tools/tests/test_lift_split.py writes its files with it.)"""
     text = [('#define SIMD_FPCR_HOST 1\n' if m.lifter.sc and regcache.FPCR_HOST else '')   # [UIT 0085] before cpu.h
             + ('#define UIT_NO_FN_ENTER 1\n' if NO_ENTRY_CHECK else '')   # [UIT 0463] cpu.h FN_ENTER
+            + ('#define RT_VLOCALS 1\n' if m.lifter.sc and vlocals.ON else '')   # [UIT 0516] simd.h: V registers in locals
             + '#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')
             + ('#include "regcache.h"\n' if m.lifter.sc and regcache.ON else '')]   # [UIT 0078]
     text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
@@ -1198,13 +1200,18 @@ def main():
                     rowcache.STATE['emitted'].add(a)
             cold, regions = m._cold, m._regions
             lines = restrict.apply(lines, a in hle, restrict.ON or (regcache.ON and m.lifter.sc))   # [UIT 0190] restrict.py
+            # [UIT 0516] vlocals.py (TOTK_LIFT_VLOCALS); a function with an unresolved computed branch (its file is built
+            # -O0, where the accessors would not fold) keeps every register in the Cpu (VMASK 0)
+            plain = any(v == 'all' for v in tables.values())
+            vl = (lambda x: vlocals.apply(x, plain)) if m.lifter.sc else (lambda x: x)
+            lines = vl(lines)
             r = getattr(m, '_refs', set())
             m._refs = set()
             if cold:   # [UIT 0370] the fast part (each region, UIT 0371) and the complete part, each in a file of its own
                 STATS_SPLIT['functions'] += 1
                 yield a, lines, r, True
                 for more in regions + [cold]:
-                    yield a, restrict.apply(more, False, restrict.ON or (regcache.ON and m.lifter.sc)), r, True
+                    yield a, vl(restrict.apply(more, False, restrict.ON or (regcache.ON and m.lifter.sc))), r, True
                 continue
             yield a, lines, r, ISOLATE_ALL_LABELS and any(v == 'all' for v in tables.values())
 
@@ -1286,6 +1293,11 @@ def main():
     if restrict.STATS['loop_barriers'] or restrict.STATS['tail_barriers'] or restrict.STATS['entry_barriers']:   # [UIT 0190/0192]
         print(f'{args.name}: memory read again at {restrict.STATS["loop_barriers"]} loop headers, '
               f'{restrict.STATS["tail_barriers"]} tail calls and {restrict.STATS["entry_barriers"]} function entries',
+              file=sys.stderr)
+    if vlocals.ON and m.lifter.sc:   # [UIT 0516]
+        st = vlocals.STATS
+        print(f'{args.name}: V registers in locals: {st["functions"]} functions, {st["registers"]} registers, '
+              f'{st["call_syncs"]} calls and {st["exit_syncs"]} exits synced, {st["unsupported_functions"]} left in the Cpu',
               file=sys.stderr)
     if regcache.ON and m.lifter.sc:   # [UIT 0078]
         st = regcache.STATS
