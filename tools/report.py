@@ -163,6 +163,9 @@ def main():
     # its time goes into the README, since it can be from an older run than the log
     prof = ROOT / 'diag' / 'profile.txt'
     if prof.is_file(): pick.append((prof, 'diag/profile.txt'))
+    # [UIT 0521] the profiler's Shift+F8 benchmark windows of that run (profile-bench1.txt, ...), the newest four
+    for p in newest((ROOT / 'diag').glob('profile-bench*.txt'), 4):
+        pick.append((p, f'diag/{p.name}'))
     # [UIT 0342] the image-write watch (TOTK_WATCH_IMAGE_WRITES)
     for p in newest((ROOT / 'diag').glob('image-writes-*.txt'), 2): pick.append((p, f'diag/{p.name}'))
     for p in newest((ROOT / 'diag').glob('fog-probe-*.txt'), 2): pick.append((p, f'diag/{p.name}'))   # [UIT 0494]

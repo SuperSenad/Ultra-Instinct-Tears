@@ -19,6 +19,11 @@
 // picked once and kept in every later report while that thread lives. It was the game-code thread with the most
 // running samples of any kind, re-picked in every report, so it could switch to the GPU submit thread (busy in the
 // driver and the runtime) between reports.
+// [UIT 0521] Two more lists in every report, both from the PDB's line table: the hot source lines of the 12 busiest
+// functions outside the recompiled game code, and the time in DLLs by DLL function and the executable's call site (the
+// driver's time and each memcmp / memcpy, by the line that called it). And the Shift+F8 benchmark's window on its own:
+// the samples taken while a benchmark runs also go to <report>-bench<N>.txt, written when it ends, with its top lists
+// in the log as "[prof] [benchmark window]" lines (a 5-minute session report mixes in loading and menus).
 #include <windows.h>
 #include <dbghelp.h>
 #include <tlhelp32.h>
@@ -34,10 +39,22 @@ const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);   // runtime/dispatc
 #define TABLE (1u << 20)   // open addressing: rip -> count (per thread)
 
 typedef struct { uint64_t rip; uint32_t count; uint16_t thread; } Slot;
-static Slot *table;
-static uint64_t samples_total, samples_lost;
+// [UIT 0521] a DLL function (its start, from the DLL's unwind table) and the game executable's return address it was
+// called from: which of the renderer's calls is the driver, which memcmp or memcpy (the per-thread "time in DLLs" list
+// tells only the caller, of all DLL functions together)
+#define PAIRS (1u << 16)
+typedef struct { uint64_t callee, site; uint32_t count; } Pair;
+// [UIT 0521] the samples of one report: the whole session, or only the Shift+F8 benchmark's window
+typedef struct {
+    Slot *table;
+    Pair *pairs;
+    uint64_t samples_total, samples_lost;
+    uint64_t thread_samples[MAX_THREADS], thread_wait[MAX_THREADS];
+} Set;
+static Set g_all, g_bench;
+static int g_bench_on;   // [UIT 0521] the sampler's pass is inside a benchmark (uit_bench_running)
+int uit_bench_running(void);   // bench_live.c (window thread; read here once per pass)
 static DWORD tids[MAX_THREADS];
-static uint64_t thread_samples[MAX_THREADS], thread_wait[MAX_THREADS];
 static unsigned nthreads;
 static HMODULE ntdll, win32u;
 static double period_s;   // [UIT 0147] > 0: a report every period_s seconds (TOTK_PROF_GAME)
@@ -93,14 +110,35 @@ static unsigned thread_index(DWORD tid) {
     return nthreads++;
 }
 
-static void add(uint64_t rip, unsigned t) {
+static void add_to(Set *S, uint64_t rip, unsigned t) {
     uint64_t h = (rip * 0x9E3779B97F4A7C15ull ^ t) >> 44;
     for (unsigned k = 0; k < 512; k++) {   // [UIT 0147] bounded: this runs while the thread is suspended
-        Slot *s = &table[(h + k) & (TABLE - 1)];
+        Slot *s = &S->table[(h + k) & (TABLE - 1)];
         if (s->count && s->rip == rip && s->thread == t) { s->count++; return; }
         if (!s->count) { *s = (Slot){rip, 1, (uint16_t)t}; return; }
     }
-    samples_lost++;
+    S->samples_lost++;
+}
+static void add(uint64_t rip, unsigned t) {
+    add_to(&g_all, rip, t);
+    if (g_bench_on) add_to(&g_bench, rip, t);
+}
+static void pair_to(Set *S, uint64_t callee, uint64_t site) {
+    uint64_t h = ((callee * 0x9E3779B97F4A7C15ull) ^ (site * 0xC2B2AE3D27D4EB4Full)) >> 48;
+    for (unsigned k = 0; k < 256; k++) {   // bounded, as add
+        Pair *p = &S->pairs[(h + k) & (PAIRS - 1)];
+        if (p->count && p->callee == callee && p->site == site) { p->count++; return; }
+        if (!p->count) { *p = (Pair){callee, site, 1}; return; }
+    }
+}
+static void pair_add(uint64_t callee, uint64_t site) {
+    pair_to(&g_all, callee, site);
+    if (g_bench_on) pair_to(&g_bench, callee, site);
+}
+static void count_sample(unsigned t, int waiting) {
+    g_all.thread_samples[t]++; g_all.samples_total++;
+    if (waiting) g_all.thread_wait[t]++;
+    if (g_bench_on) { g_bench.thread_samples[t]++; g_bench.samples_total++; if (waiting) g_bench.thread_wait[t]++; }
 }
 
 // The process's threads, re-listed every 500 ms (a thread snapshot costs milliseconds: listing them on every pass held
@@ -134,10 +172,10 @@ static void sample_all(void) {
         if (GetThreadContext(h, &ctx)) {
             unsigned t = slot_of[i];
             uint64_t rip = ctx.Rip;
-            thread_samples[t]++;
             int waiting = (rip >= ntdll_lo && rip < ntdll_hi) || (rip >= win32u_lo && rip < win32u_hi);
-            if (waiting) thread_wait[t]++;
-            else add(rip, t);
+            count_sample(t, waiting);
+            if (!waiting) add(rip, t);
+            uint64_t callee = 0;   // [UIT 0521] the DLL function running (its start), for the call-site pairs
             // outside the game executable (a DLL: the GPU driver, the C runtime; or a wait in the kernel): the game
             // executable's functions on the stack, by unwinding - the first (VIA) and, for waits, the fourth (WAIT4:
             // past the pthread wrappers, the code that waits)
@@ -145,6 +183,7 @@ static void sample_all(void) {
             for (int d = 0; outside && d < 48 && rip; d++) {
                 DWORD64 base;
                 PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(rip, &base, NULL);
+                if (!d) callee = fe ? base + fe->BeginAddress : rip;
                 if (fe) {
                     void *hd; DWORD64 fr;
                     RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, rip, fe, &ctx, &hd, &fr, NULL);
@@ -155,16 +194,15 @@ static void sample_all(void) {
                 rip = ctx.Rip;
                 if (!(rip >= exe_lo && rip < exe_hi)) continue;
                 seen++;
-                if (seen == 1) add(rip | VIA | (waiting ? WAIT : 0), t);
+                if (seen == 1) { add(rip | VIA | (waiting ? WAIT : 0), t); if (!waiting && callee) pair_add(callee, rip); }
                 if (!waiting || seen == 4) { if (waiting) add(rip | VIA | WAIT | WAIT4, t); break; }
             }
-            samples_total++;
         }
         ResumeThread(h);
     }
 }
 
-typedef struct { uint64_t fn; uint32_t count; uint16_t thread; char *name; } Fn;
+typedef struct { uint64_t fn; uint32_t count; uint16_t thread; char *name; uint64_t rip; } Fn;   // rip: [UIT 0521] the sampled address
 static int by_fn(const void *a, const void *b) {
     const Fn *x = a, *y = b;
     return x->fn < y->fn ? -1 : x->fn > y->fn ? 1 : 0;
@@ -306,8 +344,120 @@ static void named(HANDLE proc, uint64_t fn, char *out, size_t n) {   // [UIT 035
     where(proc, fn, out, n);
 }
 
+// [UIT 0521] Hot source lines: the running samples of the 12 busiest functions outside the recompiled game code (the
+// renderer, the runtime), by the PDB's line of each sampled address. A function's share says where it is slow only to
+// the function; these say which line (an inlined helper counts at its own line, in its own file).
+typedef struct { uint64_t fn; uint32_t count, line; char file[48]; } Line;
+static int by_line(const void *a, const void *b) {
+    const Line *x = a, *y = b;
+    int c = strcmp(x->file, y->file);
+    if (c) return c;
+    if (x->line != y->line) return x->line < y->line ? -1 : 1;
+    return x->fn < y->fn ? -1 : x->fn > y->fn ? 1 : 0;
+}
+static int by_line_count(const void *a, const void *b) {
+    uint32_t x = ((const Line *)a)->count, y = ((const Line *)b)->count;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void base_name(const char *path, char *out, size_t n) {
+    const char *b = path;
+    for (const char *q = path; *q; q++)
+        if (*q == '\\' || *q == '/') b = q + 1;
+    snprintf(out, n, "%s", b);
+}
+#define HOT_FNS 12
+static void hot_lines(FILE *f, HANDLE proc, const Fn *e, unsigned nall, const Fn *raw, unsigned n, uint64_t busy, const char *px) {
+    uint64_t pick[HOT_FNS];
+    unsigned np = 0;
+    for (unsigned i = 0; i < nall && np < HOT_FNS; i++) {   // e: by count
+        if (e[i].fn & FLAGS || e[i].fn < exe_lo || e[i].fn >= exe_hi) continue;
+        char name[160];
+        describe(proc, e[i].fn, name, sizeof name);
+        if (!strncmp(name, "f_", 2)) continue;
+        pick[np++] = e[i].fn;
+    }
+    Line *L = calloc(n ? n : 1, sizeof *L);
+    if (!L) return;
+    unsigned nl = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (raw[i].fn & FLAGS) continue;
+        unsigned j = 0;
+        while (j < np && pick[j] != raw[i].fn) j++;
+        if (j == np) continue;
+        IMAGEHLP_LINE64 ln = {0};
+        ln.SizeOfStruct = sizeof ln;
+        DWORD disp = 0;
+        Line l = {raw[i].fn, raw[i].count, 0, "?"};
+        if (SymGetLineFromAddr64(proc, raw[i].rip, &disp, &ln) && ln.FileName) { base_name(ln.FileName, l.file, sizeof l.file); l.line = ln.LineNumber; }
+        L[nl++] = l;
+    }
+    qsort(L, nl, sizeof *L, by_line);
+    unsigned m = 0;
+    for (unsigned i = 0; i < nl; i++) {
+        if (m && L[m - 1].fn == L[i].fn && L[m - 1].line == L[i].line && !strcmp(L[m - 1].file, L[i].file)) L[m - 1].count += L[i].count;
+        else L[m++] = L[i];
+    }
+    qsort(L, m, sizeof *L, by_line_count);
+    fprintf(f, "\n== [UIT 0521] Hot source lines of the %u busiest functions outside the recompiled game code (share of all running samples) ==\n", np);
+    fprintf(stderr, "%s hot source lines (renderer, runtime):\n", px);
+    for (unsigned i = 0; i < m && i < 60; i++) {
+        char name[160];
+        describe(proc, L[i].fn, name, sizeof name);
+        fprintf(f, "%6.2f%%  %8u  %s:%u  (in %s)\n", 100.0 * L[i].count / (busy ? busy : 1), L[i].count, L[i].file, L[i].line, name);
+        if (i < 25) fprintf(stderr, "%s %6.2f%%  %s:%u  (in %s)\n", px, 100.0 * L[i].count / (busy ? busy : 1), L[i].file, L[i].line, name);
+    }
+    free(L);
+}
+// [UIT 0521] Time in DLLs by DLL function and the game executable's call site (all threads): which call of which
+// function is the driver's time, which a memcmp or memcpy. The call site is the line of the call (return address - 1).
+typedef struct { uint64_t callee, site; uint32_t count; } Site;
+static int by_site(const void *a, const void *b) {
+    const Site *x = a, *y = b;
+    if (x->callee != y->callee) return x->callee < y->callee ? -1 : 1;
+    return x->site < y->site ? -1 : x->site > y->site ? 1 : 0;
+}
+static int by_site_count(const void *a, const void *b) {
+    uint32_t x = ((const Site *)a)->count, y = ((const Site *)b)->count;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void dll_sites(FILE *f, HANDLE proc, const Set *S, uint64_t busy, const char *px) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < PAIRS; i++) n += S->pairs[i].count != 0;
+    Site *P = calloc(n ? n : 1, sizeof *P);
+    if (!P) return;
+    unsigned k = 0;
+    for (unsigned i = 0; i < PAIRS; i++) {
+        const Pair *p = &S->pairs[i];
+        if (!p->count) continue;
+        char name[160];
+        P[k++] = (Site){describe(proc, p->callee, name, sizeof name), p->site, p->count};   // a leaf's address: its function
+    }
+    qsort(P, k, sizeof *P, by_site);
+    unsigned m = 0;
+    for (unsigned i = 0; i < k; i++) {
+        if (m && P[m - 1].callee == P[i].callee && P[m - 1].site == P[i].site) P[m - 1].count += P[i].count;
+        else P[m++] = P[i];
+    }
+    qsort(P, m, sizeof *P, by_site_count);
+    fprintf(f, "\n== [UIT 0521] Time in DLLs by DLL function and call site in the game executable (share of all running samples) ==\n");
+    fprintf(stderr, "%s time in DLLs by function and call site:\n", px);
+    for (unsigned i = 0; i < m && i < 40; i++) {
+        char cn[160], sn[160], file[48] = "?";
+        describe(proc, P[i].callee, cn, sizeof cn);
+        describe(proc, P[i].site, sn, sizeof sn);
+        IMAGEHLP_LINE64 ln = {0};
+        ln.SizeOfStruct = sizeof ln;
+        DWORD disp = 0;
+        unsigned line = 0;
+        if (SymGetLineFromAddr64(proc, P[i].site - 1, &disp, &ln) && ln.FileName) { base_name(ln.FileName, file, sizeof file); line = ln.LineNumber; }
+        fprintf(f, "%6.2f%%  %8u  %s  <-  %s at %s:%u\n", 100.0 * P[i].count / (busy ? busy : 1), P[i].count, cn, sn, file, line);
+        if (i < 15) fprintf(stderr, "%s %6.2f%%  %s  <-  %s at %s:%u\n", px, 100.0 * P[i].count / (busy ? busy : 1), cn, sn, file, line);
+    }
+    free(P);
+}
+
 static unsigned reports_written;   // [UIT 0444] reports of this run in the file (the final one included)
-static void report(const char *path, double seconds) {
+static void report(const Set *S, const char *path, double seconds, int bench) {
     HANDLE proc = GetCurrentProcess();
     sym_init(proc);
     CreateDirectoryA("diag", NULL);   // the default's folder (development output in the game folder)
@@ -316,29 +466,34 @@ static void report(const char *path, double seconds) {
     FILE *f = fopen(tmp, "w");
     if (!f) { fprintf(stderr, "[prof] cannot write %s\n", tmp); return; }
     unsigned n = 0;
-    for (unsigned i = 0; i < TABLE; i++) n += table[i].count != 0;
+    for (unsigned i = 0; i < TABLE; i++) n += S->table[i].count != 0;
     Fn *e = calloc(n ? n : 1, sizeof *e), *t = calloc(n ? n : 1, sizeof *t);
     if (!e || !t) runtime_fail("profiler report memory");
     // one entry per (rip, thread): its function start; names only for the functions that make the report
     unsigned k = 0;
     for (unsigned i = 0; i < TABLE; i++) {
-        Slot *s = &table[i];
+        Slot *s = &S->table[i];
         if (!s->count) continue;
         char name[160];
-        e[k++] = (Fn){describe(proc, s->rip & ~FLAGS, name, sizeof name) | (s->rip & FLAGS), s->count, s->thread, NULL};
+        e[k++] = (Fn){describe(proc, s->rip & ~FLAGS, name, sizeof name) | (s->rip & FLAGS), s->count, s->thread, NULL, s->rip & ~FLAGS};
     }
     memcpy(t, e, n * sizeof *e);
+    Fn *raw = malloc((n ? n : 1) * sizeof *raw);   // [UIT 0521] per sampled address, for the hot lines
+    if (!raw) runtime_fail("profiler report memory");
+    memcpy(raw, e, n * sizeof *e);
     qsort(e, n, sizeof *e, by_fn);
     unsigned nall = fold(e, n, 0);
     qsort(e, nall, sizeof *e, by_count);
     qsort(t, n, sizeof *t, by_thread_fn);
     unsigned nthr = fold(t, n, 1);
     uint64_t busy = 0;
-    for (unsigned i = 0; i < nthreads; i++) busy += thread_samples[i] - thread_wait[i];
+    for (unsigned i = 0; i < nthreads; i++) busy += S->thread_samples[i] - S->thread_wait[i];
     fprintf(f, "TOTK CPU profile: %.1f s, %llu samples (%llu running, %llu waiting in the kernel), %u threads, %llu lost\n",
-            seconds, (unsigned long long)samples_total, (unsigned long long)busy,
-            (unsigned long long)(samples_total - busy), nthreads, (unsigned long long)samples_lost);
-    fprintf(f, "One sample per thread per ~1 ms: a thread busy all the time collects ~1000 samples a second.\n\n");
+            seconds, (unsigned long long)S->samples_total, (unsigned long long)busy,
+            (unsigned long long)(S->samples_total - busy), nthreads, (unsigned long long)S->samples_lost);
+    fprintf(f, "One sample per thread per ~1 ms: a thread busy all the time collects ~1000 samples a second.\n");
+    if (bench) fprintf(f, "[UIT 0521] Only the samples taken while a Shift+F8 benchmark ran (from its start to its end).\n");
+    fprintf(f, "\n");
     // [UIT 0147] where the running samples are: recompiled game code (f_...), the DLLs (GPU driver, C runtime) or the
     // rest of the executable (the runtime, the renderer)
     uint64_t in_game = 0, in_dll = 0, in_exe = 0;
@@ -354,10 +509,11 @@ static void report(const char *path, double seconds) {
     fprintf(f, "Running samples: %.1f%% in recompiled game code (f_...), %.1f%% in the rest of the executable (runtime, "
                "renderer), %.1f%% in DLLs (GPU driver, C runtime, system).\n\n",
             100 * in_game / all, 100 * in_exe / all, 100 * in_dll / all);
-    fprintf(stderr, "[prof] after %.0f s: %llu samples; running: %.1f%% recompiled game code, %.1f%% runtime + renderer, "
-                    "%.1f%% DLLs (driver, C runtime)\n", seconds, (unsigned long long)samples_total,
+    const char *px = bench ? "[prof] [benchmark window]" : "[prof]";   // [UIT 0521]
+    fprintf(stderr, "%s after %.0f s: %llu samples; running: %.1f%% recompiled game code, %.1f%% runtime + renderer, "
+                    "%.1f%% DLLs (driver, C runtime)\n", px, seconds, (unsigned long long)S->samples_total,
             100 * in_game / all, 100 * in_exe / all, 100 * in_dll / all);
-    fprintf(stderr, "[prof] top functions, all threads (share of running samples):\n");
+    fprintf(stderr, "%s top functions, all threads (share of running samples):\n", px);
     fprintf(f, "== Running samples by function (all threads) ==\n");
     for (unsigned i = 0, shown = 0; i < nall && shown < 100; i++) {
         if (e[i].fn & FLAGS) continue;
@@ -365,13 +521,15 @@ static void report(const char *path, double seconds) {
         char name[240];
         named(proc, e[i].fn, name, sizeof name);
         fprintf(f, "%6.2f%%  %8u  %s\n", 100.0 * e[i].count / (busy ? busy : 1), e[i].count, name);
-        if (shown <= 25) fprintf(stderr, "[prof] %6.2f%%  %s\n", 100.0 * e[i].count / (busy ? busy : 1), name);
+        if (shown <= 25) fprintf(stderr, "%s %6.2f%%  %s\n", px, 100.0 * e[i].count / (busy ? busy : 1), name);
     }
+    hot_lines(f, proc, e, nall, raw, n, busy, px);   // [UIT 0521]
+    dll_sites(f, proc, S, busy, px);
     // [UIT 0363] the game's main thread: the game-code thread with the most samples in recompiled game code (f_...),
     // picked once and kept while it lives (a busier submit thread no longer takes its place between reports)
     unsigned main_th = MAX_THREADS;
     for (unsigned th = 0; th < nthreads && main_tid; th++)
-        if (tids[th] == main_tid && thread_samples[th] > thread_wait[th]) main_th = th;
+        if (tids[th] == main_tid && S->thread_samples[th] > S->thread_wait[th]) main_th = th;
     if (main_th == MAX_THREADS) {
         uint64_t game_samples[MAX_THREADS] = {0};
         for (unsigned i = 0; i < nthr; i++) {
@@ -389,16 +547,16 @@ static void report(const char *path, double seconds) {
                    "once and kept in later reports.\n", tids[main_th]);
     fprintf(f, "\n== Threads (busy = share of the thread's samples outside kernel waits) ==\n");
     for (unsigned th = 0; th < nthreads; th++) {
-        uint64_t run = thread_samples[th] - thread_wait[th];
+        uint64_t run = S->thread_samples[th] - S->thread_wait[th];
         if (run < 50) continue;
         char label[96];
         thread_label(tids[th], label, sizeof label);
         fprintf(f, "thread %5lu%s%s%s%s: busy %5.1f%% (%llu running samples)\n", tids[th], is_guest(tids[th]) ? " [game code]" : "",
-                th == main_th ? " [the game's main thread]" : "", *label ? " " : "", label, 100.0 * run / thread_samples[th],
+                th == main_th ? " [the game's main thread]" : "", *label ? " " : "", label, 100.0 * run / S->thread_samples[th],
                 (unsigned long long)run);
         if (th == main_th)
-            fprintf(stderr, "[prof] the game's main thread (%lu): busy %.1f%%; its top functions:\n", tids[th],
-                    100.0 * run / thread_samples[th]);
+            fprintf(stderr, "%s the game's main thread (%lu): busy %.1f%%; its top functions:\n", px, tids[th],
+                    100.0 * run / S->thread_samples[th]);
         unsigned a = 0;
         while (a < nthr && t[a].thread != th) a++;
         unsigned b = a;
@@ -410,7 +568,7 @@ static void report(const char *path, double seconds) {
             char name[240];
             named(proc, t[i].fn, name, sizeof name);
             fprintf(f, "        %5.1f%%  %s\n", 100.0 * t[i].count / run, name);
-            if (th == main_th && shown <= 15) fprintf(stderr, "[prof]   %5.1f%%  %s\n", 100.0 * t[i].count / run, name);
+            if (th == main_th && shown <= 15) fprintf(stderr, "%s   %5.1f%%  %s\n", px, 100.0 * t[i].count / run, name);
         }
         fprintf(f, "      time in DLLs, by the game executable's function that called them:\n");
         for (unsigned i = a, shown = 0; i < b && shown < 16; i++) {
@@ -427,7 +585,7 @@ static void report(const char *path, double seconds) {
                 shown++;
                 char name[240];
                 named(proc, t[i].fn & ~FLAGS, name, sizeof name);
-                fprintf(f, "        %5.1f%%  %s\n", 100.0 * t[i].count / thread_samples[th], name);
+                fprintf(f, "        %5.1f%%  %s\n", 100.0 * t[i].count / S->thread_samples[th], name);
             }
         }
     }
@@ -435,6 +593,7 @@ static void report(const char *path, double seconds) {
     ok &= fclose(f) == 0;
     free(e);
     free(t);
+    free(raw);
     if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
         fprintf(stderr, "[prof] cannot write %s\n", path);
         return;
@@ -443,11 +602,45 @@ static void report(const char *path, double seconds) {
     if (!GetFullPathNameA(path, sizeof full, full, NULL)) snprintf(full, sizeof full, "%s", path);
     fprintf(stderr, "[prof] full report written to %s\n", full);
     fflush(stderr);
-    reports_written++;   // [UIT 0444]
+    if (!bench) reports_written++;   // [UIT 0444] (the session's reports; [UIT 0521] not the benchmark windows)
 }
 
 static double start_s, duration_s;
 static char out_path[512] = "diag/profile.txt";
+
+// [UIT 0521] The Shift+F8 benchmark's window: from the pass that sees it running to the pass that sees it ended, the
+// samples also go to a set of their own, written as <report>-bench<N>.txt when it ends (N: 1, 2, ... in this run)
+// with its top lists in the log ("[prof] [benchmark window]"). The session's report still has every sample.
+static unsigned bench_n;
+static uint64_t bench_t0;
+static void bench_path(unsigned k, char *out, size_t n) {
+    const char *dot = strrchr(out_path, '.'), *sl = strrchr(out_path, '\\'), *fs = strrchr(out_path, '/');
+    if (fs > sl) sl = fs;
+    size_t stem = dot && dot > (sl ? sl : out_path) ? (size_t)(dot - out_path) : strlen(out_path);
+    snprintf(out, n, "%.*s-bench%u%s", (int)stem, out_path, k, out_path + stem);
+}
+static void bench_report(uint64_t now, int cut) {
+    g_bench_on = 0;
+    char path[600];
+    bench_path(++bench_n, path, sizeof path);
+    double sec = (now - bench_t0) / 1e9;
+    fprintf(stderr, "[prof] [benchmark window] %u: %.1f s sampled%s; report %s\n", bench_n, sec,
+            cut ? " (the game closed during the benchmark: up to then)" : "", path);
+    report(&g_bench, path, sec, 1);
+}
+static void bench_track(uint64_t now) {
+    int b = uit_bench_running();
+    if (b && !g_bench_on) {
+        memset(g_bench.table, 0, TABLE * sizeof *g_bench.table);
+        memset(g_bench.pairs, 0, PAIRS * sizeof *g_bench.pairs);
+        g_bench.samples_total = g_bench.samples_lost = 0;
+        memset(g_bench.thread_samples, 0, sizeof g_bench.thread_samples);
+        memset(g_bench.thread_wait, 0, sizeof g_bench.thread_wait);
+        bench_t0 = now;
+        g_bench_on = 1;
+        fprintf(stderr, "[prof] [benchmark window] %u: sampling the benchmark on its own too\n", bench_n + 1);
+    } else if (!b && g_bench_on) bench_report(now, 0);
+}
 
 static DWORD WINAPI profiler(void *unused) {
     (void)unused;
@@ -472,17 +665,20 @@ static DWORD WINAPI profiler(void *unused) {
     int closing = 0;
     for (uint64_t now; (now = runtime_now_ns()) < end; passes++) {
         if (now - listed >= 500000000ull) { list_threads(self); listed = now; }
+        bench_track(now);   // [UIT 0521]
         sample_all();
         if (period_s > 0 && now - t0 >= (uint64_t)((reports + 1) * period_s * 1e9)) {   // [UIT 0147]
             reports++;
-            report(out_path, (now - t0) / 1e9);
+            report(&g_all, out_path, (now - t0) / 1e9, 0);
         }
         if (WaitForSingleObject(stop_ev, 1) == WAIT_OBJECT_0) { closing = 1; break; }   // [UIT 0363] the 1 ms pause, ended early by closing
     }
     double sampled = (runtime_now_ns() - t0) / 1e9;
     fprintf(stderr, "[prof] %s after %.0f s: %.0f passes a second; writing the final report\n",
             closing ? "game closing" : "sampling done", sampled, passes / (sampled > 0 ? sampled : 1));
-    report(out_path, sampled);
+    uint64_t closed_at = runtime_now_ns();
+    report(&g_all, out_path, sampled, 0);
+    if (g_bench_on) bench_report(closed_at, 1);   // [UIT 0521] a benchmark still running: its window so far (after the session's)
     SetEvent(done_ev);
     return 0;
 }
@@ -514,8 +710,17 @@ void runtime_profiler_start(void) {
         else if (DeleteFileA(out_path)) fprintf(stderr, "[prof] the previous run's report was removed\n");
         else fprintf(stderr, "[prof] note: %s is from an earlier run and could not be moved aside\n", out_path);
     }
-    table = calloc(TABLE, sizeof *table);
-    if (!table) runtime_fail("profiler table");
+    g_all.table = calloc(TABLE, sizeof *g_all.table);
+    g_bench.table = calloc(TABLE, sizeof *g_bench.table);   // [UIT 0521]
+    g_all.pairs = calloc(PAIRS, sizeof *g_all.pairs);
+    g_bench.pairs = calloc(PAIRS, sizeof *g_bench.pairs);
+    if (!g_all.table || !g_bench.table || !g_all.pairs || !g_bench.pairs) runtime_fail("profiler table");
+    for (unsigned k = 1; k <= 32; k++) {   // [UIT 0521] an earlier run's benchmark reports never look like this run's
+        char bp[600];
+        bench_path(k, bp, sizeof bp);
+        if (GetFileAttributesA(bp) != INVALID_FILE_ATTRIBUTES && DeleteFileA(bp) && k == 1)
+            fprintf(stderr, "[prof] the previous run's benchmark reports were removed\n");
+    }
     ntdll = GetModuleHandleA("ntdll.dll");
     win32u = GetModuleHandleA("win32u.dll");
     module_range(ntdll, &ntdll_lo, &ntdll_hi);
