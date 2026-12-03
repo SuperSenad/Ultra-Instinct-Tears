@@ -11,6 +11,8 @@
 // ---- backend_vk.c
 const p_set_rt *vkb_rt(void);    // current render targets
 uint64_t vkb_frame(void);         // presents so far
+double vkb_uptime_s(void);        // [UIT 0523] seconds since this process started (as the [long frame] lines)
+int vkb_fu_class(int astc, int gathered, int streamed);   // [UIT 0523] a first upload's path (vkb_tex.c)
 int vkb_rt_count(void);           // colour targets of the current pass
 VkExtent2D vkb_rt_extent(void);   // the current pass's render area
 int vkb_slot(void);               // the command slot of the submission being replayed (per-slot rings / pools)
@@ -237,6 +239,16 @@ enum { UBT_READS, UBT_LOOKUP, UBT_FLUSH, UBT_MAKE, UBT_FOREIGN, UBT_N };
 int vkb_ubt_sample(int what);                          // counts the call; whether to time it (every call; every 16th of UBT_READS, UBT_LOOKUP)
 uint64_t vkb_ubt_tick(void);
 void vkb_ubt_add(int what, uint64_t t0);
+// [UIT 0523] CPU time of a draw's descriptors (vkb_draw.c resolve_set / bind_set, vkb_desc.c vkb_db_set): every 16th
+// resolve_set of a thread is timed whole (vkb_dst_begin), its parts added; the per-frame line scales by calls / timed.
+// DST_HASH: hashing the writes and the lookup; DST_WRITE: writing a new set (descriptor memory, cache lookups), less
+// DST_GET; DST_GET: the driver (vkGetDescriptorEXT; with descriptor sets, vkAllocateDescriptorSets + vkUpdateDescriptorSets);
+// DST_BIND: bind_set (vkCmdSetDescriptorBufferOffsetsEXT / vkCmdBindDescriptorSets, or the skip when bound already).
+enum { DST_HASH, DST_WRITE, DST_GET, DST_BIND, DST_N };
+int vkb_dst_begin(void);                    // counts the call; whether this one is timed (then vkb_dst_on() until the next)
+int vkb_dst_on(void);
+void vkb_dst_add(int what, uint64_t t0);    // the time since t0 (vkb_ubt_tick) to `what`
+uint64_t vkb_dst_get_take(void);            // DST_GET ticks added since vkb_dst_begin or the last take (DST_WRITE excludes them)
 int vkb_mirror_touch(uint64_t addr, uint64_t len);     // vkb_draw.c: a mirror overlaps the range
 // [UIT 0335] GPU writes to memory in the submission (inline updates, buffer copies), at this position: later CPU reads
 // (vkb_ucap_read) see their bytes. Several recording threads: the walk notes them (recording threads are ignored)

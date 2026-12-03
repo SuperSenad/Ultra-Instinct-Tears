@@ -1657,6 +1657,29 @@ static void up_count(int r, uint64_t stamp, uint64_t bytes, uint64_t ns) {
 void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads) { *uploads = atomic_load(&g_up_first); *reuploads = atomic_load(&g_up_again); }
 uint64_t mtl_upload_bytes(void) { return atomic_load(&g_up_bytes); }
 uint64_t mtl_upload_ns_take(void) { uint64_t n = atomic_load(&g_up_ns); return n - atomic_exchange(&g_up_ns_taken, n); }
+// [UIT 0523] First uploads by path (the per-frame line, and one line each for the first 48 of 4 MiB or more that were
+// not streamed): uit554 bench2 had 24-52 MiB of first uploads in single frames while streaming queued none, and its
+// [slow upload] lines (32 at most) were "uncompressed / BCn". Streaming exists only on the ASTC path (stream_block).
+enum { FU_STREAMED, FU_ASTC_WHOLE, FU_VPOOL, FU_OTHER, FU_N };
+static _Atomic uint64_t g_fu_n[FU_N], g_fu_bytes[FU_N], g_fu_big_said;
+static pthread_mutex_t g_fu_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_fu_frame, g_fu_frame_bytes, g_fu_max, g_fu_max_frame;   // g_fu_mu: the most not streamed in one frame
+static __thread int t_fu_class = -1;
+static __thread const char *t_fu_why;
+int vkb_fu_class(int astc, int gathered, int streamed) {   // (tools/tests/test_tex_fu.c)
+    return gathered ? FU_VPOOL : !astc ? FU_OTHER : streamed ? FU_STREAMED : FU_ASTC_WHOLE;
+}
+static void fu_note(int cls, uint64_t bytes) {
+    atomic_fetch_add_explicit(&g_fu_n[cls], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_fu_bytes[cls], bytes, memory_order_relaxed);
+    if (cls == FU_STREAMED) return;
+    uint64_t fr = vkb_frame();
+    pthread_mutex_lock(&g_fu_mu);
+    if (fr != g_fu_frame) { g_fu_frame = fr; g_fu_frame_bytes = 0; }
+    g_fu_frame_bytes += bytes;
+    if (g_fu_frame_bytes > g_fu_max) { g_fu_max = g_fu_frame_bytes; g_fu_max_frame = fr; }
+    pthread_mutex_unlock(&g_fu_mu);
+}
 // [UIT 0438] TOTK_VK_GPU_CPU_REWRITE (on; =0 as before): a GPU-drawn image whose latest drawing was copied back whole
 // into game memory, and which the game then wrote there, is taken from game memory again (uploaded before its next use;
 // GPU-drawn again from its next drawing on). TotK bakes its 260x260 grass maps on the GPU and then marks burnt grass in
@@ -1733,6 +1756,19 @@ int vkb_tex_upload(VkCommandBuffer cb, vkb_image *im) {
     if (r && im->wb_ok) iwb_pos(im);   // [UIT 0449] its contents changed here too
     up_count(r, stamp, vkb_ring_bytes_tl - rb0, runtime_now_ns() - t0);
     uint64_t ms = (runtime_now_ns() - t0) / 1000000ull;
+    if (r && t_fu_class >= 0) {   // [UIT 0523] a first upload (tex_upload set the path)
+        nvn_texlayout L;
+        nvn_tex_layout(&im->d, &L);
+        fu_note(t_fu_class, L.size);
+        if (t_fu_class != FU_STREAMED && L.size >= (4u << 20) && atomic_fetch_add_explicit(&g_fu_big_said, 1, memory_order_relaxed) < 48) {
+            static const char *const nm[FU_N] = {"ASTC, streamed", "ASTC, whole", "virtual pool (gathered), whole", "not ASTC, whole"};
+            VLOG("[UIT 0523] first upload of texture %llu not streamed: %.1f MiB in %.1f ms, format %#x %ux%ux%u, %u levels, at %p; "
+                 "%s: %s; present %llu, %.2f s", (unsigned long long)im->serial, L.size / 1048576.0, (runtime_now_ns() - t0) / 1e6, im->d.format,
+                 im->width, im->height, im->depth > 1 ? im->depth : im->layers, im->levels, (const void *)im->storage, nm[t_fu_class],
+                 t_fu_why ? t_fu_why : "?", (unsigned long long)vkb_frame(), vkb_uptime_s());
+        }
+    }
+    t_fu_class = -1;
     if (r && ms >= 20) {   // 0008: which textures make long submissions (test4: 0.2-0.6 s of uploads with no ASTC)
         uint64_t n = __atomic_fetch_add(&g_t_slow, 1, __ATOMIC_RELAXED);
         if (n < 32) VLOG("[slow upload] texture %llu: %llu ms (format %#x %ux%ux%u, %u levels, %s%s)", (unsigned long long)im->serial,
@@ -1783,6 +1819,21 @@ void vkb_tex_stream_log(double f) {
         pthread_mutex_lock(&g_st_mu);
         g_s_full_max = 0;   // the longest per line
         pthread_mutex_unlock(&g_st_mu);
+    }
+    {   // [UIT 0523] first uploads by path
+        static uint64_t pn[FU_N], pb[FU_N];
+        uint64_t n[FU_N], b[FU_N];
+        for (int i = 0; i < FU_N; i++) { n[i] = atomic_load(&g_fu_n[i]); b[i] = atomic_load(&g_fu_bytes[i]); }
+        pthread_mutex_lock(&g_fu_mu);
+        uint64_t mx = g_fu_max, mxf = g_fu_max_frame;
+        g_fu_max = 0;   // the most per line
+        pthread_mutex_unlock(&g_fu_mu);
+        VLOG("per frame: [UIT 0523] first texture uploads by path: ASTC streamed %.1f (%.2f MiB), ASTC whole %.1f (%.2f MiB), "
+             "virtual pool %.1f (%.2f MiB), not ASTC %.1f (%.2f MiB); the most not streamed in one present since the last line %.1f MiB (present %llu)",
+             (double)(n[0] - pn[0]) / f, (double)(b[0] - pb[0]) / 1048576.0 / f, (double)(n[1] - pn[1]) / f, (double)(b[1] - pb[1]) / 1048576.0 / f,
+             (double)(n[2] - pn[2]) / f, (double)(b[2] - pb[2]) / 1048576.0 / f, (double)(n[3] - pn[3]) / f, (double)(b[3] - pb[3]) / 1048576.0 / f,
+             mx / 1048576.0, (unsigned long long)mxf);
+        memcpy(pn, n, sizeof pn); memcpy(pb, b, sizeof pb);
     }
     static uint64_t pgs, pf, pl, psl, pbl;
     uint64_t gs = __atomic_load_n(&g_t_gpu_stale, __ATOMIC_RELAXED), fl = __atomic_load_n(&g_s_failed, __ATOMIC_RELAXED),
@@ -1904,6 +1955,20 @@ static void read_one(void *c, int i) {
     size_t n = x->bcf == VKB_BC_1 ? bc1_size(s->lw, s->lh, s->ld) : bc7_size(s->lw, s->lh, s->ld);
     x->got[i] = vkb_bc7_read(s->k, x->at[i], n);
 }
+// [UIT 0523] Why a texture's larger levels may not stream (NULL: they may), the condition astc_upload has always used,
+// named for the per-upload log below: only ASTC textures (made BC7 / BC1 from the cache) stream at all.
+static const char *stream_block(const vkb_image *im, int may_stream) {
+    const nvn_texdesc *d = &im->d;
+    if (!may_stream) return "not its first upload, or in a virtual pool (gathered)";
+    if (!tc()->async) return "streaming off (TOTK_TEX_ASYNC=0)";
+    if (im->bc7) return "already BC7";
+    if (im->depth > 1 || d->target == NVN_TEXTURE_TARGET_3D) return "3D";
+    if (d->target == NVN_TEXTURE_TARGET_1D || d->target == NVN_TEXTURE_TARGET_1D_ARRAY) return "1D";
+    if (im->levels < 2) return "one level";
+    if (im->levels > 16) return "over 16 levels";
+    if (im->gpu_written) return "GPU-written";
+    return NULL;
+}
 // may_stream: the first upload of a texture in ordinary game memory. Its levels over TOTK_TEX_TAIL texels then stream
 // in (when its small levels are all in the cache in one format and it became BC7 / BC1).
 static void astc_upload(VkCommandBuffer cb, vkb_image *im, const uint8_t *src, int bw, int bh, int srgb, int may_stream) {
@@ -1913,8 +1978,7 @@ static void astc_upload(VkCommandBuffer cb, vkb_image *im, const uint8_t *src, i
     surf_t *sf = calloc((size_t)(ns ? ns : 1), sizeof *sf);
     if (!sf) die("ASTC surfaces");
     uint32_t split = 0;   // levels [0, split) streamed
-    if (may_stream && tc()->async && !im->bc7 && im->depth <= 1 && im->levels >= 2 && im->levels <= 16 && !im->gpu_written &&
-        d->target != NVN_TEXTURE_TARGET_1D && d->target != NVN_TEXTURE_TARGET_1D_ARRAY && d->target != NVN_TEXTURE_TARGET_3D) {
+    if (!stream_block(im, may_stream)) {
         while (split < im->levels - 1 && ((im->width >> split) > (uint32_t)tc()->tail || (im->height >> split) > (uint32_t)tc()->tail)) split++;
         if (split && __atomic_load_n(&g_s_pending_bytes, __ATOMIC_RELAXED) > tc()->max_pending) split = 0;   // enough waiting: whole
     }
@@ -2259,8 +2323,17 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
         im->vpool_gen = gen;
     }
     int srgb = d->format >= 0x87 && d->format <= 0x94;
-    if (im->astc && vkb_bc7_on() && bpb == 16) {
+    int astc_path = im->astc && vkb_bc7_on() && bpb == 16;
+    if (first) {   // [UIT 0523] which path, and why not streamed (vkb_tex_upload counts it)
+        t_fu_class = vkb_fu_class(astc_path, gathered != NULL, 0);
+        t_fu_why = gathered ? "TOTK keeps it in a virtual pool; only textures in ordinary game memory stream"
+                 : !astc_path ? (im->astc ? "ASTC decoded on the CPU (BC7 off), no streaming path" : "only ASTC textures stream; native BCn and uncompressed formats upload every level at once")
+                 : stream_block(im, 1);
+    }
+    if (astc_path) {
         astc_upload(cb, im, src, bw, bh, srgb, first && !gathered);
+        if (first && !gathered && __atomic_load_n((sjob **)&im->stream, __ATOMIC_ACQUIRE)) t_fu_class = FU_STREAMED;
+        else if (first && !gathered && !t_fu_why) t_fu_why = "eligible, but uploaded whole (its small levels not all in the cache, or over TOTK_TEX_STREAM_MAX_MB waiting)";
         free(gathered);
         __atomic_store_n(&im->uploading, 0, __ATOMIC_RELEASE);
         return 1;

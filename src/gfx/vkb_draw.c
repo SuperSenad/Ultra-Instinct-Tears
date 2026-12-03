@@ -1304,6 +1304,7 @@ static void hmix(uint64_t *h1, uint64_t *h2, uint64_t v) {
     *h2 ^= *h2 >> 29;
 }
 static VkDescriptorSet resolve_set(writes_t *W, int compute) {
+    uint64_t ts = vkb_dst_begin() ? vkb_ubt_tick() : 0;   // [UIT 0523] every 16th timed (vkb.h DST_*)
     uint64_t h1 = 0xcbf29ce484222325ull, h2 = 0x84222325cbf29ce4ull;
     for (int i = 0; i < W->n; i++) {
         const VkWriteDescriptorSet *w = &W->w[i];
@@ -1325,11 +1326,15 @@ static VkDescriptorSet resolve_set(writes_t *W, int compute) {
             uint32_t k = (at + (uint32_t)probe) & (SETS - 1);
             if (B->dsets[compute][k].rec == g_sub && B->dsets[compute][k].gen == gen && B->dsets[compute][k].h1 == h1 && B->dsets[compute][k].h2 == h2) {
                 vkb_cnt_add(g_sets_reused, 1);
+                if (ts) vkb_dst_add(DST_HASH, ts);
                 return (VkDescriptorSet)(uintptr_t)(B->dsets[compute][k].off + 1);
             }
             if (B->dsets[compute][k].rec != g_sub || B->dsets[compute][k].gen != gen) { at = k; break; }
         }
+        uint64_t tw = 0;
+        if (ts) { vkb_dst_add(DST_HASH, ts); tw = vkb_ubt_tick(); }
         VkDeviceSize off = vkb_db_set(vkb_cmd(), vkb_slot(), g_rec, W->w, W->n, compute);
+        if (tw) { uint64_t g = vkb_dst_get_take(); vkb_dst_add(DST_WRITE, tw + g); }   // less the driver's part (DST_GET)
         B->dsets[compute][at].rec = g_sub; B->dsets[compute][at].gen = vkb_db_gen(); B->dsets[compute][at].h1 = h1; B->dsets[compute][at].h2 = h2;
         B->dsets[compute][at].off = off;
         vkb_cnt_add(g_sets_new, 1);
@@ -1337,17 +1342,30 @@ static VkDescriptorSet resolve_set(writes_t *W, int compute) {
     }
     for (int probe = 0; probe < 8 && !no_cache(); probe++) {
         uint32_t k = (at + (uint32_t)probe) & (SETS - 1);
-        if (B->sets[compute][k].rec == g_sub && B->sets[compute][k].h1 == h1 && B->sets[compute][k].h2 == h2) { vkb_cnt_add(g_sets_reused, 1); return B->sets[compute][k].set; }
+        if (B->sets[compute][k].rec == g_sub && B->sets[compute][k].h1 == h1 && B->sets[compute][k].h2 == h2) {
+            vkb_cnt_add(g_sets_reused, 1);
+            if (ts) vkb_dst_add(DST_HASH, ts);
+            return B->sets[compute][k].set;
+        }
         if (B->sets[compute][k].rec != g_sub) { at = k; break; }
     }
+    uint64_t tg = 0;
+    if (ts) { vkb_dst_add(DST_HASH, ts); tg = vkb_ubt_tick(); }
     VkDescriptorSet set = alloc_set(compute);
     for (int i = 0; i < W->n; i++) W->w[i].dstSet = set;
     vk.vkUpdateDescriptorSets(vkc.device, (uint32_t)W->n, W->w, 0, NULL);
+    if (tg) vkb_dst_add(DST_GET, tg);
     B->sets[compute][at].rec = g_sub; B->sets[compute][at].h1 = h1; B->sets[compute][at].h2 = h2; B->sets[compute][at].set = set;
     vkb_cnt_add(g_sets_new, 1);
     return set;
 }
-static void bind_set(VkCommandBuffer cb, VkDescriptorSet set, int compute) {
+static void bind_set_(VkCommandBuffer cb, VkDescriptorSet set, int compute);
+static void bind_set(VkCommandBuffer cb, VkDescriptorSet set, int compute) {   // [UIT 0523] timed with the resolve_set before it
+    uint64_t t0 = vkb_dst_on() ? vkb_ubt_tick() : 0;
+    bind_set_(cb, set, compute);
+    if (t0) vkb_dst_add(DST_BIND, t0);
+}
+static void bind_set_(VkCommandBuffer cb, VkDescriptorSet set, int compute) {
     if (vkb_db_on()) {   // `set` is offset + 1 in descriptor memory
         VkDeviceSize off = (VkDeviceSize)(uintptr_t)set - 1;
         uint64_t gen = vkb_db_gen();

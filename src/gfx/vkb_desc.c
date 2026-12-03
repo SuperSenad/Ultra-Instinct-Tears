@@ -149,7 +149,9 @@ static const uint8_t *descriptor(const VkWriteDescriptorSet *w, uint64_t rec, si
         if (w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) gi.data.pUniformBuffer = &ai; else gi.data.pStorageBuffer = &ai;
     } else if (w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) gi.data.pCombinedImageSampler = w->pImageInfo;
     else gi.data.pStorageImage = w->pImageInfo;
+    uint64_t tg = vkb_dst_on() ? vkb_ubt_tick() : 0;   // [UIT 0523] the driver's part (vkb.h DST_GET)
     vk.vkGetDescriptorEXT(vkc.device, &gi, n, out);
+    if (tg) vkb_dst_add(DST_GET, tg);
     vkb_cnt_add(g_get_calls, 1);
     if (e) { e->rec = rec; e->k0 = k0; e->k1 = k1; e->k2 = k2; e->k3 = k3; e->len = (uint8_t)n; }
     *len = n;

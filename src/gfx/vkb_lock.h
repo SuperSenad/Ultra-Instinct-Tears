@@ -26,10 +26,19 @@ static inline void vkb_lock(pthread_mutex_t *m, int kind) {
 // A reader-writer lock for the tables the recording threads read for every draw (pools, the texture registry): readers
 // do not exclude each other. Windows SRWLOCK (pointer-sized, zero = unlocked); backend_vk.c implements it.
 typedef struct { void *opaque; } vkb_rw;
-void vkb_rw_read(vkb_rw *l, int kind);
+// [UIT 0523] Each taker names its call site (file:line): a wait of TOTK_VK_LOCK_LOG_MS (5) or more logs the waiter's
+// site and the writer holding the lock then (site, thread, held so far), and a writer that held it that long logs its
+// own site and time at release (the first 64 lines of each). Readers are not tracked (they take it for every draw):
+// a writer that waited on readers says so.
+#define VKB_SITE_S2(x) #x
+#define VKB_SITE_S(x) VKB_SITE_S2(x)
+#define VKB_SITE __FILE__ ":" VKB_SITE_S(__LINE__)
+void vkb_rw_read_at(vkb_rw *l, int kind, const char *site);
 void vkb_rw_read_end(vkb_rw *l);
-void vkb_rw_write(vkb_rw *l, int kind);
+void vkb_rw_write_at(vkb_rw *l, int kind, const char *site);
 void vkb_rw_write_end(vkb_rw *l);
+#define vkb_rw_read(l, kind) vkb_rw_read_at((l), (kind), VKB_SITE)
+#define vkb_rw_write(l, kind) vkb_rw_write_at((l), (kind), VKB_SITE)
 
 // Counters the recording threads bump per draw (the per-frame log lines): one cache line per recording thread, summed
 // when read, so that threads do not contend for one counter.

@@ -163,23 +163,69 @@ static _Atomic uint64_t g_pool_gen = 1;
 static void pool_gen_bump(void) { atomic_fetch_add_explicit(&g_pool_gen, 1, memory_order_release); }
 static uint64_t g_pool_bytes;
 
-// vkb_lock.h: Windows slim reader-writer locks (zero-initialised = unlocked), with the wait measured as vkb_lock does
-void vkb_rw_read(vkb_rw *l, int kind) {
+// vkb_lock.h: Windows slim reader-writer locks (zero-initialised = unlocked), with the wait measured as vkb_lock does.
+// [UIT 0523] Lock holders: the writer holding each kind (its site, Windows thread, recording thread, since when) is
+// kept while it holds it; a long wait (TOTK_VK_LOCK_LOG_MS, 5; 0: off) logs both sides, a long hold the holder (vkb_lock.h).
+#include "vkb_lkhold.h"
+static int t_worker_get(void);
+static vkb_lkhold g_lkh[LK_COUNT];
+static int lk_log_ns_init(void) {
+    const char *e = getenv("TOTK_VK_LOCK_LOG_MS");
+    double ms = e && *e ? atof(e) : 5.0;
+    return ms <= 0 ? 0 : ms > 1000 ? 1000000000 : (int)(ms * 1e6);
+}
+static int lk_log_ns(void) { static int v = -1; if (v < 0) v = lk_log_ns_init(); return v; }
+static const char *const lk_name[LK_COUNT] = {"texture registry", "images", "pools"};
+static _Atomic uint32_t g_lk_said_wait, g_lk_said_hold;
+static void lk_waited(int kind, int write, const char *site, uint64_t t0, uint64_t t1) {
+    uint64_t lim = (uint64_t)lk_log_ns();
+    if (!lim || t1 - t0 < lim || kind < 0 || kind >= LK_COUNT) return;
+    if (atomic_fetch_add_explicit(&g_lk_said_wait, 1, memory_order_relaxed) >= 64) return;
+    vkb_lkhold_seen h;
+    vkb_lkhold_last(&g_lkh[kind], &h);
+    char who[320];
+    if (h.site && h.t1 >= t0) snprintf(who, sizeof who, "the last writer, released during the wait: %s, thread %u (recording thread %d), held %.2f ms",
+                                          vkb_lkhold_base(h.site), h.tid, h.worker, (h.t1 - h.t0) / 1e6);
+    else snprintf(who, sizeof who, "no writer released it during the wait: readers held it");
+    VLOG("[UIT 0523] %s lock: thread %u (recording thread %d) waited %.2f ms to %s at %s, present %llu, %.2f s; %s", lk_name[kind],
+         (unsigned)GetCurrentThreadId(), t_worker_get(), (t1 - t0) / 1e6, write ? "write" : "read", vkb_lkhold_base(site),
+         (unsigned long long)vkb_frame(), vkb_uptime_s(), who);
+}
+void vkb_rw_read_at(vkb_rw *l, int kind, const char *site) {
     if (TryAcquireSRWLockShared((PSRWLOCK)l)) return;
     uint64_t t0 = runtime_now_ns();
     AcquireSRWLockShared((PSRWLOCK)l);
-    atomic_fetch_add_explicit(&vkb_lock_wait_ns[kind], runtime_now_ns() - t0, memory_order_relaxed);
+    uint64_t t1 = runtime_now_ns();
+    atomic_fetch_add_explicit(&vkb_lock_wait_ns[kind], t1 - t0, memory_order_relaxed);
     atomic_fetch_add_explicit(&vkb_lock_waits[kind], 1, memory_order_relaxed);
+    lk_waited(kind, 0, site, t0, t1);
 }
 void vkb_rw_read_end(vkb_rw *l) { ReleaseSRWLockShared((PSRWLOCK)l); }
-void vkb_rw_write(vkb_rw *l, int kind) {
-    if (TryAcquireSRWLockExclusive((PSRWLOCK)l)) return;
-    uint64_t t0 = runtime_now_ns();
-    AcquireSRWLockExclusive((PSRWLOCK)l);
-    atomic_fetch_add_explicit(&vkb_lock_wait_ns[kind], runtime_now_ns() - t0, memory_order_relaxed);
-    atomic_fetch_add_explicit(&vkb_lock_waits[kind], 1, memory_order_relaxed);
+void vkb_rw_write_at(vkb_rw *l, int kind, const char *site) {
+    uint64_t t0 = 0, t1;
+    if (!TryAcquireSRWLockExclusive((PSRWLOCK)l)) {
+        t0 = runtime_now_ns();
+        AcquireSRWLockExclusive((PSRWLOCK)l);
+        t1 = runtime_now_ns();
+        atomic_fetch_add_explicit(&vkb_lock_wait_ns[kind], t1 - t0, memory_order_relaxed);
+        atomic_fetch_add_explicit(&vkb_lock_waits[kind], 1, memory_order_relaxed);
+    } else t1 = lk_log_ns() ? runtime_now_ns() : 0;
+    if (kind >= 0 && kind < LK_COUNT) vkb_lkhold_take(&g_lkh[kind], l, site, (uint32_t)GetCurrentThreadId(), t_worker_get(), t1);
+    if (t0) lk_waited(kind, 1, site, t0, t1);
 }
-void vkb_rw_write_end(vkb_rw *l) { ReleaseSRWLockExclusive((PSRWLOCK)l); }
+void vkb_rw_write_end(vkb_rw *l) {
+    for (int k = 0; k < LK_COUNT; k++) {
+        if (g_lkh[k].lock != l) continue;
+        uint64_t t = lk_log_ns() ? runtime_now_ns() : 0;
+        const char *site; uint64_t held = vkb_lkhold_give(&g_lkh[k], t, &site);
+        ReleaseSRWLockExclusive((PSRWLOCK)l);
+        if (t && held >= (uint64_t)lk_log_ns() && atomic_fetch_add_explicit(&g_lk_said_hold, 1, memory_order_relaxed) < 64)
+            VLOG("[UIT 0523] %s lock: held %.2f ms for writing at %s by thread %u (recording thread %d), present %llu, %.2f s", lk_name[k],
+                 held / 1e6, vkb_lkhold_base(site), (unsigned)GetCurrentThreadId(), t_worker_get(), (unsigned long long)vkb_frame(), vkb_uptime_s());
+        return;
+    }
+    ReleaseSRWLockExclusive((PSRWLOCK)l);
+}
 
 // ---- per recording thread (vkb_mt.c design, implemented below in "several recording threads")
 static __thread int t_worker;          // vkb_worker(): 0 the translation thread (and any other), 1.. the recording threads
@@ -187,6 +233,7 @@ static __thread int t_recording;       // recording a chunk (or the prologue) of
 static __thread VkCommandBuffer t_cb;  // the command buffer it records (VK_NULL_HANDLE: the submission's own)
 static __thread uint64_t t_seq;        // the position of the command being replayed
 int vkb_worker(void) { return t_worker; }
+static int t_worker_get(void) { return t_worker; }
 int vkb_mt_recording(void) { return t_recording; }
 uint64_t vkb_seq(void) { return t_seq; }
 void vkb_seq_set(uint64_t seq) { t_seq = seq; }
@@ -1474,6 +1521,7 @@ void vkb_checkpoint_info(const char *fmt, ...) {
 // memory allocations alive (0133 guard), and the storage buffers bound to the empty stand-in so far (vkb_draw.c).
 static uint64_t g_proc_t0;
 __attribute__((constructor)) static void proc_t0(void) { g_proc_t0 = runtime_now_ns(); }
+double vkb_uptime_s(void) { return (double)(runtime_now_ns() - g_proc_t0) / 1e9; }   // [UIT 0523]
 static void lost_hint(VkResult r, uint64_t fence) {
     uint64_t v[8];
     vkb_tex_counters(v);
@@ -2373,6 +2421,24 @@ int vkb_ubt_sample(int what) {
     return what == UBT_READS || what == UBT_LOOKUP ? !(t_ubt_seq[what]++ & 15) : 1;
 }
 void vkb_ubt_add(int what, uint64_t t0) { vkb_cnt_add(g_ubt_ticks[what], vkb_ubt_tick() - t0); vkb_cnt_add(g_ubt_timed[what], 1); }
+static vkb_cnt g_dst_ticks[DST_N], g_dst_calls, g_dst_timed;   // [UIT 0523] (vkb.h)
+static __thread uint32_t t_dst_seq;
+static __thread int t_dst;
+static __thread uint64_t t_dst_get;
+int vkb_dst_begin(void) {
+    vkb_cnt_add(g_dst_calls, 1);
+    t_dst = !(t_dst_seq++ & 15);
+    if (t_dst) vkb_cnt_add(g_dst_timed, 1);
+    t_dst_get = 0;
+    return t_dst;
+}
+int vkb_dst_on(void) { return t_dst; }
+void vkb_dst_add(int what, uint64_t t0) {
+    uint64_t d = vkb_ubt_tick() - t0;
+    vkb_cnt_add(g_dst_ticks[what], d);
+    if (what == DST_GET) t_dst_get += d;
+}
+uint64_t vkb_dst_get_take(void) { uint64_t g = t_dst_get; t_dst_get = 0; return g; }
 static vkb_cnt g_ubov_covered;   // [UIT 0520] pending copies left out: a later pending update covers them whole
 static ubov_list g_ubov;                 // this submission's overlays (written by the walk or the one recording thread)
 static __thread ubov_pend t_ubov_pend;   // overlays this thread has not copied into their buffers yet
@@ -3369,6 +3435,17 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                     VLOG("per frame: [UIT 0520] uniform update overlays, CPU time:%s; pending copies left out (a later one covers them) %.1f", line,
                          (double)(cov - pcov) / f);
                 p_tick = tick; p_ns = ns; pcov = cov;
+                {   // [UIT 0523] a draw's descriptors (vkb.h DST_*), against the same clock
+                    static uint64_t qt[DST_N], qc, qn;
+                    uint64_t c = vkb_cnt_sum(g_dst_calls), n = vkb_cnt_sum(g_dst_timed), t[DST_N];
+                    double scale = n > qn ? (double)(c - qc) / (double)(n - qn) : 0, ms[DST_N];
+                    for (int w = 0; w < DST_N; w++) { t[w] = vkb_cnt_sum(g_dst_ticks[w]); ms[w] = (double)(t[w] - qt[w]) * per * 1e-6 * scale / f; }
+                    if (per > 0 && n > qn)
+                        VLOG("per frame: [UIT 0523] descriptors of draws and dispatches, CPU time (every 16th timed, %.0f calls): hash and lookup %.3f ms, "
+                             "writing new ones %.3f ms, driver (vkGetDescriptorEXT / set updates) %.3f ms, binding %.3f ms",
+                             (double)(c - qc) / f, ms[DST_HASH], ms[DST_WRITE], ms[DST_GET], ms[DST_BIND]);
+                    memcpy(qt, t, sizeof qt); qc = c; qn = n;
+                }
             }
             if (barrier_merge_on()) {   // [UIT 0478]
                 static uint64_t pm0, pk[4];
