@@ -346,7 +346,8 @@ static void named(HANDLE proc, uint64_t fn, char *out, size_t n) {   // [UIT 035
 
 // [UIT 0521] Hot source lines: the running samples of the 12 busiest functions outside the recompiled game code (the
 // renderer, the runtime), by the PDB's line of each sampled address. A function's share says where it is slow only to
-// the function; these say which line (an inlined helper counts at its own line, in its own file).
+// the function; these say which line. [UIT 0522] Code inlined into the function counts at the line that calls it (dbghelp
+// gives the outer function's line; build 15's report had no line of vkb_pool_tcache.h although ptc_find was inlined).
 typedef struct { uint64_t fn; uint32_t count, line; char file[48]; } Line;
 static int by_line(const void *a, const void *b) {
     const Line *x = a, *y = b;
@@ -398,7 +399,8 @@ static void hot_lines(FILE *f, HANDLE proc, const Fn *e, unsigned nall, const Fn
         else L[m++] = L[i];
     }
     qsort(L, m, sizeof *L, by_line_count);
-    fprintf(f, "\n== [UIT 0521] Hot source lines of the %u busiest functions outside the recompiled game code (share of all running samples) ==\n", np);
+    fprintf(f, "\n== [UIT 0521] Hot source lines of the %u busiest functions outside the recompiled game code (share of all running samples; "
+               "inlined code counts at the line of its call) ==\n", np);
     fprintf(stderr, "%s hot source lines (renderer, runtime):\n", px);
     for (unsigned i = 0; i < m && i < 60; i++) {
         char name[160];
@@ -439,7 +441,8 @@ static void dll_sites(FILE *f, HANDLE proc, const Set *S, uint64_t busy, const c
         else P[m++] = P[i];
     }
     qsort(P, m, sizeof *P, by_site_count);
-    fprintf(f, "\n== [UIT 0521] Time in DLLs by DLL function and call site in the game executable (share of all running samples) ==\n");
+    fprintf(f, "\n== [UIT 0521] Time in DLLs by DLL function and call site in the game executable (share of all running samples; "
+               "a DLL function without symbols is named by its nearest export) ==\n");
     fprintf(stderr, "%s time in DLLs by function and call site:\n", px);
     for (unsigned i = 0; i < m && i < 40; i++) {
         char cn[160], sn[160], file[48] = "?";

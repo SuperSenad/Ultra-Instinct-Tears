@@ -1194,9 +1194,21 @@ static int ptc_on(void) {
     }
     return g_ptc_on;
 }
-static void ptc_count(int hit) {
+// [UIT 0522] counted per thread, added to the shared totals in batches (vkb_bcnt.h): the locked add on every lookup
+// was the hottest line of the lookups in the build 15 profile
+#include "vkb_bcnt.h"
+static __thread vkb_bcnt_local t_ptc_hits, t_ptc_misses;
+static uint64_t *ptc_total(int hit) {
     int w = t_worker > 0 && t_worker < PTC_SLOTS ? t_worker : 0;   // the translation and game threads share slot 0
-    __atomic_fetch_add(hit ? &g_ptc_n[w].hits : &g_ptc_n[w].misses, 1, __ATOMIC_RELAXED);
+    return hit ? &g_ptc_n[w].hits : &g_ptc_n[w].misses;
+}
+static void ptc_count(int hit) {
+    if (hit) vkb_bcnt_add(&t_ptc_hits, ptc_total(1));
+    else vkb_bcnt_add(&t_ptc_misses, ptc_total(0));
+}
+static void ptc_flush(void) {   // the end of a chunk: this thread's counts so far into the totals
+    vkb_bcnt_flush(&t_ptc_hits, ptc_total(1));
+    vkb_bcnt_flush(&t_ptc_misses, ptc_total(0));
 }
 static void ptc_note(const pool_ent *p, uint64_t sub, uint64_t gen) {   // g_pool_mu held: p is done for sub
     int copy = p->sh && !p->no_shadow && p->sync_sub == sub;
@@ -3915,6 +3927,7 @@ static void mt_record(mt_chunk *c) {
     vkb_trk_set(NULL);
     t_recording = 0;
     t_mt_ch = -1;
+    ptc_flush();   // [UIT 0522]
     t_cb = VK_NULL_HANDLE;
     c->rec_ns = runtime_now_ns() - t0;
     vkb_cnt_add(g_mt_rec_ns, c->rec_ns);
