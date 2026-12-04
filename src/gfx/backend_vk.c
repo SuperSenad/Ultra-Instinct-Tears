@@ -167,6 +167,7 @@ static uint64_t g_pool_bytes;
 // [UIT 0523] Lock holders: the writer holding each kind (its site, Windows thread, recording thread, since when) is
 // kept while it holds it; a long wait (TOTK_VK_LOCK_LOG_MS, 5; 0: off) logs both sides, a long hold the holder (vkb_lock.h).
 #include "vkb_lkhold.h"
+#include "vkb_steps.h"   // [UIT 0524]
 static int t_worker_get(void);
 static vkb_lkhold g_lkh[LK_COUNT];
 static int lk_log_ns_init(void) {
@@ -1049,10 +1050,28 @@ static void vf_check(uint64_t fence, const uint64_t *vf, int nvf, const uint64_t
     }
     if (g_vf_bad > bad0 && said >= 64) { static int s2; if (s2++ < 8) VLOG("[shadow verify] submission %llu: %llu stale pages (all: %llu)", (unsigned long long)fence, (unsigned long long)(g_vf_bad - bad0), (unsigned long long)g_vf_bad); }
 }
+// [UIT 0524] Where the exclusive pools lock goes in shadow_writeback (development measurement; uit560 bench3 frame
+// 69450 held it 59.83 ms here with no split): each step timed (vkb_steps.h), and a hold of TOTK_VK_LOCK_LOG_MS (5) or
+// more logs the steps after the lock is released (first 64), with the thread's own CPU cycles against the TSC over the
+// hold (QueryThreadCycleTime: well under 100% means the thread was not running for part of it). The per-frame line
+// "copy back at submission end" gives the steps summed over the window.
+enum { SW_FREE, SW_MERGE, SW_SNAP, SW_VERIFY, SW_HOST, SW_COPY, SW_END, SW_N };
+static const char *const sw_name[SW_N] = {"free old snapshot", "sort and merge", "snapshot", "verify gather", "host memory", "copy commands", "end"};
+static uint64_t g_sw_ns[SW_N], g_sw_calls, g_sw_max_ns, g_sw_grows;
+static _Atomic uint32_t g_sw_said;
 static void shadow_writeback(VkCommandBuffer cb) {   // end of a submission: GPU writes to the slot's host memory
+    uint64_t sw_w0 = runtime_now_ns();
     vkb_rw_write(&g_pool_mu, LK_POOLS);
+    vkb_steps S;
+    vkb_steps_begin(&S, runtime_now_ns());
+    ULONG64 sw_c0 = 0; QueryThreadCycleTime(GetCurrentThread(), &sw_c0);
+    uint64_t sw_tsc0 = vkb_ubt_tick();
+    int sw_raw = g_nwb, sw_vf0 = 0;
+    uint64_t sw_snap0 = g_m3_snap_bytes, sw_out0 = g_sh_out_bytes;
+    VkDeviceSize sw_cap0 = g_wbst[vkb_slot()].cap, sw_cap1 = sw_cap0, sw_need = 0;
     g_wb_ranges = NULL; g_wb_nranges = 0;
     m3_free(g_wb_m3); g_wb_m3 = NULL;   // not taken by a job (none before): nothing to merge with
+    vkb_steps_mark(&S, SW_FREE, runtime_now_ns());
     VkDeviceSize total = 0;
     if (g_nwb) {
         qsort(g_wb, (size_t)g_nwb, sizeof *g_wb, wb_cmp);
@@ -1075,11 +1094,18 @@ static void shadow_writeback(VkCommandBuffer cb) {   // end of a submission: GPU
         }
         g_wb_nranges = g_nwb;
     }
+    vkb_steps_mark(&S, SW_MERGE, runtime_now_ns());
     m3_snapshot(g_wb_ranges, g_wb_nranges);   // [UIT 0035] TOTK_VK_WB_MERGE3
+    vkb_steps_mark(&S, SW_SNAP, runtime_now_ns());
     vf_gather(&total);
+    sw_vf0 = g_vf_nranges;
+    vkb_steps_mark(&S, SW_VERIFY, runtime_now_ns());
     if (g_nwb || g_vf_nranges) {
         VkBuffer st;
+        sw_need = total;
         wbst_get(vkb_slot(), total, &st);
+        sw_cap1 = g_wbst[vkb_slot()].cap;
+        vkb_steps_mark(&S, SW_HOST, runtime_now_ns());
         vkb_checkpoint("pool copies out", NULL, NULL);
         shadow_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         for (int k = 0; k < g_nwb;) {
@@ -1098,8 +1124,33 @@ static void shadow_writeback(VkCommandBuffer cb) {   // end of a submission: GPU
         shadow_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
                        VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT);
         g_nwb = 0;
+        vkb_steps_mark(&S, SW_COPY, runtime_now_ns());
     }
+    ULONG64 sw_c1 = 0; QueryThreadCycleTime(GetCurrentThread(), &sw_c1);
+    uint64_t sw_tsc1 = vkb_ubt_tick();
+    g_sw_calls++;
+    if (sw_cap1 != sw_cap0) g_sw_grows++;
+    int merged = g_wb_nranges;
+    vkb_steps_mark(&S, SW_END, runtime_now_ns());   // (the cycle counts above; then the release)
+    for (int k = 0; k < SW_N; k++) g_sw_ns[k] += S.ns[k];
+    uint64_t held = vkb_steps_total(&S);
+    if (held > g_sw_max_ns) g_sw_max_ns = held;
     vkb_rw_write_end(&g_pool_mu);
+    uint64_t lim = (uint64_t)lk_log_ns();
+    if (lim && held >= lim && atomic_fetch_add_explicit(&g_sw_said, 1, memory_order_relaxed) < 64) {
+        char steps[512], host[96], cpu[48];
+        vkb_steps_fmt(&S, sw_name, SW_N, 1, steps, sizeof steps);
+        if (sw_cap1 != sw_cap0) snprintf(host, sizeof host, "grew %.1f -> %.1f MiB for %.1f MiB", sw_cap0 / 1048576.0, sw_cap1 / 1048576.0, sw_need / 1048576.0);
+        else snprintf(host, sizeof host, "no growth, %.1f MiB for %.1f MiB", sw_cap1 / 1048576.0, sw_need / 1048576.0);
+        if (sw_tsc1 > sw_tsc0 && sw_c1 >= sw_c0) snprintf(cpu, sizeof cpu, "%.0f%%", 100.0 * (double)(sw_c1 - sw_c0) / (double)(sw_tsc1 - sw_tsc0));
+        else snprintf(cpu, sizeof cpu, "unknown");
+        VLOG("[UIT 0524] pools lock in shadow_writeback: held %.2f ms (waited %.2f ms to take it) by thread %u, present %llu, %.2f s; %s; "
+             "ranges %d -> %d, verify ranges %d, snapshot %.1f MiB, copied %.1f MiB, host memory %s; "
+             "thread on CPU about %s of the hold",
+             held / 1e6, (S.t0 - sw_w0) / 1e6, (unsigned)GetCurrentThreadId(), (unsigned long long)vkb_frame(), vkb_uptime_s(), steps,
+             sw_raw, merged, sw_vf0, (g_m3_snap_bytes - sw_snap0) / 1048576.0,
+             (g_sh_out_bytes - sw_out0) / 1048576.0, host, cpu);
+    }
 }
 // The first pass of a submission: the pools used in the two before are brought up to date together (one pair of
 // barriers), so that draws in passes find them current.
@@ -3271,6 +3322,19 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                      (double)(g_wb_m3_bytes - pb) / f, (double)(g_wb_m3_pages - pp) / f, (double)(g_m3_snap_bytes - psb) / 1048576.0 / f,
                      (double)(g_m3_snap_ns - pns) / 1e6 / f);
                 pb = g_wb_m3_bytes; pp = g_wb_m3_pages; pns = g_m3_snap_ns; psb = g_m3_snap_bytes;
+            }
+            {   // [UIT 0524] shadow_writeback's steps (the exclusive pools lock held throughout)
+                static uint64_t pns[SW_N], pc, pg;
+                if (g_sw_calls != pc) {
+                    vkb_steps d = {0};
+                    for (int k = 0; k < SW_N; k++) { d.ns[k] = g_sw_ns[k] - pns[k]; d.ns[k] = (uint64_t)((double)d.ns[k] / f); }
+                    char steps[512];
+                    vkb_steps_fmt(&d, sw_name, SW_N, 1, steps, sizeof steps);
+                    VLOG("per frame: [UIT 0524] copy back at submission end (shadow_writeback, pools lock held): %.2f calls, %.3f ms; %s; "
+                         "longest hold %.2f ms; host memory grew %llu times",
+                         (double)(g_sw_calls - pc) / f, (double)vkb_steps_sum(&d) / 1e6, steps, g_sw_max_ns / 1e6, (unsigned long long)(g_sw_grows - pg));
+                    memcpy(pns, g_sw_ns, sizeof pns); pc = g_sw_calls; pg = g_sw_grows; g_sw_max_ns = 0;
+                }
             }
             {   // [UIT 0034] TOTK_VK_PRESYNC_SUBS
                 static uint64_t pe, pla;
