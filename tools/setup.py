@@ -751,12 +751,12 @@ def from_package(dump, state):
     say(f'  game packages: {base.name} and {update.name}, with the keys file {keys.name}')
     try:
         plan = gp.inspect(base, update, keys)
-        if gp.done_already(dump, plan):
+        if gp.done_already(dump, plan, romfs=not packed(state)):
             say('  the game files taken out of these packages earlier are still there: using them')
             return
         need, free = gp.check_space(plan, ROOT, packed=packed(state))
         say(f'  free space: about {gp.gb(need)} needed, {gp.gb(free)} free')
-        gp.extract(plan, hactool_program(), dump, ROOT / 'logs', EXEFS['main'], say=say)
+        gp.extract(plan, hactool_program(), dump, ROOT / 'logs', EXEFS['main'], say=say, romfs=not packed(state))
     except gp.PackageError as e:
         raise Fail(str(e)) from None
     say('  the game files are taken out of the packages')
@@ -769,6 +769,19 @@ def packed(state):
 
 def ok_module(path, want):
     return path.is_file() and sha256(path) == want
+
+
+def drop_package_romfs(dump):
+    """[UIT 0531] The RomFS files taken out of the player's packages (game-package\\romfs, 17 GB) are not needed once packed
+    into data\\romfs: they go once the code modules are taken in (step_lift), which is what keeps the space the install needs at about 36 GB. Only a folder with the
+    game_package marker, and only its romfs: the player's own extracted folders are never touched."""
+    try:
+        import game_package
+    except ImportError:   # (a test that copies setup.py alone)
+        return
+    if game_package.ours(dump) and (dump / 'romfs').is_dir():
+        shutil.rmtree(dump / 'romfs', ignore_errors=True)
+        say('  removed game-package\\romfs (packed into data\\romfs now); the exefs stays until the build is done')
 
 
 def step_romfs(dump, state, cpus):
@@ -901,6 +914,8 @@ def step_lift(dump, state, cpus):
         src = dump / 'exefs' / name
         if src.is_file() and (not (exefs / name).is_file() or (exefs / name).stat().st_size != src.stat().st_size):
             shutil.copyfile(src, exefs / name)
+    if packed(state) and all(ok_module(exefs / n, h) for n, h in EXEFS.items()):
+        drop_package_romfs(dump)   # [UIT 0531] the code modules are taken in and the RomFS is packed: its files can go
     # diag/lift-confirm.txt: the game found which shadow-size site is the real one (src/host/uit_lift.c); the code is
     # lifted again so that site's patch goes in (Graphics > Detail and pop-in > Shadow resolution)
     confirm = ROOT / 'diag/lift-confirm.txt'

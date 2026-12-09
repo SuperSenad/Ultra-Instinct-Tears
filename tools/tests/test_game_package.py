@@ -76,84 +76,15 @@ check(aes128.xts_encrypt(bytes.fromhex('11' * 16 + '22' * 16), bytes.fromhex('44
 
 # ---------------------------------------------------------------- synthetic packages
 TMP = pathlib.Path(tempfile.mkdtemp(prefix='uit-gp-test-'))
-HK = hashlib.sha256(b'header').digest()                 # made-up 32-byte header key
-KAK = hashlib.sha256(b'kak').digest()[:16]              # made-up key area key (application, generation 0)
-TK_KEK = hashlib.sha256(b'titlekek').digest()[:16]
-TITLE_KEY = hashlib.sha256(b'title').digest()[:16]      # the made-up common title key
-RIGHTS = hashlib.sha256(b'rights').digest()[:16]
-SECRETS = {HK.hex(), KAK.hex(), TK_KEK.hex(), TITLE_KEY.hex(), aes128.ecb_encrypt(TK_KEK, TITLE_KEY).hex()}
-BASE, UPD = int(gp.TITLE_BASE, 16), int(gp.TITLE_UPDATE, 16)
-KEYS_TEXT = f'header_key = {HK.hex()}\nkey_area_key_application_00 = {KAK.hex()}\ntitlekek_00 = {TK_KEK.hex()}\n# a comment\n'
-
-
-def nca(title, ctype, bktr=False, rights=False, size=0xC00, gen=1, header_key=HK):
-    h = bytearray(size if size >= 0xC00 else 0xC00)
-    h[0x200:0x204] = b'NCA3'
-    h[0x205] = ctype
-    h[0x206] = gen
-    h[0x207] = 0
-    struct.pack_into('<Q', h, 0x208, len(h))
-    struct.pack_into('<Q', h, 0x210, title)
-    if rights:
-        h[0x230:0x240] = RIGHTS
-    if bktr:
-        h[0x400 + 4] = 4
-    return aes128.xts_encrypt(header_key, bytes(h[:0xC00])) + bytes(h[0xC00:])
-
-
-def ticket(personalized=False):
-    t = bytearray(0x140 + 0x180)
-    struct.pack_into('<I', t, 0, 0x10004)
-    body = 0x140
-    t[body + 0x40:body + 0x50] = aes128.ecb_encrypt(TK_KEK, TITLE_KEY)
-    t[body + 0x141] = 1 if personalized else 0
-    t[body + 0x160:body + 0x170] = RIGHTS
-    return bytes(t)
-
-
-def pfs0(entries):
-    names = b''
-    table = b''
-    off = 0
-    for n, d in entries:
-        table += struct.pack('<QQII', off, len(d), len(names), 0)
-        names += n.encode() + b'\0'
-        off += len(d)
-    names += b'\0' * (-len(names) % 16)
-    return b'PFS0' + struct.pack('<II', len(entries), len(names)) + b'\0\0\0\0' + table + names + b''.join(d for _, d in entries)
-
-
-def hfs0(entries):
-    names, table, off = b'', b'', 0
-    for n, d in entries:
-        table += struct.pack('<QQII', off, len(d), len(names), 0x200) + bytes(8) + bytes(32)
-        names += n.encode() + b'\0'
-        off += len(d)
-    names += b'\0' * (-len(names) % 16)
-    return b'HFS0' + struct.pack('<II', len(entries), len(names)) + b'\0\0\0\0' + table + names + b''.join(d for _, d in entries)
-
-
-def xci(entries):
-    secure = hfs0(entries)
-    root = hfs0([('secure', secure)])
-    head = bytearray(0x200)
-    head[0x100:0x104] = b'HEAD'
-    struct.pack_into('<Q', head, 0x130, 0x200)
-    return bytes(head) + root
+sys.path.insert(0, str(ROOT / 'tools' / 'tests'))
+from gp_fixtures import *  # noqa: E402,F401,F403
+from gp_fixtures import HK, KAK, TK_KEK, TITLE_KEY, RIGHTS, SECRETS, BASE, UPD, KEYS_TEXT, nca, ticket, pfs0, hfs0, xci, base_entries, upd_entries  # noqa: E402
 
 
 def write(name, data):
     p = TMP / name
     p.write_bytes(data)
     return p
-
-
-def base_entries(**kw):
-    return [('prog.nca', nca(BASE, 0, **kw)), ('meta.cnmt.nca', nca(BASE, 1)), ('x.tik', ticket())]
-
-
-def upd_entries(**kw):
-    return [('prog.nca', nca(BASE, 0, bktr=True, **kw)), ('meta.cnmt.nca', nca(UPD, 1)), ('x.tik', ticket())]
 
 
 keys = write('prod.keys', KEYS_TEXT.encode())
@@ -206,10 +137,10 @@ expect('not_totk', gp.inspect, 'DLC as the base', dlc, upd_nsp, keys)
 
 # ---------------------------------------------------------------- 4. free space
 need = gp.space_needed(plan)
-check(need == gp.ROMFS_NEED + gp.BUILD_NEED, 'space: the RomFS plus the build when the Program NCAs are small')
-check(gp.space_needed(plan, packed=True) == gp.ROMFS_NEED + plan.copy_bytes(), 'space: only the copies when the RomFS is packed')
+check(need == max(gp.ROMFS_NEED + plan.copy_bytes(), 2 * gp.ROMFS_NEED, gp.BUILD_NEED) + gp.SPACE_MARGIN and 33 < need / 2**30 < 40, 'space: the larger of the merge, the packing and the build, with the margin (about 34 GB)')
+check(gp.space_needed(plan, packed=True) == gp.ROMFS_NEED + plan.copy_bytes() + gp.SPACE_MARGIN, 'space: only the copies when the RomFS is packed')
 msg = expect('disk_space', gp.check_space, 'not enough room', plan, TMP, False, 10 * 10**9)
-check(f'about {need / 1e9:.0f} GB' in msg and '10 GB is free' in msg, 'the space message says how much is needed and free: ' + msg)
+check(f'about {need / 2**30:.0f} GB' in msg and f'{10 * 10**9 / 2**30:.0f} GB is free' in msg, 'the space message says how much is needed and free: ' + msg)
 check(gp.check_space(plan, TMP, False, need)[0] == need, 'exactly enough room is accepted')
 check(gp.check_space(plan, TMP / 'not' / 'made' / 'yet', False, need + 1)[1] == need + 1, 'a folder not made yet is measured at its parent')
 

@@ -46,6 +46,7 @@ MARK = '.uit-game-package'     # in the folder this writes: what it was made fro
 WORK = '.work'                 # the copied NCAs while hactool runs (removed after)
 BUILD_NEED = 32 << 30          # the build itself (launcher/installer.inc kInstNeed: "README: about 32 GB free")
 ROMFS_NEED = 17026725026       # setup.py ROMFS_BYTES: the RomFS written as files
+SPACE_MARGIN = 2 << 30
 LONG_HEX = re.compile(r'[0-9A-Fa-f]{32,}')
 UNSIGNED = re.compile(r'\s*(?:Fixed-Key Signature|NPDM Signature|Signature) \(FAIL\):')
 HACTOOL_HASH_FAIL = re.compile(r'^\s*(?:Level \d|Superblock Hash|Hash Table) \(FAIL\)', re.M)
@@ -325,14 +326,18 @@ def inspect(base, update, keys_path):
 
 
 def space_needed(plan, packed=False):
-    """Bytes needed free in the build folder's drive: the RomFS as files (17 GB, kept until the build is done), plus the
-    larger of the copied Program NCAs (removed before the build) and the build itself (BUILD_NEED; when the RomFS is
-    already packed there, only the NCAs)."""
-    return ROMFS_NEED + max(plan.copy_bytes(), 0 if packed else BUILD_NEED)
+    """Bytes needed free in the build folder's drive. The peak is whichever comes first: the merge (the RomFS written as
+    files, plus the two copied Program NCAs, removed when hactool is done), the packing of the RomFS (the files and the
+    packed image together; setup.py removes the files as soon as it is packed) or the build itself (BUILD_NEED). With the
+    RomFS already packed only the merge counts. SPACE_MARGIN covers the ExeFS and the logs."""
+    merge = ROMFS_NEED + plan.copy_bytes()
+    if packed:
+        return merge + SPACE_MARGIN
+    return max(merge, 2 * ROMFS_NEED, BUILD_NEED) + SPACE_MARGIN
 
 
 def gb(n):
-    return f'{n / 1e9:.0f} GB'
+    return f'{n / 2**30:.0f} GB'   # as launcher/installer.inc counts: 1 GB = 2^30 bytes
 
 
 def check_space(plan, folder, packed=False, free=None):
@@ -379,13 +384,15 @@ def run_hactool(command, env):
     return r.returncode, scrub(r.stdout + r.stderr)
 
 
-def done_already(out, plan):
+def done_already(out, plan, romfs=True):
+    """The folder was made from these same packages and finished. romfs=False: its RomFS files may be gone (setup.py removes
+    them once they are packed), the ExeFS is enough."""
     try:
         mark = json.loads((out / MARK).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
     return mark.get('done') is True and mark.get('source') == plan.source() and \
-        (out / 'exefs' / 'main').is_file() and (out / 'romfs').is_dir()
+        (out / 'exefs' / 'main').is_file() and (not romfs or (out / 'romfs').is_dir())
 
 
 def sha256(path):
@@ -393,10 +400,11 @@ def sha256(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def extract(plan, hactool, out, logs, main_sha256, say=print):
-    """Write out/exefs and out/romfs from the plan (inspect()). main_sha256: the ExeFS main of 1.4.3 (setup.py EXEFS)."""
+def extract(plan, hactool, out, logs, main_sha256, say=print, romfs=True):
+    """Write out/exefs and out/romfs from the plan (inspect()). main_sha256: the ExeFS main of 1.4.3 (setup.py EXEFS).
+    romfs=False: the RomFS is already packed, so a finished folder without its RomFS files counts as done."""
     out, logs = pathlib.Path(out), pathlib.Path(logs)
-    if done_already(out, plan):
+    if done_already(out, plan, romfs):
         say('  the game files taken out of the packages earlier are still there: using them')
         return out
     for p in (plan.base, plan.update, plan.keys_path):   # the player's files are never inside what this removes
