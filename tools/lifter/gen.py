@@ -1312,6 +1312,7 @@ def main():
             print(f'{args.name}: FP rounding follows FPCR in the host FP unit (SIMD_FPCR_HOST)', file=sys.stderr)
         if abi_flags.ON and regcache.FLAGS:   # [UIT 0462]
             print(abi_flags.summary(args.name), file=sys.stderr)
+            print(abi_flags.sites_summary(args.name), file=sys.stderr)   # [UIT 0530]
         elif abi_flags.ON:   # on by default, but it only works with the operand flags: converted as before
             print(f'{args.name}: flags across calls (0462): not used, Performance > CPU+ > Flags from the compared values is off; '
                   'converted as before', file=sys.stderr)
