@@ -91,6 +91,9 @@ static void thread_label(DWORD tid, char *out, size_t n) {
     CloseHandle(h);
 }
 static uint64_t ntdll_lo, ntdll_hi, win32u_lo, win32u_hi, exe_lo, exe_hi;
+// [UIT 0531] sym_check: whether dbghelp has the game executable's own PDB
+static int exe_pdb = -1;   // -1 not checked, 0 no matching PDB, 1 the PDB
+static char exe_sym_note[MAX_PATH + 160];
 #define VIA (1ull << 63)   // a table key with this bit: the game executable's function that called into a DLL
 #define WAIT (1ull << 62)  // ... or into a kernel wait
 #define WAIT4 (1ull << 61) // ... the fourth such function up the stack of a wait
@@ -234,7 +237,8 @@ static uint64_t describe(HANDLE proc, uint64_t rip, char *out, size_t n) {
     si->SizeOfStruct = sizeof(SYMBOL_INFO);
     si->MaxNameLen = 255;
     DWORD64 off = 0;
-    if (!SymFromAddr(proc, rip, &off, si)) {
+    int in_exe = rip >= exe_lo && rip < exe_hi;
+    if ((in_exe && exe_pdb == 0) || !SymFromAddr(proc, rip, &off, si)) {   // [UIT 0531] no PDB: not the nearest export's name
         if (rip >= exe_lo && rip < exe_hi) {   // [UIT 0147] no PDB: the function start from .pdata
             DWORD64 base = 0;
             PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(rip, &base, NULL);
@@ -324,12 +328,45 @@ static void where(HANDLE proc, uint64_t fn, char *out, size_t n) {
     if (SymGetLineFromAddr64(proc, fn, &disp, &ln) && ln.FileName) o0_annotate(ln.FileName, out, n);
 }
 
+// [UIT 0531] whether dbghelp has the game executable's own PDB. Without it dbghelp falls back to the executable's
+// export table (libopus is linked with its exports), so every address took the name of the nearest export below it
+// (build 19's "opus_custom_mode_destroy" 34%): then the game's own addresses are named from .pdata (exe+0x...) only.
+static void sym_check(HANDLE proc) {
+    IMAGEHLP_MODULE64 mi;
+    memset(&mi, 0, sizeof mi);
+    mi.SizeOfStruct = sizeof mi;
+    DWORD64 base = (DWORD64)exe_lo;
+    SymLoadModuleEx(proc, NULL, NULL, NULL, base, 0, NULL, 0);   // (no-op when SymInitialize enumerated it)
+    if (!SymGetModuleInfo64(proc, base, &mi)) {
+        exe_pdb = 0;
+        snprintf(exe_sym_note, sizeof exe_sym_note, "no module information (error %lu)", (unsigned long)GetLastError());
+        return;
+    }
+    exe_pdb = mi.SymType == SymPdb && !mi.PdbUnmatched && !mi.DbgUnmatched;
+    const char *kind = mi.SymType == SymPdb ? "PDB" : mi.SymType == SymExport ? "exports only" : mi.SymType == SymNone ? "none"
+                     : mi.SymType == SymDeferred ? "not loaded" : mi.SymType == SymCoff ? "COFF" : "other";
+    if (exe_pdb) snprintf(exe_sym_note, sizeof exe_sym_note, "%s", mi.LoadedPdbName[0] ? mi.LoadedPdbName : mi.CVData);
+    else snprintf(exe_sym_note, sizeof exe_sym_note, "symbols: %s%s; the executable names %s", kind,
+                  mi.PdbUnmatched ? " (a PDB was found but does not match the executable)" : "", mi.CVData[0] ? mi.CVData : "no PDB");
+}
 static void sym_init(HANDLE proc) {
     static int done;
     if (done++) return;
     if (!exe_hi) module_range(GetModuleHandleA(NULL), &exe_lo, &exe_hi);
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);   // [UIT 0359] lines: the file
-    SymInitialize(proc, NULL, TRUE);
+    // [UIT 0531] the PDB is looked for next to the executable and in its build folder too (where the build links it),
+    // not only at the path the link wrote into it (another drive letter or a moved folder)
+    char exe[MAX_PATH], path[3 * MAX_PATH + 8] = "";
+    DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
+    if (n && n < MAX_PATH) {
+        char *sl = strrchr(exe, '\\');
+        if (sl) {
+            *sl = 0;
+            snprintf(path, sizeof path, "%s\\build;%s", exe, exe);   // the build folder first: a stale PDB beside the exe is never preferred
+        }
+    }
+    SymInitialize(proc, path[0] ? path : NULL, TRUE);
+    sym_check(proc);
     o0_load("build/o0-files.txt");
 }
 // For other development tools (watch.c): the function a host address belongs to, as in the profile report.
@@ -494,6 +531,8 @@ static void report(const Set *S, const char *path, double seconds, int bench) {
     fprintf(f, "TOTK CPU profile: %.1f s, %llu samples (%llu running, %llu waiting in the kernel), %u threads, %llu lost\n",
             seconds, (unsigned long long)S->samples_total, (unsigned long long)busy,
             (unsigned long long)(S->samples_total - busy), nthreads, (unsigned long long)S->samples_lost);
+    if (exe_pdb == 0)   // [UIT 0531]
+        fprintf(f, "WARNING: the game's PDB was not loaded (%s): its own functions are named exe+0x... from the unwind table.\n", exe_sym_note);
     fprintf(f, "One sample per thread per ~1 ms: a thread busy all the time collects ~1000 samples a second.\n");
     if (bench) fprintf(f, "[UIT 0521] Only the samples taken while a Shift+F8 benchmark ran (from its start to its end).\n");
     fprintf(f, "\n");
@@ -661,6 +700,10 @@ static DWORD WINAPI profiler(void *unused) {
     char probe[160];
     describe(GetCurrentProcess(), exe_lo + 0x1000, probe, sizeof probe);   // (makes the deferred load happen)
     fprintf(stderr, "[prof] symbols loaded in %.1f s\n", (runtime_now_ns() - s0) / 1e9);
+    if (exe_pdb == 1) fprintf(stderr, "[prof] [UIT 0531] symbols: %s\n", exe_sym_note);
+    else fprintf(stderr, "[prof] [UIT 0531] WARNING: the game's PDB was not loaded (%s): the report names the game's own "
+                 "functions exe+0x... only. Build the game again (tools/setup.py) so build\\UltraInstinctTears.pdb matches "
+                 "UltraInstinctTears.exe\n", exe_sym_note);
     fprintf(stderr, "[prof] sampling for %.0f s\n", duration_s);
     DWORD self = GetCurrentThreadId();
     uint64_t t0 = runtime_now_ns(), end = t0 + (uint64_t)(duration_s * 1e9);

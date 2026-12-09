@@ -1121,6 +1121,16 @@ def step_compile(dump, state, cpus):
     if not launcher:
         say('  WARNING: UltraInstinctTearsLauncher.exe did not build (the lines above say why); '
             'UltraInstinctTears.exe and ultrainstincttears.cfg work without it')
+    # [UIT 0531] the game's PDB must be the one of this link: the CPU profiler (Find the slowest code) names functions
+    # through it, and without it every name in its report is wrong (the nearest export's)
+    try:
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import pdb_check
+        why = pdb_check.check(ROOT / GAME_EXE, ROOT / 'build' / 'UltraInstinctTears.pdb')
+        say('  symbols: build\\UltraInstinctTears.pdb matches UltraInstinctTears.exe' if not why else
+            f'  WARNING: {why}: the CPU profiler cannot name the game\'s functions (the game itself is unaffected)')
+    except Exception as e:   # noqa: BLE001 (never fails the build)
+        say(f'  note: could not check the game\'s PDB ({e})')
     extra = ' + UltraInstinctTearsLauncher.exe' if launcher else ' (no launcher: see the warning above)'
     if SPEED['pgo'] == 'gen':
         extra += ('. PROFILING BUILD (slower): play 10+ minutes as usual, close the game, then run setup.py --pgo '

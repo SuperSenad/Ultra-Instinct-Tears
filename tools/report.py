@@ -190,6 +190,16 @@ def main():
         notes.append('The newest game run (%s, %s) has no log: it was started with Play, not "Play with log". '
                      'For a problem in that run, play again with "Play with log" and make the report again.'
                      % (datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M'), n))
+    exe = ROOT / 'UltraInstinctTears.exe'   # [UIT 0531] whether the profiler could name the game's functions
+    if exe.is_file():
+        try:
+            sys.path.insert(0, str(ROOT / 'tools'))
+            import pdb_check
+            why = pdb_check.check(exe, ROOT / 'build' / 'UltraInstinctTears.pdb')
+            notes.append('Symbols: build/UltraInstinctTears.pdb matches UltraInstinctTears.exe.' if not why else
+                         f'Symbols: {why} (the CPU profiler then names the game\'s functions exe+0x... only).')
+        except Exception as e:   # noqa: BLE001
+            notes.append(f'Symbols: not checked ({e}).')
     if prof.is_file():   # [UIT 0368]
         notes.append('diag/profile.txt (CPU profiler) was last written %s.'
                      % datetime.datetime.fromtimestamp(prof.stat().st_mtime).strftime('%Y-%m-%d %H:%M'))

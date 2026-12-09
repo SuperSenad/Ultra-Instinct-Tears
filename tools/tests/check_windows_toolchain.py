@@ -414,6 +414,16 @@ def link_check(tree, link_info, path_env, log, llvm):
         ro = subprocess.run([str(llvm / 'llvm-readobj'), '--coff-imports', str(exe)], capture_output=True, text=True)
         dlls = sorted(set(re.findall(r'Name: (\S+\.dll)', ro.stdout, re.I)), key=str.lower)
         log.write('imports: ' + ' '.join(dlls) + '\n')
+        # [UIT 0531] the build's link writes a PDB that matches the exe (the CPU profiler's names)
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import pdb_check
+        pdb = tree / expand('$pdb', scope)
+        why = pdb_check.check(exe, pdb)
+        log.write(f'pdb: {why or "matches"} ({pdb})\n')
+        if why:
+            other.append(f'error: the link\'s PDB: {why}')
+        else:
+            say(f'  PDB: {pdb.name} matches the linked exe (GUID and age)')
     return r.returncode, undefined, other, dlls
 
 
