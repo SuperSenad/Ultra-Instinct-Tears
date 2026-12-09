@@ -183,8 +183,13 @@ The updater backs up files it replaces and attempts to roll back if the build fa
 - 16 GB of RAM. 32 GB is what I use.
 - About 32 GB free for the build, plus about 16 GB for your game dump.
 - Python and Git aren't needed for the installer. Only the [advanced route](#advanced-install-from-the-source-zip) needs Python 3 (tick "Add python.exe to PATH" when installing) and, to clone, Git.
-- Your own dump of Tears of the Kingdom with update 1.4.3, as two plain folders: `exefs` and `romfs`. Encrypted
-  packages (.nsp, .xci, .nca) won't work. UIT doesn't decrypt anything and doesn't read keys.
+- Your own copy of Tears of the Kingdom with update 1.4.3, in one of two forms:
+  - two plain extracted folders, `exefs` and `romfs` (nothing is decrypted or read from keys on this route), or
+  - the files you dumped from your own Switch: the base game 1.0.0 (`.nsp` or `.xci`), the 1.4.3 update (`.nsp`) and your
+    `prod.keys`. Setup then takes the game out of them itself with [hactool](third_party/README.md), built on your PC
+    (about 34 GB of free space is needed while it works; the copy is removed afterwards). Your files and keys are
+    only read: they are not copied, uploaded or written to any log. Compressed `.nsz` / `.xcz` files are not accepted;
+    turn them back into `.nsp` / `.xci` first.
 
 > **Tested hardware.** I've only ever tested this on one PC: an Intel Core i9-12900K, an NVIDIA RTX 3080 Ti and 32 GB
 > of RAM. If you're on an AMD CPU, an AMD GPU or Intel Arc, honestly, I don't know how it'll behave. It might be fine
@@ -203,8 +208,9 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
 2. **Run it.** Windows may warn about an unknown publisher, because the installer isn't code-signed. Choose
    **More info**, then **Run anyway**.
 3. **Pick an install folder.** Use a path without spaces. You need about 32 GB free.
-4. **Point it at your game files:** the folder that holds `exefs` and `romfs` from your own dump of Tears of the
-   Kingdom 1.4.3. It checks they're the right version before it does anything.
+4. **Point it at your game files:** either the folder that holds `exefs` and `romfs` from your own dump of Tears of the
+   Kingdom 1.4.3, or the three files (base game `.nsp`/`.xci`, 1.4.3 update `.nsp`, `prod.keys`). It checks they're the
+   right version before it does anything.
 5. **Wait.** It downloads the build tools (about 150 MB) and builds the game on your PC, which takes about half an
    hour on an 8-core PC. You can keep using your PC meanwhile.
 6. **Press Play.**
@@ -228,7 +234,8 @@ For when you'd rather not use the installer, or you want to build from a Git clo
    and extract it to its own folder.
 
 2. Put your dump where the build can find it. You can copy it into the folder as `game\exefs` and `game\romfs`, or
-   leave it where it is and pass the folder that contains `exefs` and `romfs` with `--dump`.
+   leave it where it is and pass the folder that contains `exefs` and `romfs` with `--dump`. Or give your own
+   files instead: `--base base.nsp --update update.nsp --keys prod.keys` (all three together, not with `--dump`).
 
 3. Build:
 

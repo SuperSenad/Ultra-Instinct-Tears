@@ -57,7 +57,7 @@ The steps, what they write and how long they take on an 8-core PC:
 
 | Step | Writes | Time | Runs again when |
 |---|---|---|---|
-| `check` | nothing: checks the tools, the SHA-256 of `exefs\main`, `subsdk0`, `sdk` (1.4.3) and refuses encrypted packages | seconds | always |
+| `check` | nothing: checks the tools, the SHA-256 of `exefs\main`, `subsdk0`, `sdk` (1.4.3) and refuses encrypted packages in the dump folder; with `--base/--update/--keys` it first takes the game out of the packages (`tools/game_package.py`, hactool built by `tools/build_hactool.py`) into `game-package` | seconds | always |
 | `romfs` | `data\romfs\romfs.bin` + index: the RomFS folder in one file, read with 16 threads; its content hash is checked against 1.4.3 | ~4 min | the image is missing |
 | `lift` | `data\exefs` (a copy of the code modules), `data\generated` (the game's code as C, ~0.9 GB) | ~2 min | the lifter changed |
 | `compile` | `UltraInstinctTears.exe` (~0.4 GB) and `build\` (objects ~1.8 GB, debug symbols) | ~15 min (seconds when little changed) | sources changed (ninja) |
@@ -92,7 +92,11 @@ launcher and `setup.py` copy it to `ultrainstincttears.cfg` once (the old file s
   is reused.
 - `exefs\main is not the one of Tears of the Kingdom 1.4.3`: extract the ExeFS again with update 1.4.3 applied.
 - `the RomFS is not the one of ... 1.4.3`: extract the RomFS again with the update applied, without mods.
-- `encrypted packages are not accepted`: give the extracted folders, not an `.nsp` / `.xci` / `.nca`.
+- `encrypted packages are not accepted`: give the extracted folders with `--dump`, or give the packages with
+  `--base`, `--update` and `--keys` (NSP/XCI only; NSZ/XCZ are refused).
+- A package error (`could not be opened with these keys`, `not update 1.4.3`, not enough free space): the message names the
+  file. The extraction folder `game-package` holds a `.uit-game-package` mark; only a folder with that mark is ever removed,
+  and your own files are never touched. Keys never appear in logs or reports.
 - The game starts with a black window or a Vulkan error: update the graphics driver (Vulkan 1.3 with
   `VK_EXT_shader_object` is needed).
 
