@@ -641,7 +641,13 @@ static int sync_gather(pool_ent *p, uint64_t sub, int may_end) {
         static int gap_old = -1;
         if (gap_old < 0) { const char *e = getenv("TOTK_VK_POOL_GAP_OLD"); gap_old = e && *e == '1'; if (gap_old) VLOG("[development] TOTK_VK_POOL_GAP_OLD=1: pool copies merge runs 64 KiB apart even over GPU writes not in game memory yet (0028)"); }
         int pend = p->wb_sub && (p->wb_sub > g_fence || !mtl_wait(p->wb_sub, 0));
-        if (nvn_dirty_runs_stamp((const void *)p->lo, p->hi - p->lo, p->stamp, vkb_shadow_gap(pend, gap_old), run_written, p, &stamp) < 0) {
+        static int gap_snap = -1;   // [UIT 0536] TOTK_VK_POOL_GAP_SNAP
+        if (gap_snap < 0) {
+            const char *e = getenv("TOTK_VK_POOL_GAP_SNAP"); gap_snap = !(e && *e == '0');
+            VLOG("[UIT 0536] TOTK_VK_POOL_GAP_SNAP=%d: %s", gap_snap, gap_snap ? "pool copies taken by the CPU copy only the written pages (no 64 KiB gaps)"
+                                                                               : "pool copies merge written pages up to 64 KiB apart (as before 0536)");
+        }
+        if (nvn_dirty_runs_stamp((const void *)p->lo, p->hi - p->lo, p->stamp, vkb_shadow_gap_snap(pend, gap_old, snap_copies_on(), gap_snap), run_written, p, &stamp) < 0) {
             p->no_shadow = 1;   // its writes can no longer be told
             vkb_shadow_free(p->sh); p->sh = 0;
             pool_gen_bump();
@@ -3413,6 +3419,18 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                     VLOG("per frame: memory pool lookups through the index %.0f (no pool there %.0f), left to the slot search %.0f (TOTK_DIRTY_INDEX)",
                          (double)(h - ph) / f, (double)(nn - pn) / f, (double)(w - pw) / f);
                 ph = h; pn = nn; pw = w;
+            }
+            {   // [UIT 0535] the "write-watch scans" layer, taken apart
+                static uint64_t pv[6], psb, psn;
+                uint64_t v[6], sb = atomic_load(&g_snap_bytes), sn = atomic_load(&g_snap_ns);
+                nvn_dirty_cost_stats(v);
+                VLOG("per frame: [UIT 0535] write-watch calls %.1f, %.3f ms (made by the pool copies' own looks %.1f, %.3f ms; the others are the "
+                     "prescan, uploads and copy backs); page pass of the looks with their run copies %.3f ms, pages found written %.1f (%.2f MiB); "
+                     "of the run copies, taken on the CPU (snapshots) %.2f MiB, %.3f ms",
+                     (double)(v[0] - pv[0]) / f, (double)(v[1] - pv[1]) / 1e6 / f, (double)(v[2] - pv[2]) / f, (double)(v[3] - pv[3]) / 1e6 / f,
+                     (double)(v[4] - pv[4]) / 1e6 / f, (double)(v[5] - pv[5]) / f, (double)(v[5] - pv[5]) * 4096.0 / 1048576.0 / f,
+                     (double)(sb - psb) / 1048576.0 / f, (double)(sn - psn) / 1e6 / f);
+                memcpy(pv, v, sizeof pv); psb = sb; psn = sn;
             }
             {   // [UIT 0532] TOTK_DIRTY_GEN_SKIP
                 static uint64_t pk, pw;

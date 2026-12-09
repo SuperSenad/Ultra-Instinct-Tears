@@ -42,6 +42,13 @@ static inline void gen_raise(range_t *r, uint64_t g) {   // r_lock(r) held (or r
     if (atomic_load_explicit(&r->maxgen, memory_order_relaxed) < g) atomic_store(&r->maxgen, g);
 }
 static _Atomic uint64_t g_gen_skipped, g_gen_walked;   // [UIT 0532] runs / since answered by maxgen, and by the walk
+// [UIT 0535] where the "write-watch scans" layer's time goes (the per-frame line in backend_vk.c): the write-watch system
+// calls (GetWriteWatch, and ResetWriteWatch after a full one), split into those made by the looks themselves (runs /
+// since: the epoch's scan not done yet, or a thread that is not the epoch thread) and all others (the prescan on the
+// recording threads, uploads, the GPU-write path), and the page pass of the looks. Always on: two clock reads a call.
+static _Atomic uint64_t g_ww_calls, g_ww_ns, g_ww_look_calls, g_ww_look_ns, g_pass_ns, g_pass_written;
+static _Thread_local int t_in_look;
+static inline uint64_t dw_now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static range_t g_r[MAX_RANGE];
 static _Atomic int g_nr, g_live, g_live_peak;
 // [UIT 0025] A scan resets the pages' watch bits and only then gives them their generation: between the two, a reader
@@ -175,6 +182,10 @@ static void ix_remove(int slot) {   // g_slot_mu held
     ix_maxend_from(pos, n - 1);
     ix_write_end();
 }
+void nvn_dirty_cost_stats(uint64_t v[6]) {   // [UIT 0535]
+    v[0] = atomic_load(&g_ww_calls); v[1] = atomic_load(&g_ww_ns); v[2] = atomic_load(&g_ww_look_calls);
+    v[3] = atomic_load(&g_ww_look_ns); v[4] = atomic_load(&g_pass_ns); v[5] = atomic_load(&g_pass_written);
+}
 void nvn_dirty_genskip_stats(uint64_t *skipped, uint64_t *walked) {   // [UIT 0532]
     *skipped = atomic_load(&g_gen_skipped); *walked = atomic_load(&g_gen_walked);
 }
@@ -254,7 +265,13 @@ static void scan_pages(range_t *r, uintptr_t a, size_t len, int count) {
     }
     uint64_t *pages = t_pages;
     while (lo < hi) {
+        uint64_t w0 = dw_now();
         int n = plat_written_pages(lo, hi - lo, pages, (int)need, &pg);
+        {   // [UIT 0535]
+            uint64_t d = dw_now() - w0;
+            atomic_fetch_add_explicit(&g_ww_calls, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_ww_ns, d, memory_order_relaxed);
+            if (t_in_look) { atomic_fetch_add_explicit(&g_ww_look_calls, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_ww_look_ns, d, memory_order_relaxed); }
+        }
         if (n < 0) {   // this range only (it used to switch tracking off for every pool, silently)
             if (atomic_exchange(&r->watched, 0)) {
                 static _Atomic int said;
@@ -361,7 +378,9 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
     range_t *r = find((uintptr_t)addr);
     if (!r || g_watch <= 0 || !atomic_load(&r->watched)) return 1;   // untracked: always treat as changed
     r_lock(r);
+    t_in_look = 1;   // [UIT 0535]
     scan(r, (uintptr_t)addr, len, 1);
+    t_in_look = 0;
     t_stamp = atomic_load(&g_now);
     int w = 0;
     uintptr_t lo = ((uintptr_t)addr - r->base) / 4096, hi = ((uintptr_t)addr + len - r->base + 4095) / 4096;
@@ -392,8 +411,10 @@ static int runs(const void *addr, size_t len, uint64_t stamp, size_t gap, void (
     range_t *r = find((uintptr_t)addr);
     if (!r || g_watch <= 0 || !atomic_load(&r->watched) || (uintptr_t)addr + len > r->end) return -1;
     r_lock(r);
+    t_in_look = 1;   // [UIT 0535]
     if (fresh) scan_pages(r, (uintptr_t)addr, len, 1);   // [UIT 0310] this span now, even if the epoch's scan was earlier
     else scan(r, (uintptr_t)addr, len, 1);
+    t_in_look = 0;
     t_stamp = atomic_load(&g_now);
     if (gen_skip_on() && atomic_load(&r->maxgen) <= stamp) {   // [UIT 0532] no page newer than stamp: no runs
         atomic_fetch_add_explicit(&g_gen_skipped, 1, memory_order_relaxed);
@@ -401,10 +422,12 @@ static int runs(const void *addr, size_t len, uint64_t stamp, size_t gap, void (
         return 0;
     }
     atomic_fetch_add_explicit(&g_gen_walked, 1, memory_order_relaxed);
+    uint64_t p0 = dw_now(), nwr = 0;   // [UIT 0535] the page pass (with the callers' run callbacks, timed apart by them)
     uintptr_t a = (uintptr_t)addr, first = (a - r->base) / 4096, last = (a + len - r->base + 4095) / 4096;
     uintptr_t run_lo = 0, run_hi = 0;   // pages, relative to the range base; run_hi 0: none open
     for (uintptr_t p = first; p < last; p++) {
         if (atomic_load(&r->gen[p]) <= stamp) continue;
+        nwr++;
         if (run_hi && (p - run_hi) * 4096 <= gap) { run_hi = p + 1; continue; }
         if (run_hi) {
             uintptr_t lo = r->base + run_lo * 4096 < a ? a : r->base + run_lo * 4096, hi = r->base + run_hi * 4096 > a + len ? a + len : r->base + run_hi * 4096;
@@ -416,6 +439,8 @@ static int runs(const void *addr, size_t len, uint64_t stamp, size_t gap, void (
         uintptr_t lo = r->base + run_lo * 4096 < a ? a : r->base + run_lo * 4096, hi = r->base + run_hi * 4096 > a + len ? a + len : r->base + run_hi * 4096;
         fn(ctx, lo - a, hi - lo);
     }
+    atomic_fetch_add_explicit(&g_pass_ns, dw_now() - p0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_pass_written, nwr, memory_order_relaxed);
     r_unlock(r);
     return 0;
 }
