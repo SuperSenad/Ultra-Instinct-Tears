@@ -1121,7 +1121,7 @@ def step_compile(dump, state, cpus):
     if not launcher:
         say('  WARNING: UltraInstinctTearsLauncher.exe did not build (the lines above say why); '
             'UltraInstinctTears.exe and ultrainstincttears.cfg work without it')
-    # [UIT 0531] the game's PDB must be the one of this link: the CPU profiler (Find the slowest code) names functions
+    # [UIT 0533] the game's PDB must be the one of this link: the CPU profiler (Find the slowest code) names functions
     # through it, and without it every name in its report is wrong (the nearest export's)
     try:
         sys.path.insert(0, str(ROOT / 'tools'))

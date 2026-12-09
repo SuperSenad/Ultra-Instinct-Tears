@@ -190,7 +190,7 @@ def main():
         notes.append('The newest game run (%s, %s) has no log: it was started with Play, not "Play with log". '
                      'For a problem in that run, play again with "Play with log" and make the report again.'
                      % (datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M'), n))
-    exe = ROOT / 'UltraInstinctTears.exe'   # [UIT 0531] whether the profiler could name the game's functions
+    exe = ROOT / 'UltraInstinctTears.exe'   # [UIT 0533] whether the profiler could name the game's functions
     if exe.is_file():
         try:
             sys.path.insert(0, str(ROOT / 'tools'))

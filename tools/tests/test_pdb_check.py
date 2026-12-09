@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""[UIT 0531] tools/pdb_check.py: the game's PDB is the one of its link. Synthetic PE and MSF files built here (no compiler
+"""[UIT 0533] tools/pdb_check.py: the game's PDB is the one of its link. Synthetic PE and MSF files built here (no compiler
 needed); with --cc (a clang for x86_64-w64-windows-gnu) a real link is checked too. Also: the profiler names nothing from
 the export table when the PDB is missing (the code that decides it is in src/host/profiler.c)."""
 import os
@@ -92,7 +92,7 @@ for bs in (512, 8192):
 # the profiler: no PDB means no export-table names for the game's own addresses, and a log line says so
 src = (ROOT / 'src' / 'host' / 'profiler.c').read_text(encoding='utf-8')
 check('(in_exe && exe_pdb == 0) || !SymFromAddr' in src, 'profiler.c: without the PDB the exports are not used for exe addresses')
-check('WARNING: the game\'s PDB was not loaded' in src and '[UIT 0531] symbols: %s' in src, 'profiler.c: the log says whether the PDB loaded')
+check('WARNING: the game\'s PDB was not loaded' in src and '[UIT 0533] symbols: %s' in src, 'profiler.c: the log says whether the PDB loaded')
 check('SymSetSearchPath' in src or '%s\\\\build;%s' in src, 'profiler.c: the build folder is searched first')
 check('pdb_check' in (ROOT / 'tools' / 'setup.py').read_text(encoding='utf-8'), 'setup.py checks the PDB after the link')
 check('pdb_check' in (ROOT / 'tools' / 'report.py').read_text(encoding='utf-8'), 'report.py says whether the PDB matches')

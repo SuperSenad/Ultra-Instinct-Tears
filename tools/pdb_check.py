@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""[UIT 0531] Does a PDB belong to an executable? The game's CPU profiler (src/host/profiler.c) names functions through
+"""[UIT 0533] Does a PDB belong to an executable? The game's CPU profiler (src/host/profiler.c) names functions through
 the PDB; without the matching one dbghelp falls back to the executable's export table, and every address takes the
 name of the nearest export below it (libopus is linked with its exports: build 19's report had "opus_custom_mode_destroy"
 at 34%). The executable's CodeView record (RSDS: GUID, age, the PDB path the link wrote) is read from its debug
