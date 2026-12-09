@@ -212,7 +212,7 @@ void dispatch_init(void) {
     // per-module index table below is not needed (a first call searches once, then the table has it).
     const char *te = getenv("TOTK_DISPATCH_TABLE");
     int table_on = 0;
-    g_ftab = (FnPtrTable){0};   // (a second init, in the box tests, starts over)
+    g_ftab = (FnPtrTable){0};   // (a second init, in the tests, starts over)
     if (!(te && !strcmp(te, "0"))) {
         uint64_t lo = ~0ull, hi = 0;
         uintptr_t fmin = UINTPTR_MAX, fmax = 0;
