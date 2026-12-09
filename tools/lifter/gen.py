@@ -1294,6 +1294,10 @@ def main():
         print(f'{args.name}: memory read again at {restrict.STATS["loop_barriers"]} loop headers, '
               f'{restrict.STATS["tail_barriers"]} tail calls and {restrict.STATS["entry_barriers"]} function entries',
               file=sys.stderr)
+        if restrict.LOOP_ADDR:   # [UIT 0527]
+            print(f'{args.name}: lighter loop barriers: {restrict.STATS["loop_addr_headers"]} call-free loop headers without '
+                  f'the clobber, {restrict.STATS["loop_addr_volatile"]} loads and stores through volatile, '
+                  f'{restrict.STATS["loop_addr_opaque"]} opaque addresses', file=sys.stderr)
     if vlocals.ON and m.lifter.sc:   # [UIT 0516]
         st = vlocals.STATS
         print(f'{args.name}: V registers in locals: {st["functions"]} functions, {st["registers"]} registers, '
@@ -1301,13 +1305,16 @@ def main():
               file=sys.stderr)
     if regcache.ON and m.lifter.sc:   # [UIT 0078]
         st = regcache.STATS
+        wide = (f'; {st["wide"]} keep more than {regcache.NREGS} registers (up to {regcache.WIDE_N}, no call in their '
+                f'loops: 0529)') if regcache.WIDE else ''   # [UIT 0529]
         print(f'{args.name}: register cache: {st["cached"]} of {st["functions"]} functions keep registers in locals '
-              f'({st["regs"]} registers, flags in {st["flags"]}); {st["verify_failed"]} kept the old C (check failed)',
+              f'({st["regs"]} registers, flags in {st["flags"]}); {st["verify_failed"]} kept the old C (check failed)' + wide,
               file=sys.stderr)
         if regcache.FPCR_HOST:   # [UIT 0085]
             print(f'{args.name}: FP rounding follows FPCR in the host FP unit (SIMD_FPCR_HOST)', file=sys.stderr)
         if abi_flags.ON and regcache.FLAGS:   # [UIT 0462]
             print(abi_flags.summary(args.name), file=sys.stderr)
+            print(abi_flags.sites_summary(args.name), file=sys.stderr)   # [UIT 0530]
         elif abi_flags.ON:   # on by default, but it only works with the operand flags: converted as before
             print(f'{args.name}: flags across calls (0462): not used, Performance > CPU+ > Flags from the compared values is off; '
                   'converted as before', file=sys.stderr)

@@ -247,6 +247,32 @@ with tempfile.TemporaryDirectory() as d:
     words, syms = assemble('.globl f; .globl g\nf: stp x29, x30, [sp, #-16]!\n bl g\n cmp x0, #1\n cset x0, eq\n ldp x29, x30, [sp], #16\n ret\ng: mov x0, #1\n ret\n', t)
     _, st, _ = lift(words, fns_of(words, syms), True)
     check(not st['ret_keep'] and not st['call_keep'], 'a test after a new compare keeps the rule')
+    # [UIT 0530] the log of the flag read sites (logging only): roots by kind, a read after a call that may not come
+    # back, a read at a branch target; the generated C is the same with and without the log
+    for name in ('entry_reads', 'call_reads'):
+        words, syms = assemble(CASES[name], t)
+        fns = fns_of(words, syms)
+        new, st, _ = lift(words, fns, True)
+        S = dict(abi_flags.SITES)
+        line = abi_flags.sites_summary('main')
+        if name == 'entry_reads':
+            check(S['entry_root'] == 2 and S['by_kind_e'] == {'csel/cset/ccmp (condition)': 2} and S['cont_read'] == 0,
+                  f'read sites (0530): entry_reads: 2 entries read the flags directly, both conditions: {line}')
+        else:
+            check(S['cont_read'] == 2 and S['entry_root'] == 0 and S['cont_read_noret'] == 0,
+                  f'read sites (0530): call_reads: 2 returns from calls read them directly: {line}')
+    nr = '.globl f; .globl die\nf: stp x29, x30, [sp, #-16]!\n cmp x0, #3\n b.lt 2f\n bl die\n2: cset x0, lt\n ldp x29, x30, [sp], #16\n ret\ndie: mov x1, #1\n1: b 1b\n'
+    words, syms = assemble(nr, t)
+    new, st, _ = lift(words, fns_of(words, syms), True)
+    S = dict(abi_flags.SITES)
+    check(st['ret_keep'] and S['cont_read'] == 1 and S['cont_read_noret'] == 1 and S['cont_read_merge'] == 1
+          and S['cont_read_both'] == 1 and S['noret_functions'] == 1 and 'callee has no return path' in abi_flags.sites_summary('main'),
+          f'read sites (0530): a read after a call to a function with no return path, at a branch target, is labelled so (and still keeps the flags): {abi_flags.sites_summary("main")}')
+    saved = abi_flags._sites
+    abi_flags._sites = lambda *a_: {}
+    new2, st2, _ = lift(words, fns_of(words, syms), True)
+    abi_flags._sites = saved
+    check(new2 == new and st2['ret_keep'] == st['ret_keep'], 'read sites (0530): the generated C does not depend on the log')
     # 3. off: the same C as before
     words, syms = assemble(CASES['keeps'], t)
     fns = fns_of(words, syms)
