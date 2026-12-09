@@ -608,8 +608,11 @@ def build_from_checkout(a):
     except Fail as e:
         say(f'\nERROR preparing the build folder: {e}')
         return 1
-    cmd = [str(home / 'deps/python/python.exe'), str(home / 'tools/setup.py'), '--in-place', '--cpus', str(a.cpus),
-           '--dump', str(choose_dump(home, a.dump))]
+    cmd = [str(home / 'deps/python/python.exe'), str(home / 'tools/setup.py'), '--in-place', '--cpus', str(a.cpus)]
+    if a.base:   # [UIT 0531] the game packages (main() made sure all three are given)
+        cmd += ['--base', str(a.base.resolve()), '--update', str(a.update.resolve()), '--keys', str(a.keys.resolve())]
+    else:
+        cmd += ['--dump', str(choose_dump(home, a.dump))]
     if a.only:
         cmd += ['--only', a.only]
     if a.warm_shaders:
@@ -684,13 +687,15 @@ def step_check(dump, state):
     check_dlss()
     if packed(state) and all(ok_module(DATA / 'exefs' / n, h) for n, h in EXEFS.items()):
         return 'Tears of the Kingdom 1.4.3, already taken in (data\\exefs, data\\romfs)'
+    if GAME_PACKAGE:   # [UIT 0531] the base game, the update and the keys: taken out into the dump folder first
+        from_package(dump, state)
     if not dump.is_dir():
         raise Fail(f'{dump} does not exist: put your extracted game there (game\\exefs and game\\romfs), '
                    'or give its folder with --dump')
     for p in list(dump.iterdir()) + list((dump / 'exefs').glob('*') if (dump / 'exefs').is_dir() else []):
         if p.suffix.lower() in ENCRYPTED:
-            raise Fail(f'{p.name}: encrypted packages are not accepted. Give the extracted exefs and romfs folders '
-                       '(this project decrypts nothing and reads no keys)')
+            raise Fail(f'{p.name}: a game package in the game files folder. Give the extracted exefs and romfs '
+                       'folders, or the packages themselves with --base, --update and --keys (UIT 0531)')
     exefs, romfs = dump / 'exefs', dump / 'romfs'
     if not exefs.is_dir() or not romfs.is_dir():
         raise Fail(f'{dump} must hold the folders exefs and romfs (extracted, as plain files)')
@@ -704,6 +709,57 @@ def step_check(dump, state):
     if not (romfs / 'Pack/ZsDic.pack.zs').is_file():
         raise Fail(f'{romfs} does not look like the RomFS of Tears of the Kingdom (Pack\\ZsDic.pack.zs is missing)')
     return 'Tears of the Kingdom 1.4.3 (the code modules match)'
+
+
+# [UIT 0531] the game-package route (tools/game_package.py): (base, update, keys) given with --base, --update and --keys,
+# else None (the extracted-folders route, as before). PACKAGE_DIR is the folder the packages are taken out into; it is
+# the dump for the steps after the check and is removed by step_finish when every step has finished.
+GAME_PACKAGE = None
+PACKAGE_DIR = 'game-package'
+
+
+def hactool_program():
+    """deps\\hactool\\hactool.exe, built from third_party/hactool with the build's clang when missing or out of date
+    (UIT_HACTOOL names another one: the tests' stand-in)."""
+    if os.environ.get('UIT_HACTOOL'):
+        return pathlib.Path(os.environ['UIT_HACTOOL'])
+    import build_hactool
+    target = 'windows' if os.name == 'nt' else 'linux'
+    out = ROOT / 'deps' / 'hactool'
+    exe = out / build_hactool.exe_name(target)
+    stamp = out / 'source.txt'
+    want = tree_hash(sorted((ROOT / 'third_party' / 'hactool').rglob('*.[ch]')) + [ROOT / 'tools' / 'build_hactool.py'])
+    if exe.is_file() and stamp.is_file() and stamp.read_text().strip() == want:
+        return exe
+    if toolchain.CLANG64 is None:
+        raise Fail('clang is needed to build hactool (deps\\clang64 of the build tools)')
+    say('  building hactool (third_party\\hactool, a few seconds)')
+    cc = toolchain.CLANG64 / ('clang.exe' if os.name == 'nt' else 'clang')
+    try:
+        build_hactool.build(out, [str(cc)], [str(toolchain.CLANG64 / 'llvm-windres.exe')], target, log=lambda m: None)
+    except RuntimeError as e:
+        raise Fail(str(e)) from None
+    stamp.write_text(want + '\n')
+    return exe
+
+
+def from_package(dump, state):
+    """[UIT 0531] Check the player's base game, update and keys, check the free space, and take exefs\\ and romfs\\ out
+    into dump (PACKAGE_DIR). The player's files are only read; the keys are never logged or copied into this folder."""
+    import game_package as gp
+    base, update, keys = GAME_PACKAGE
+    say(f'  game packages: {base.name} and {update.name}, with the keys file {keys.name}')
+    try:
+        plan = gp.inspect(base, update, keys)
+        if gp.done_already(dump, plan):
+            say('  the game files taken out of these packages earlier are still there: using them')
+            return
+        need, free = gp.check_space(plan, ROOT, packed=packed(state))
+        say(f'  free space: about {gp.gb(need)} needed, {gp.gb(free)} free')
+        gp.extract(plan, hactool_program(), dump, ROOT / 'logs', EXEFS['main'], say=say)
+    except gp.PackageError as e:
+        raise Fail(str(e)) from None
+    say('  the game files are taken out of the packages')
 
 
 def packed(state):
@@ -1191,6 +1247,18 @@ def step_finish(dump, state, cpus):
         lines += ['# Your settings (kept when tools/setup.py runs again):'] + own
     cfg.write_text('\n'.join(lines) + '\n')
     (ROOT / 'build/UltraTears.exe').unlink(missing_ok=True)   # where builds before 0.1.0 linked it (the old name)
+    # [UIT 0531] the folder the game packages were taken out into is ours (it carries game_package.MARK): it goes now.
+    # Only that folder: the player's NSP, XCI and keys are elsewhere (game_package.extract refuses them inside it).
+    try:
+        import game_package
+    except ImportError:   # (a test that copies setup.py alone)
+        game_package = None
+    if game_package and game_package.ours(dump) and packed(state):
+        if game_package.remove(dump):
+            say(f'  removed {dump.name}\\ (the game files taken out of your packages; the game reads data\\ now). '
+                'Your NSP, XCI and keys files are not touched.')
+        else:
+            say(f'  note: {dump} could not be removed completely; it is not needed any more and can be deleted')
     # Only the dump's own exefs\\ and romfs\\ can go, and only when the dump folder holds nothing of the build: a dump
     # given as the build folder itself (or a folder above it, or data\\) is never offered for deletion.
     if dump_is_separate(dump) and (dump / 'romfs').is_dir():
@@ -1307,6 +1375,10 @@ def main():
                     help='build folder when run from a Git checkout (default: dist here)')
     ap.add_argument('--dump', type=pathlib.Path,
                     help='the folder with exefs\\ and romfs\\ (default: game\\ here; remembered for later runs)')
+    ap.add_argument('--base', type=pathlib.Path, help='[UIT 0531] the base game 1.0.0 (NSP or XCI), with --update and '
+                    '--keys instead of extracted folders')
+    ap.add_argument('--update', type=pathlib.Path, help='[UIT 0531] the 1.4.3 update (NSP)')
+    ap.add_argument('--keys', type=pathlib.Path, help='[UIT 0531] the prod.keys dumped from your own Switch')
     ap.add_argument('--cpus', type=int, default=os.cpu_count() or 4,
                     help='logical CPUs the build may use (default: all; it runs at low priority)')
     ap.add_argument('--only', choices=[s for s, _ in STEPS], help='run one step only')
@@ -1332,6 +1404,11 @@ def main():
                          'the game opens its window and closes it when done')
     ap.add_argument('--in-place', action='store_true', help=argparse.SUPPRESS)
     a = ap.parse_args()
+    pkg = (a.base, a.update, a.keys)
+    if any(pkg) and not all(pkg):
+        ap.error('--base, --update and --keys go together (the base game, the 1.4.3 update and your prod.keys)')
+    if all(pkg) and a.dump:
+        ap.error('--dump (extracted folders) and --base/--update/--keys (game packages) are two routes: give one')
     if a.get_dlss and a.no_dlss:
         ap.error('--get-dlss and --no-dlss contradict each other')
     global DLSS_MODE
@@ -1360,6 +1437,10 @@ def main():
     state = load_state()
     if a.dump:
         state['dump'] = str(a.dump.resolve())
+    if all(pkg):   # [UIT 0531] the packages are taken out into PACKAGE_DIR, which is the dump from here on
+        global GAME_PACKAGE
+        GAME_PACKAGE = tuple(p.resolve() for p in pkg)
+        state['dump'] = str((ROOT / PACKAGE_DIR).resolve())
     if not state.get('dump'):
         state['dump'] = str(ROOT / 'game')
     dump = pathlib.Path(state['dump'])

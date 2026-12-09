@@ -24,6 +24,7 @@ Why: 7378e8d compiled on the box (zig cc ships a full MinGW + libc++) and failed
     and static libraries, with stand-in game tables (tools/lifter/gen.py's form): no undefined symbol, and the exe
     may import only DLLs that are part of Windows.
   * the launcher: tools/build_launcher.py --target windows with the same wrappers (compile, icon/version resource, link).
+  * [UIT 0531] hactool: tools/build_hactool.py (third_party/hactool) with the same wrappers: compile, resource, static link.
 Exit 0: everything compiles and links. A source tree is taken from git (tracked files plus local changes).
 """
 import argparse
@@ -522,6 +523,26 @@ def main():
                     failures += 1
                     say(f'[launcher] PE SUBSYSTEM FAILED: {sub}, not 2 (Windows GUI)')
                 say(f'[launcher] tools/build_launcher.py: compiled, resources and link ok ({out.stat().st_size // 1024} KB)')
+            # [UIT 0531] hactool (third_party/hactool: tools/game_package.py runs it; setup.py builds it with tools/build_hactool.py)
+            hout = tree / 'build/check-hactool'
+            hcode = ("import sys; sys.path.insert(0, 'tools'); import build_hactool as b; "
+                     f"b.build({str(hout)!r}, [{str(tmp / 'bin' / 'clang')!r}], [{str(tmp / 'bin' / 'llvm-windres')!r}], 'windows')")
+            r = subprocess.run([sys.executable, '-c', hcode], cwd=tree, env=dict(os.environ, PATH=path_env),
+                               capture_output=True, text=True)
+            log.write(f'[hactool rc={r.returncode}]\n{r.stdout}{r.stderr}')
+            hexe = hout / 'hactool.exe'
+            if r.returncode or not hexe.is_file():
+                failures += 1
+                say('[hactool] FAILED:\n' + ''.join(f'    {l}\n' for l in (r.stdout + r.stderr).strip().splitlines()[-25:]))
+            else:
+                sub = pe_subsystem(hexe)
+                if sub != 3:
+                    failures += 1
+                    say(f'[hactool] PE SUBSYSTEM FAILED: {sub}, not 3 (a console program)')
+                if not (hout / 'LICENSE').is_file():
+                    failures += 1
+                    say('[hactool] its LICENSE was not written next to it')
+                say(f'[hactool] tools/build_hactool.py: compiled and linked ok ({hexe.stat().st_size // 1024} KB, console program)')
         say(f'log: {logp}')
     finally:
         if a.keep:

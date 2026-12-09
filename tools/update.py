@@ -6,6 +6,7 @@
     py -3 tools/update.py rebuild [--progress FILE]                 build the installed version again (UIT 0389: settings
                                                                    that need a rebuild), undone on a failure
     py -3 tools/update.py firstbuild --dump DIR [--progress FILE] [--get-dlss]
+    py -3 tools/update.py firstbuild --base NSP|XCI --update NSP --keys prod.keys [--progress FILE] [--get-dlss]
                                                                    [UIT 0433] the installer's last part: the first build of
                                                                    a folder it just filled (no backup: nothing was there)
 
@@ -1695,13 +1696,26 @@ def firstbuild(a):
         say('build', 24, 'building the game from the player\'s own game files')
         if not (ROOT / 'tools' / 'setup.py').is_file():
             raise Fail('tools/setup.py is not in this folder')
-        dump = pathlib.Path(a.dump)
-        if not dump.is_dir():
-            raise Fail(f'the game files are not in {dump} any more')
+        pkg = (a.base, a.update, a.keys)
+        if any(pkg):   # [UIT 0531] the game packages: tools/setup.py takes them out itself (tools/game_package.py)
+            if not all(pkg) or a.dump:
+                raise Fail('give either --dump or all of --base, --update and --keys')
+            for p in pkg:
+                if not pathlib.Path(p).is_file():
+                    raise Fail(f'{pathlib.Path(p).name} is not where it was chosen any more ({pathlib.Path(p).parent})')
+            given = ['--base', str(pathlib.Path(a.base).resolve()), '--update', str(pathlib.Path(a.update).resolve()),
+                     '--keys', str(pathlib.Path(a.keys).resolve())]
+        else:
+            if not a.dump:
+                raise Fail('the game files were not given (--dump)')
+            dump = pathlib.Path(a.dump)
+            if not dump.is_dir():
+                raise Fail(f'the game files are not in {dump} any more')
+            given = ['--dump', str(dump.resolve())]
         py = a.python or sys.executable
         env = dict(os.environ)
         env.pop('UIT_BUILD_VERSION', None); env.pop('UIT_BUILD_COMMIT', None)   # VERSION.txt names the version
-        rc = run_setup(py, log, say, env, ['--dump', str(dump.resolve())] + (['--get-dlss'] if a.get_dlss else []))
+        rc = run_setup(py, log, say, env, given + (['--get-dlss'] if a.get_dlss else []))
         if rc != 0:
             raise Fail(f'tools/setup.py failed (exit {rc}); see logs/{pathlib.Path(log.name).name}')
         say('done', 100, FIRST_DONE, state='done')
@@ -1737,7 +1751,9 @@ def main():
     b = sub.add_parser('rebuild', help='[UIT 0389] run tools/setup.py again on this folder, backed up and undone on a failure')
     b.add_argument('--progress'); b.add_argument('--python', help='the Python that runs tools/setup.py (default: this one)')
     f = sub.add_parser('firstbuild', help='[UIT 0433] the installer\'s first build of a folder it just filled')
-    f.add_argument('--dump', required=True); f.add_argument('--progress'); f.add_argument('--get-dlss', action='store_true')
+    f.add_argument('--dump'); f.add_argument('--progress'); f.add_argument('--get-dlss', action='store_true')
+    f.add_argument('--base', help='[UIT 0531] the base game (NSP or XCI), with --update and --keys instead of --dump')
+    f.add_argument('--update', help='[UIT 0531] the 1.4.3 update (NSP)'); f.add_argument('--keys', help='[UIT 0531] prod.keys')
     f.add_argument('--python', help='the Python that runs tools/setup.py (default: this one)')
     r = sub.add_parser('rollback'); r.add_argument('backup', nargs='?')
     k = sub.add_parser('check', help='[UIT 0320] the launcher\'s start-up check: one "release" / "online error" line, short timeouts')
