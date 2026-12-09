@@ -564,6 +564,18 @@ int runtime_frame_waits(int main_thread, uit_tframe *o) {
     g_unlock();
     return had;
 }
+// [UIT 0526] the game's main thread's waits so far (ns: core, blocking, sleeps, yields; threads.c t_tw), for the frame
+// thread's per-frame thread budget (src/gfx/uit_tbud.h): once a present, under G (as runtime_thread_report). 0: not
+// known (not running, exited), or the caller is the main thread (its own figures).
+int runtime_main_waits(uint64_t w[4]) {
+    if (!g_main_handle) return 0;
+    g_lock();
+    thr_t *x = g_all; while (x && x->handle != g_main_handle) x = x->all;
+    int ok = x && x->tw && x->tw != t_tw;
+    if (ok) for (int i = 0; i < 4; i++) w[i] = __atomic_load_n(&x->tw[i], __ATOMIC_RELAXED);
+    g_unlock();
+    return ok;
+}
 int runtime_is_main_thread(void) { return t_self && g_main_handle && t_self->handle == g_main_handle; }   // [UIT 0443]
 void runtime_thread_note_hle(unsigned i) { thr_t *t = me_or_null(); if (t) t->last_hle = (int)i + 1; }   // hle_stack.c, while tracing
 uint32_t runtime_thread_current_handle(void) { thr_t *t = me_or_null(); return t ? t->handle : 0; }

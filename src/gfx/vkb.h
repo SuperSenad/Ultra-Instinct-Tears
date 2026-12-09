@@ -291,12 +291,14 @@ void vkb_bc7_stats(uint64_t *hits, uint64_t *misses, uint64_t *encoded, uint64_t
 
 // ---- vkb_desc.c: descriptors in buffers (VK_EXT_descriptor_buffer)
 int vkb_db_on(void);
-void vkb_db_layouts(const VkDescriptorSetLayout layout[2]);
+void vkb_db_layouts(const VkDescriptorSetLayout *layout, int n);   // [UIT 0525] n 3: graphics uniform buffer set too
 void vkb_db_slot_reset(int slot);
 uint64_t vkb_db_gen(void);   // changes when offsets made before are void (descriptor memory replaced)
-VkDeviceSize vkb_db_set(VkCommandBuffer cb, int slot, uint64_t rec, const VkWriteDescriptorSet *w, int n, int compute);
+VkDeviceSize vkb_db_set(VkCommandBuffer cb, int slot, uint64_t rec, const VkWriteDescriptorSet *w, int n, int layout);   // layout: vkb_set_layout's index
 void vkb_db_bind(VkCommandBuffer cb, int slot, uint64_t rec);   // the memory offsets refer to, bound to this command buffer
 void vkb_db_stats(uint64_t *get_calls, uint64_t *cache_hits);
+void vkb_uboset_stats(uint64_t v[7]);   // [UIT 0525] vkb_draw.c: draws, set 0 made/reused, set 1 made/reused, looked up again, check failures
+void vkb_sets_stats(uint64_t *made, uint64_t *reused);   // [UIT 0525] all descriptor sets (draws and dispatches)
 
 // ---- vkb_copy.c: NVN copies between game memory and textures (outside a pass; they end one)
 void vkb_copy_stride(int64_t stride);                       // SetCopyRowStride

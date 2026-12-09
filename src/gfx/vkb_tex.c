@@ -20,6 +20,7 @@
 #include "tex/bc7.h"
 #include "tex/nvn_deswizzle.h"
 #include "nvn/totk_vpool.h"
+#include "uit_tbud.h"   // [UIT 0526]
 #include "vkb_audit.h"
 #include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_lock.h"
@@ -1831,6 +1832,7 @@ int vkb_tex_upload(VkCommandBuffer cb, vkb_image *im) {
         pthread_mutex_unlock(&g_up_mu);
     } else r = tex_upload(cb, im);
     us_mark(US_OTHER);
+    if (t_us.ns[US_GATHER]) uit_lay_add_ns(LAY_VPOOL, t_us.ns[US_GATHER]);   // [UIT 0526] an emulation layer: gathered from a virtual pool
     vkb_step_add(PK_UPLOAD, t0);
     if (r && im->wb_ok) iwb_pos(im);   // [UIT 0449] its contents changed here too
     up_count(r, stamp, vkb_ring_bytes_tl - rb0, runtime_now_ns() - t0);

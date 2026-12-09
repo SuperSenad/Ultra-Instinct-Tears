@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include "uit_crit.h"
 _Atomic uint64_t uit_cp_ns[CPT_N][CP_K], uit_cp_n[CPT_N][CP_K], uit_dr_ns[DR_N], uit_dr_n[DR_N], uit_cx[CX_N];
+_Atomic uint64_t uit_cp_tot[CP_K], uit_cx_tot[CX_N];   // [UIT 0526]
 __thread int uit_cp_frame_thread;
 _Atomic uintptr_t uit_cp_frame_key;
 int uit_cp_level = 1;

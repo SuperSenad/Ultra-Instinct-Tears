@@ -21,6 +21,7 @@
 #include "host/hle.h"
 #include "vkb.h"
 #include "vkb_shader.h"
+#include "vkb_uboset.h"   // [UIT 0525]
 #include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_xnotes.h"
 #include "vkb_spv.h"
@@ -30,14 +31,31 @@
 
 #define VLOG(...) LOG("[vk] " __VA_ARGS__)
 
-static VkDescriptorSetLayout g_layout[2];   // 0 graphics, 1 compute
+static VkDescriptorSetLayout g_layout[3];   // 0 graphics, 1 compute, 2 graphics uniform buffers (TOTK_VK_UBO_SET)
 static VkPipelineLayout g_playout[2];
 static uint64_t g_layout_fp[2];   // [UIT 0034] the layouts' fingerprint: part of the shader binary cache's key
 static _Atomic uint64_t g_pos_store[2];   // [UIT 0473] vertex shaders given the position store / left as they are
 void vkb_shader_pos_store_stats(uint64_t *given, uint64_t *left) { *given = g_pos_store[0]; *left = g_pos_store[1]; }
 
+// [UIT 0525] TOTK_VK_UBO_SET (vkb_uboset.h): 0 off (one set per draw, as before), 1 on, 2 check. Read once: the
+// layouts, every shader object and the shader binary cache's key depend on it (a change needs a restart).
+int vkb_ubo_set_mode(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_VK_UBO_SET");
+        int m = !e || !*e || (e[0] == '0' && !e[1]) ? 0 : (e[0] == '2' || !strcmp(e, "check")) ? 2 : 1;
+        VLOG("[UIT 0525] uniform buffers in a set of their own (TOTK_VK_UBO_SET): %s", m == 2 ? "check" : m ? "on" : "off");
+        v = m;
+    }
+    return v;
+}
+static _Atomic uint64_t g_uboset_bad;   // [UIT 0525] shaders whose uniform buffers could not be moved
+uint64_t vkb_uboset_bad(void) { return atomic_load(&g_uboset_bad); }
 static void make_layouts(void) {
-    for (int compute = 0; compute < 2; compute++) {
+    int split = vkb_ubo_set_mode() != 0;
+    for (int li = 0; li < 3; li++) {
+        int compute = li == 1;
+        if (li == 2 && !split) break;
         VkDescriptorSetLayoutBinding b[128];
         VkDescriptorBindingFlags fl[128];
         uint32_t n = 0;
@@ -50,29 +68,36 @@ static void make_layouts(void) {
                 {VKB_B_IMG, VKB_NIMG, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}};
             for (unsigned k = 0; k < sizeof r / sizeof *r; k++)
                 for (uint32_t i = 0; i < r[k].count; i++) {
+                    if (split && !compute && !vkb_uboset_in(base + r[k].off + i, li == 2)) continue;   // [UIT 0525]
                     b[n] = (VkDescriptorSetLayoutBinding){base + r[k].off + i, r[k].type, 1, sf, NULL};
                     fl[n++] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;   // only what the shaders use is written
                 }
         }
-        g_layout_fp[compute] = shbin_fnv(b, n * sizeof *b, shbin_fnv(fl, n * sizeof *fl, (uint64_t)vkb_db_on() + 1));   // [UIT 0034] (pointers in b are NULL)
+        uint64_t fp = shbin_fnv(b, n * sizeof *b, shbin_fnv(fl, n * sizeof *fl, (uint64_t)vkb_db_on() + 1));   // [UIT 0034] (pointers in b are NULL)
+        if (li == 2) g_layout_fp[0] = shbin_fnv(&fp, sizeof fp, shbin_fnv("UIT-0525", 8, g_layout_fp[0]));   // [UIT 0525] both sets
+        else g_layout_fp[compute] = fp;
         const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();   // [UIT 0473] TOTK_DLSS_DRAW_MV only
-        if (pr) g_layout_fp[compute] = shbin_fnv(pr, sizeof *pr, shbin_fnv("UIT-0473", 8, g_layout_fp[compute]));
+        if (pr && li == 0) g_layout_fp[compute] = shbin_fnv(pr, sizeof *pr, shbin_fnv("UIT-0473", 8, g_layout_fp[compute]));
         VkDescriptorSetLayoutBindingFlagsCreateInfo fi = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
                                                           .bindingCount = n, .pBindingFlags = fl};
         VkDescriptorSetLayoutCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &fi, .bindingCount = n, .pBindings = b};
         if (vkb_db_on()) { ci.pNext = NULL; ci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT; }   // vkb_desc.c
-        if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &ci, NULL, &g_layout[compute]), "descriptor set layout")) die("layout");
-        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_layout[compute],
-                                         .pushConstantRangeCount = pr ? 1 : 0, .pPushConstantRanges = pr};
+        if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &ci, NULL, &g_layout[li]), "descriptor set layout")) die("layout");
+    }
+    for (int compute = 0; compute < 2; compute++) {
+        const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();
+        VkDescriptorSetLayout sl[2] = {g_layout[compute], g_layout[2]};
+        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = split && !compute ? 2 : 1,
+                                         .pSetLayouts = sl, .pushConstantRangeCount = pr ? 1 : 0, .pPushConstantRanges = pr};
         if (!vk_check(vk.vkCreatePipelineLayout(vkc.device, &pi, NULL, &g_playout[compute]), "pipeline layout")) die("layout");
     }
-    if (vkb_db_on()) vkb_db_layouts(g_layout);
+    if (vkb_db_on()) vkb_db_layouts(g_layout, split ? 3 : 2);
 }
 // Made once, under pthread_once: the shader warm-up threads (create_object) and the recording threads ask for the layouts
 // at the same moment at the start of a run; unguarded, a thread could see the graphics layout made and the compute one
 // not yet (a compute shader object created with a null set layout), or two threads made and overwrote them.
 static pthread_once_t g_layout_once = PTHREAD_ONCE_INIT;
-VkDescriptorSetLayout vkb_set_layout(int compute) { pthread_once(&g_layout_once, make_layouts); return g_layout[compute]; }
+VkDescriptorSetLayout vkb_set_layout(int compute) { pthread_once(&g_layout_once, make_layouts); return g_layout[compute]; }   // 2: [UIT 0525]
 VkPipelineLayout vkb_pipeline_layout(int compute) { pthread_once(&g_layout_once, make_layouts); return g_playout[compute]; }
 
 // ---------------- the reflection (<key>.res.json): a small reader for its fixed shape ----------------
@@ -362,11 +387,11 @@ static int bin_roundtrip(VkShaderEXT obj, const void *d, size_t dn) {
 }
 static VkResult create_object_raw(VkShaderStageFlagBits stage, const uint32_t *spv, size_t bytes, VkShaderEXT *obj) {
     int compute = stage == VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayout layout = vkb_set_layout(compute);
+    VkDescriptorSetLayout layout[2] = {vkb_set_layout(compute), compute ? VK_NULL_HANDLE : g_layout[2]};
     VkShaderCreateInfoEXT ci = {VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT, .stage = stage,
         .nextStage = stage == VK_SHADER_STAGE_VERTEX_BIT ? VK_SHADER_STAGE_FRAGMENT_BIT : 0,
         .codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT, .codeSize = bytes, .pCode = spv, .pName = "main",
-        .setLayoutCount = 1, .pSetLayouts = &layout};
+        .setLayoutCount = !compute && vkb_ubo_set_mode() ? 2 : 1, .pSetLayouts = layout};   // [UIT 0525] set 1: uniform buffers
     // [UIT 0473] the vertex push constants of TOTK_DLSS_DRAW_MV: every graphics shader object has the same range
     const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();
     if (pr) { ci.pushConstantRangeCount = 1; ci.pPushConstantRanges = pr; }
@@ -717,6 +742,16 @@ static int load(vkb_shader *s, const char *key, int nvn_stage, int defer, const 
             } else spv[i + 3] = remap[old];
         }
         i += wc;
+    }
+    if (nvn_stage != 5 && vkb_ubo_set_mode()) {   // [UIT 0525] the uniform buffers into set 1 (vkb_uboset.h)
+        int r = vkb_uboset_spv(spv, nw);
+        if (r < 0 || (vkb_ubo_set_mode() == 2 && !vkb_uboset_spv_ok(spv, nw))) {
+            s->unsupported = 1;
+            atomic_fetch_add_explicit(&g_uboset_bad, 1, memory_order_relaxed);
+            static _Atomic int said;
+            if (said++ < 16) VLOG("[UIT 0525] shader %s: uniform buffer bindings not moved to set 1 (%s): its draws are skipped", key,
+                                  r < 0 ? "a binding without its set" : "check failed");
+        }
     }
     if (dref_clamp_on()) {   // [UIT 0351] (above)
         uint32_t *c = NULL;

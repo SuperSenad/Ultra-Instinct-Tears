@@ -35,6 +35,7 @@
 #include "nvn/totk_timeline.h"
 #include "uit_prof.h"
 #include "uit_crit.h"   // [UIT 0232] TOTK_CRITPATH
+#include "uit_tbud.h"   // [UIT 0526] emulation layers, thread budget
 #include "../runtime/bufcat.h"   // [UIT 0399] bufcat: log lines never written past their buffer
 
 #define VLOG(...) LOG("[vk] " __VA_ARGS__)
@@ -655,7 +656,7 @@ static int sync_gather(pool_ent *p, uint64_t sub, int may_end) {
             pthread_mutex_unlock(&g_iwbpc_mu);
         }
     }
-    g_sh_scan_ns += runtime_now_ns() - t0;
+    { uint64_t d = runtime_now_ns() - t0; g_sh_scan_ns += d; uit_lay_add_ns(LAY_WWSCAN, d); }   // [UIT 0526]
     if (g_nruns > first && vkb_in_pass() && !may_end) {   // copies need the pass to end: game memory for the rest of it
         g_sh_in_bytes = bytes0;
         g_nruns = first; g_ngrp = grp;
@@ -1136,6 +1137,7 @@ static void shadow_writeback(VkCommandBuffer cb) {   // end of a submission: GPU
     uint64_t held = vkb_steps_total(&S);
     if (held > g_sw_max_ns) g_sw_max_ns = held;
     vkb_rw_write_end(&g_pool_mu);
+    uit_lay_add_ns(LAY_WB, runtime_now_ns() - sw_w0);   // [UIT 0526] an emulation layer (with the wait for the lock)
     uint64_t lim = (uint64_t)lk_log_ns();
     if (lim && held >= lim && atomic_fetch_add_explicit(&g_sw_said, 1, memory_order_relaxed) < 64) {
         char steps[512], host[96], cpu[48];
@@ -1175,14 +1177,16 @@ static void shadow_presync(void) {
     uint64_t sub = g_fence + 1;
     uint64_t win = (uint64_t)presync_subs();
     if (!vkb_shadow_on() || __atomic_load_n(&g_presync_sub, __ATOMIC_ACQUIRE) == sub) return;
+    uint64_t lt = uit_lay_t0();   // [UIT 0526] an emulation layer (with the wait for the lock)
     vkb_rw_write(&g_pool_mu, LK_POOLS);
-    if (g_presync_sub == sub) { vkb_rw_write_end(&g_pool_mu); return; }   // another thread did it meanwhile
+    if (g_presync_sub == sub) { vkb_rw_write_end(&g_pool_mu); uit_lay_add(LAY_PRESYNC, lt); return; }   // another thread did it meanwhile
     __atomic_store_n(&g_presync_sub, sub, __ATOMIC_RELEASE);
     if (t_ps_lead) presync_prescan(sub, win, NULL, 0);   // [UIT 0249] the same pools' write-watch scans first, on all recording threads
     for (int i = 0; i < g_npools; i++)
         if (g_pools[i].sh && g_pools[i].sync_sub != sub && g_pools[i].used_sub + win >= sub) { sync_gather(&g_pools[i], sub, 1); g_sh_early++; }
     sync_flush();
     vkb_rw_write_end(&g_pool_mu);
+    uit_lay_add(LAY_PRESYNC, lt);
 }
 static pool_ent *pool_find_mut(uintptr_t addr, uint64_t len);
 // [UIT 0258] TOTK_VK_PRESYNC_BY_CHUNK (vkb_presync_chunk.h): vkb_mt_submit's prologue brings up to date only the pools
@@ -1338,6 +1342,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
         vkb_rw_read_end(&g_pool_mu);
         if (done) return;
     }
+    uint64_t lt = uit_lay_t0();   // [UIT 0526] an emulation layer: a draw's pool sync or GPU-write note (with the lock wait)
     vkb_rw_write(&g_pool_mu, LK_POOLS);
     pool_ent *p = pool_find_mut((uintptr_t)addr, len);
     if (p) {
@@ -1354,6 +1359,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
         }
     }
     vkb_rw_write_end(&g_pool_mu);
+    uit_lay_add(LAY_LATESYNC, lt);
 }
 int vkb_pool_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     if (g_ok != 1) return 0;
@@ -3509,6 +3515,24 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                              "writing new ones %.3f ms, driver (vkGetDescriptorEXT / set updates) %.3f ms, binding %.3f ms",
                              (double)(c - qc) / f, ms[DST_HASH], ms[DST_WRITE], ms[DST_GET], ms[DST_BIND]);
                     memcpy(qt, t, sizeof qt); qc = c; qn = n;
+                    {   // [UIT 0525] descriptor sets made and reused, and with TOTK_VK_UBO_SET the two sets apart
+                        static uint64_t pu[7], ps[2];
+                        uint64_t u[7], sn[2];
+                        vkb_uboset_stats(u);
+                        vkb_sets_stats(&sn[0], &sn[1]);
+                        double all = ms[DST_HASH] + ms[DST_WRITE] + ms[DST_GET] + ms[DST_BIND];
+                        if (vkb_ubo_set_mode())
+                            VLOG("per frame: [UIT 0525] descriptor sets (TOTK_VK_UBO_SET %s): draws %.1f; set 0 (textures, storage) made %.1f, reused %.1f; "
+                                 "set 1 (uniform buffers) made %.1f, reused %.1f; all sets made %.1f, reused %.1f; looked up again after new descriptor memory %.2f; "
+                                 "check failures %llu; descriptor CPU time %.3f ms",
+                                 vkb_ubo_set_mode() == 2 ? "check" : "on", (double)(u[0] - pu[0]) / f, (double)(u[1] - pu[1]) / f, (double)(u[2] - pu[2]) / f,
+                                 (double)(u[3] - pu[3]) / f, (double)(u[4] - pu[4]) / f, (double)(sn[0] - ps[0]) / f, (double)(sn[1] - ps[1]) / f,
+                                 (double)(u[5] - pu[5]) / f, (unsigned long long)(u[6] + vkb_uboset_bad()), per > 0 && n ? all : 0.0);
+                        else
+                            VLOG("per frame: [UIT 0525] descriptor sets (TOTK_VK_UBO_SET off): all sets made %.1f, reused %.1f; descriptor CPU time %.3f ms",
+                                 (double)(sn[0] - ps[0]) / f, (double)(sn[1] - ps[1]) / f, per > 0 && n ? all : 0.0);
+                        memcpy(pu, u, sizeof pu); memcpy(ps, sn, sizeof ps);
+                    }
                 }
             }
             if (barrier_merge_on()) {   // [UIT 0478]
@@ -4099,6 +4123,7 @@ static uint64_t g_mt_t0, g_first_ns, g_first_early;
 // together (nvn_dirty_epoch_prescan: exactly the epoch's whole-range scan the translation thread's own first look
 // would make, under the range's lock), then the loop runs as before and finds each range scanned in this epoch, as
 // its second look did before; the copies and their order are unchanged. Fewer than PS_MIN pools: as before.
+static _Atomic uint64_t g_rec_idle_ns[VKB_MAXREC];   // [UIT 0526] each recording thread's waits for chunks (ns so far)
 enum { PS_MIN = 24 };
 static int presync_par_on(void) {
     static int v = -1;
@@ -4170,6 +4195,7 @@ static void presync_prescan(uint64_t sub, uint64_t win, const uintptr_t *only, i
 static void early_try(int wait);
 static void *mt_thread(void *arg) {
     t_worker = (int)(intptr_t)arg;
+    uit_tb_register(TB_REC0 + t_worker);   // [UIT 0526]
     char name[32];
     snprintf(name, sizeof name, "totk-record-%d", t_worker);
     pthread_setname_np(name);
@@ -4178,7 +4204,11 @@ static void *mt_thread(void *arg) {
     uint32_t ps_seen = 0;   // [UIT 0249] the last prescan job this thread joined
     for (;;) {
         pthread_mutex_lock(&g_mt_mu);
-        while (g_mt_next >= g_mt_avail && g_ps_wake == ps_seen) pthread_cond_wait(&g_mt_cv, &g_mt_mu);
+        if (g_mt_next >= g_mt_avail && g_ps_wake == ps_seen) {   // [UIT 0526] waiting for chunks: timed for the thread budget
+            uint64_t i0 = runtime_now_ns();
+            while (g_mt_next >= g_mt_avail && g_ps_wake == ps_seen) pthread_cond_wait(&g_mt_cv, &g_mt_mu);
+            if (t_worker > 0 && t_worker < VKB_MAXREC) atomic_fetch_add_explicit(&g_rec_idle_ns[t_worker], runtime_now_ns() - i0, memory_order_relaxed);
+        }
         if (g_mt_next >= g_mt_avail) {   // [UIT 0249] a prescan job (never with TOTK_VK_PRESYNC_PARALLEL=0)
             ps_seen = g_ps_wake;
             pthread_mutex_unlock(&g_mt_mu);
@@ -4192,6 +4222,14 @@ static void *mt_thread(void *arg) {
         if (g_early_stream) early_try(0);   // [UIT 0236] send what is finished in order, unless another thread is sending
     }
     return NULL;
+}
+// [UIT 0526] each recording thread's waits for chunks (ns so far), and the translation thread's waits for a free command
+// slot, for the per-frame thread budget (uit_prof.c uit_tb_present). Returns the recording threads besides it.
+int vkb_tb_backend(uint64_t *slot_ns, uint64_t idle_ns[TB_MAXREC]) {
+    *slot_ns = __atomic_load_n(&g_slot_wait_ns, __ATOMIC_RELAXED);
+    int n = g_mt_threads > 1 ? g_mt_threads - 1 : 0;
+    for (int w = 0; w < TB_MAXREC; w++) idle_ns[w] = w < VKB_MAXREC ? atomic_load_explicit(&g_rec_idle_ns[w], memory_order_relaxed) : 0;
+    return n;
 }
 
 // ---- the walk

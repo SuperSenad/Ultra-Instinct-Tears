@@ -74,7 +74,9 @@ void vkb_shader_early(const NVNshaderData *sd, int n);
 // parts the returned object really has (0 when it is the shader itself).
 VkShaderEXT vkb_shader_variant(const vkb_shader *vs, uint32_t intmask, uint32_t sintmask, uint32_t defmask,
                                uint32_t *int_given, uint32_t *def_given);
-VkDescriptorSetLayout vkb_set_layout(int compute);
+VkDescriptorSetLayout vkb_set_layout(int compute);   // 0 graphics, 1 compute, 2 graphics uniform buffers ([UIT 0525])
+int vkb_ubo_set_mode(void);   // [UIT 0525] TOTK_VK_UBO_SET: 0 off, 1 on, 2 check (vkb_uboset.h)
+uint64_t vkb_uboset_bad(void);   // shaders whose uniform buffers could not be moved to set 1
 VkPipelineLayout vkb_pipeline_layout(int compute);
 void vkb_shader_pos_store_stats(uint64_t *given, uint64_t *left);   // [UIT 0473] vertex shaders given the store / not
 void vkb_shader_stats(uint64_t *loaded, uint64_t *missing);

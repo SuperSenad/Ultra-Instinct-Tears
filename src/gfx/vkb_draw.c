@@ -30,6 +30,7 @@
 #include "compat/gfx_compat.h"
 #include "host/hle.h"
 #include "vkb_shader.h"
+#include "vkb_uboset.h"   // [UIT 0525]
 #include "vkb_capture.h"   // [UIT 0157]
 #include "vkb_drawstat.h"   // [UIT 0053]
 #include "vkb_shasync.h"
@@ -162,7 +163,8 @@ static VkDescriptorSet alloc_set(int compute) {
         if (r->npool == 64) die("descriptor pools: 64 in one submission");
         VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048 * 2 * 18}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048 * 2 * 16},
                                         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048 * 2 * 24}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2048 * 2 * 4}};
-        VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 2048, .poolSizeCount = 4, .pPoolSizes = sizes};
+        VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = vkb_ubo_set_mode() ? 4096 : 2048,   // [UIT 0525] two a draw
+                                         .poolSizeCount = 4, .pPoolSizes = sizes};
         if (!vk_check(vk.vkCreateDescriptorPool(vkc.device, &pi, NULL, &r->pool[r->npool]), "descriptor pool")) die("descriptor pool");
         r->npool++;
     }
@@ -1030,24 +1032,30 @@ enum { D_VP, D_SC, D_RDISC, D_TOPO, D_RESTART, D_CULL, D_FRONT, D_POLY, D_BIAS_E
        D_COUNT = D_VB0 + 16 };
 typedef struct { const vkb_shader *sh; uint64_t rec; VkBuffer b; VkDeviceSize off; } c1_t;
 typedef struct {
-    struct { uint64_t rec, h1, h2; VkDescriptorSet set; } sets[2][SETS];
+    struct { uint64_t rec, h1, h2; VkDescriptorSet set; } sets[3][SETS];   // [UIT 0525] 2: the graphics uniform buffer set
     // descriptor buffers (vkb_desc.c): the same reuse by contents, of offsets in the thread's descriptor memory
-    struct { uint64_t rec, gen, h1, h2; VkDeviceSize off; } dsets[2][SETS];
+    struct { uint64_t rec, gen, h1, h2; VkDeviceSize off; } dsets[3][SETS];
+    uint64_t chk[3][SETS];   // [UIT 0525] check mode: an independent third hash of each set's contents
     struct { uint64_t serial; const vkb_shader *sh[6]; const char *bad_key; int ok; } progs[PROGS];
     struct { uint64_t rec; uint8_t valid[D_COUNT]; uint16_t len[D_COUNT]; uint8_t v[D_COUNT][2048]; } dc;
     c1_t c1[1024];   // the shaders' own constants (c1) in the command buffer's upload memory
     writes_t writes;   // one draw at a time
+    writes_t wsplit[2];   // [UIT 0525] its writes for set 0 and set 1 (TOTK_VK_UBO_SET)
 } big_t;
 static __thread big_t *B;
 static void big_init(void) { if (!B && !(B = calloc(1, sizeof *B))) die("recording tables"); }
 
+// [UIT 0525] TOTK_VK_UBO_SET: while set, the writes go to B->wsplit[0] / [1] by binding (vkb_uboset.h), not to W
+static __thread int t_split;
 static void put_buf(writes_t *W, VkDescriptorSet set, uint32_t binding, VkDescriptorType type, VkDescriptorBufferInfo info) {
+    if (t_split) W = &B->wsplit[vkb_uboset_is_ubo(binding)];
     W->bi[W->n] = info;
     W->w[W->n] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = binding,
                                          .descriptorCount = 1, .descriptorType = type, .pBufferInfo = &W->bi[W->n]};
     W->n++;
 }
 static void put_img(writes_t *W, VkDescriptorSet set, uint32_t binding, VkDescriptorType type, VkDescriptorImageInfo info) {
+    if (t_split) W = &B->wsplit[vkb_uboset_is_ubo(binding)];
     W->ii[W->n] = info;
     W->w[W->n] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = binding,
                                          .descriptorCount = 1, .descriptorType = type, .pImageInfo = &W->ii[W->n]};
@@ -1295,17 +1303,38 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
 // of every binding, buffer range, view, sampler and layout), else a new one. Each draw allocated and wrote a set of its
 // own before (SavageWind measured ~45 % of them identical in BotW).
 static vkb_cnt g_sets_new, g_sets_reused;
-static __thread VkDescriptorSet g_bound[2];
-static __thread uint64_t g_bound_rec[2];
-static __thread struct { uint64_t rec, gen; VkDeviceSize off; } g_dbound[2];
+static vkb_cnt g_us_new[2], g_us_reused[2], g_us_draws, g_us_redo, g_us_bad;   // [UIT 0525] per set (0 the rest, 1 uniform buffers)
+static __thread VkDescriptorSet g_bound[3];
+static __thread uint64_t g_bound_rec[3];
+static __thread struct { uint64_t rec, gen; VkDeviceSize off; } g_dbound[3];
+static void chk_bad(int layout) {   // [UIT 0525] check mode: a set found by its two hashes with other contents
+    vkb_cnt_add(g_us_bad, 1);
+    static _Atomic int said;
+    if (said++ < 16) VLOG("[UIT 0525] check: a descriptor set found by its hashes has other contents (layout %d): a new one is made", layout);
+}
 static void hmix(uint64_t *h1, uint64_t *h2, uint64_t v) {
     *h1 = (*h1 ^ v) * 0x100000001b3ull;
     *h2 = (*h2 + v) * 0x9e3779b97f4a7c15ull;
     *h2 ^= *h2 >> 29;
 }
-static VkDescriptorSet resolve_set(writes_t *W, int compute) {
+// [UIT 0525] check mode: a third hash of the same fields, with other constants, kept beside each set; a set found by
+// h1 and h2 whose third hash differs would have been a wrong reuse (logged, counted, and a new set made instead).
+static uint64_t chk_hash(const writes_t *W) {
+    uint64_t h = 0x243f6a8885a308d3ull;
+    for (int i = 0; i < W->n; i++) {
+        const VkWriteDescriptorSet *w = &W->w[i];
+        uint64_t v[4] = {(uint64_t)w->dstBinding << 32 | (uint32_t)w->descriptorType, 0, 0, 0};
+        if (w->pBufferInfo) { v[1] = (uint64_t)(uintptr_t)w->pBufferInfo->buffer; v[2] = w->pBufferInfo->offset; v[3] = w->pBufferInfo->range; }
+        else { v[1] = (uint64_t)(uintptr_t)w->pImageInfo->sampler; v[2] = (uint64_t)(uintptr_t)w->pImageInfo->imageView; v[3] = (uint64_t)w->pImageInfo->imageLayout; }
+        for (int k = 0; k < 4; k++) { h ^= v[k] + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); h *= 0xff51afd7ed558ccdull; }
+    }
+    return h ^ (uint64_t)W->n;
+}
+static VkDescriptorSet resolve_set(writes_t *W, int compute) {   // compute: the layout (vkb_set_layout's index; 2: [UIT 0525])
     uint64_t ts = vkb_dst_begin() ? vkb_ubt_tick() : 0;   // [UIT 0523] every 16th timed (vkb.h DST_*)
     uint64_t h1 = 0xcbf29ce484222325ull, h2 = 0x84222325cbf29ce4ull;
+    int chk = vkb_ubo_set_mode() == 2 && compute != 1;
+    uint64_t h3 = chk ? chk_hash(W) : 0;
     for (int i = 0; i < W->n; i++) {
         const VkWriteDescriptorSet *w = &W->w[i];
         hmix(&h1, &h2, (uint64_t)w->dstBinding << 32 | (uint32_t)w->descriptorType);
@@ -1325,6 +1354,7 @@ static VkDescriptorSet resolve_set(writes_t *W, int compute) {
         for (int probe = 0; probe < 8 && !no_cache(); probe++) {
             uint32_t k = (at + (uint32_t)probe) & (SETS - 1);
             if (B->dsets[compute][k].rec == g_sub && B->dsets[compute][k].gen == gen && B->dsets[compute][k].h1 == h1 && B->dsets[compute][k].h2 == h2) {
+                if (chk && B->chk[compute][k] != h3) { chk_bad(compute); break; }
                 vkb_cnt_add(g_sets_reused, 1);
                 if (ts) vkb_dst_add(DST_HASH, ts);
                 return (VkDescriptorSet)(uintptr_t)(B->dsets[compute][k].off + 1);
@@ -1337,12 +1367,14 @@ static VkDescriptorSet resolve_set(writes_t *W, int compute) {
         if (tw) { uint64_t g = vkb_dst_get_take(); vkb_dst_add(DST_WRITE, tw + g); }   // less the driver's part (DST_GET)
         B->dsets[compute][at].rec = g_sub; B->dsets[compute][at].gen = vkb_db_gen(); B->dsets[compute][at].h1 = h1; B->dsets[compute][at].h2 = h2;
         B->dsets[compute][at].off = off;
+        B->chk[compute][at] = h3;
         vkb_cnt_add(g_sets_new, 1);
         return (VkDescriptorSet)(uintptr_t)(off + 1);
     }
     for (int probe = 0; probe < 8 && !no_cache(); probe++) {
         uint32_t k = (at + (uint32_t)probe) & (SETS - 1);
         if (B->sets[compute][k].rec == g_sub && B->sets[compute][k].h1 == h1 && B->sets[compute][k].h2 == h2) {
+            if (chk && B->chk[compute][k] != h3) { chk_bad(compute); break; }
             vkb_cnt_add(g_sets_reused, 1);
             if (ts) vkb_dst_add(DST_HASH, ts);
             return B->sets[compute][k].set;
@@ -1356,6 +1388,7 @@ static VkDescriptorSet resolve_set(writes_t *W, int compute) {
     vk.vkUpdateDescriptorSets(vkc.device, (uint32_t)W->n, W->w, 0, NULL);
     if (tg) vkb_dst_add(DST_GET, tg);
     B->sets[compute][at].rec = g_sub; B->sets[compute][at].h1 = h1; B->sets[compute][at].h2 = h2; B->sets[compute][at].set = set;
+    B->chk[compute][at] = h3;
     vkb_cnt_add(g_sets_new, 1);
     return set;
 }
@@ -1373,13 +1406,52 @@ static void bind_set_(VkCommandBuffer cb, VkDescriptorSet set, int compute) {
         g_dbound[compute].rec = g_rec; g_dbound[compute].gen = gen; g_dbound[compute].off = off;
         vkb_db_bind(cb, vkb_slot(), g_rec);   // an offset made by an earlier command buffer of this thread: its memory bound here too
         uint32_t idx = 0;
-        vk.vkCmdSetDescriptorBufferOffsetsEXT(cb, compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                              vkb_pipeline_layout(compute), 0, 1, &idx, &off);
+        vk.vkCmdSetDescriptorBufferOffsetsEXT(cb, compute == 1 ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                              vkb_pipeline_layout(compute == 1), compute == 2 ? 1 : 0, 1, &idx, &off);   // [UIT 0525] 2: set 1
         return;
     }
     if (g_bound_rec[compute] == g_rec && g_bound[compute] == set && !no_cache()) return;
     g_bound_rec[compute] = g_rec; g_bound[compute] = set;
-    vk.vkCmdBindDescriptorSets(cb, compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS, vkb_pipeline_layout(compute), 0, 1, &set, 0, NULL);
+    vk.vkCmdBindDescriptorSets(cb, compute == 1 ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS, vkb_pipeline_layout(compute == 1),
+                               compute == 2 ? 1 : 0, 1, &set, 0, NULL);
+}
+
+// [UIT 0525] TOTK_VK_UBO_SET (vkb_uboset.h): the draw's writes as two sets, each looked up (or made) on its own: set 0
+// the support buffer, storage buffers, textures and images, set 1 c0..c16. Descriptor buffers: a set made after the
+// other may replace this thread's descriptor memory (vkb_db_gen changes), and the offset of the one made first then
+// points into the old memory, no longer bound: that one is looked up again (made again in the new memory).
+static void bind_split(VkCommandBuffer cb) {   // the writes in B->wsplit (put_buf / put_img while t_split)
+    writes_t *P = B->wsplit;
+    if (vkb_ubo_set_mode() == 2) {   // check: every write in the set that declares its binding
+        int bad = 0;
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < P[k].n; i++) if (P[k].w[i].dstBinding >= 2 * VKB_STAGE_BINDINGS || !vkb_uboset_in(P[k].w[i].dstBinding, k)) bad = 1;
+        if (bad) {
+            vkb_cnt_add(g_us_bad, 1);
+            static _Atomic int said;
+            if (said++ < 16) VLOG("[UIT 0525] check: a draw's descriptors (%d + %d) are not all in the set that declares them", P[0].n, P[1].n);
+        }
+    }
+    vkb_cnt_add(g_us_draws, 1);
+    for (int tries = 0;; tries++) {
+        uint64_t gen = vkb_db_on() ? vkb_db_gen() : 0;
+        uint64_t n0 = g_sets_new[vkb_worker()].v;
+        VkDescriptorSet s0 = resolve_set(&P[0], 0);
+        uint64_t n1 = g_sets_new[vkb_worker()].v;
+        VkDescriptorSet s1 = resolve_set(&P[1], 2);
+        uint64_t n2 = g_sets_new[vkb_worker()].v;
+        if (vkb_db_on() && vkb_db_gen() != gen && tries < 3) { vkb_cnt_add(g_us_redo, 1); continue; }   // (above)
+        vkb_cnt_add(n1 != n0 ? g_us_new[0] : g_us_reused[0], 1);
+        vkb_cnt_add(n2 != n1 ? g_us_new[1] : g_us_reused[1], 1);
+        bind_set(cb, s0, 0);
+        bind_set(cb, s1, 2);
+        return;
+    }
+}
+void vkb_sets_stats(uint64_t *made, uint64_t *reused) { *made = vkb_cnt_sum(g_sets_new); *reused = vkb_cnt_sum(g_sets_reused); }
+void vkb_uboset_stats(uint64_t v[7]) {   // [UIT 0525] draws, set 0 made / reused, set 1 made / reused, redone, check failures
+    v[0] = vkb_cnt_sum(g_us_draws); v[1] = vkb_cnt_sum(g_us_new[0]); v[2] = vkb_cnt_sum(g_us_reused[0]);
+    v[3] = vkb_cnt_sum(g_us_new[1]); v[4] = vkb_cnt_sum(g_us_reused[1]); v[5] = vkb_cnt_sum(g_us_redo); v[6] = vkb_cnt_sum(g_us_bad);
 }
 
 // The program's shaders, resolved once per program serial.
@@ -3149,9 +3221,11 @@ void vkb_draw(const uint8_t *a, int indexed) {
     VkCommandBuffer cb = vkb_cmd();
     writes_t *W = &B->writes;
     W->n = 0;
+    if ((t_split = vkb_ubo_set_mode() != 0)) B->wsplit[0].n = B->wsplit[1].n = 0;   // [UIT 0525]
     write_stage(W, VK_NULL_HANDLE, vs, 0);
     if (fs) write_stage(W, VK_NULL_HANDLE, fs, 1);
-    bind_set(cb, resolve_set(W, 0), 0);
+    if (t_split) { t_split = 0; bind_split(cb); }   // [UIT 0525] the uniform buffers in a set of their own
+    else bind_set(cb, resolve_set(W, 0), 0);
     VkShaderStageFlagBits stages[5] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
                                        VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_GEOMETRY_BIT};
     uint32_t sint, ints = int_attributes(&sint) & vs->in_mask;   // integer attributes: the vertex shader's variant for them

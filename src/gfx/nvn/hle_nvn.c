@@ -132,6 +132,7 @@ HLE_NATIVE("nvnBootstrapLoader", h_nvnBootstrapLoader, 'x')   /* [port] the SDK'
 #include "uit_prof.h"   /* [UIT 0019] TOTK_PROFILE */
 #include "uit_frametime.h"   /* [UIT 0301] the overlay's frame-time graph, the benchmark; [UIT 0303] the background cap */
 #include "uit_crit.h"   /* [UIT 0232] TOTK_CRITPATH */
+#include "uit_tbud.h"   /* [UIT 0526] thread budget, emulation layers */
 void mtl_args_stats(uint64_t *enc, uint64_t *reuse);
 
 // ---------- 设备 ----------
@@ -738,6 +739,10 @@ enum { HWN = 16 };
 static uit_hwait g_hw[HWN];
 static pthread_mutex_t g_hw_mu = PTHREAD_MUTEX_INITIALIZER;
 __attribute__((weak)) int runtime_is_main_thread(void) { return 0; }
+static void tb_main_note(void) {   // [UIT 0526] the game's main thread, for its cycle count (once, while TOTK_CRITPATH is on)
+    static _Atomic int done;
+    if (!atomic_load_explicit(&done, memory_order_relaxed) && runtime_is_main_thread()) { atomic_store(&done, 1); uit_tb_register(TB_MAIN); }
+}
 __attribute__((weak)) int runtime_frame_waits(int main_thread, uit_tframe *o) { (void)main_thread; memset(o, 0, sizeof *o); return 0; }
 static void hw_note(int fence, uint64_t d, const uint64_t *seg) {
     int who = uit_cp_is_frame() ? HW_FRAME : runtime_is_main_thread() ? HW_MAIN : HW_OTHER;
@@ -1426,12 +1431,17 @@ static void life_call(NVNcommandBuffer *c, int n, const NVNcommandHandle *h, con
 }
 NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     life_call(c, n, h, "copy");
+    uint64_t lt = uit_lay_t0();   // [UIT 0526] an emulation layer: the lists copied into their caller
     for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    uit_lay_add(LAY_CALLCMD, lt);
 }
 NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     if (cmdlog_env()) for (int i = 0; i < n; i++) LOG("[cmd] CallCommands cb=%p handle=%#llx", (void *)c, (unsigned long long)h[i]);
     life_call(c, n, h, "call");
+    uint64_t lt = uit_lay_t0();   // [UIT 0526]
     for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    uit_lay_add(LAY_CALLCMD, lt);
+    if (lt) tb_main_note();
 }
 NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventSignalMode m, NVNeventSignalLocation loc, int flags, uint32_t v) {
     (void)loc; (void)flags;
@@ -2346,6 +2356,7 @@ static __thread int t_is_x;   // this is the translation thread
 static void *x_thread(void *unused) {
     (void)unused; pthread_setname_np("totk-translate");
     t_is_x = 1;
+    uit_tb_register(TB_X);   // [UIT 0526]
     { void plat_thread_boost(void); plat_thread_boost(); }   // [Windows port] the frame waits for this thread
     { int plat_thread_pcores(void); plat_thread_pcores(); }   // [UIT 0033] TOTK_VK_PCORES=1: performance cores (hybrid CPUs)
     for (;;) {
@@ -2485,7 +2496,7 @@ static void submit_call(NVNqueue *q, int n, const NVNcommandHandle *h);
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {   // [UIT 0019] timed for TOTK_PROFILE
     uint64_t t0 = uit_prof_on() || uit_cp_on() ? now_ns() : 0;
     submit_call(q, n, h);
-    if (t0) { uint64_t dt = now_ns() - t0; uit_prof_add(UP_G_SUBMIT, dt); uit_cp_add(CP_SUBMIT, dt); }
+    if (t0) { uint64_t dt = now_ns() - t0; uit_prof_add(UP_G_SUBMIT, dt); uit_cp_add(CP_SUBMIT, dt); if (uit_cp_on()) tb_main_note(); }
 }
 static void submit_call(NVNqueue *q, int n, const NVNcommandHandle *h) {
     NVN_BLOCKING();
@@ -3527,6 +3538,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (uit_cp_on()) {   // [UIT 0232] TOTK_CRITPATH: the [critical path] lines every 300 presents
         static uint64_t cp_t0, cp_n;
         uint64_t now = now_ns();
+        void uit_tb_present(uint64_t now); uit_tb_present(now);   // [UIT 0526] the frame interval just ended (before the report: its last frame)
         if (!cp_t0) cp_t0 = now;
         else if (++cp_n >= 300) { double vkb_gpu_ms_recent(void); uit_cp_report(o->presents, cp_n, now - cp_t0, vkb_gpu_ms_recent()); cp_t0 = now; cp_n = 0; }
     }

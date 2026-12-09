@@ -9,6 +9,7 @@
 // the PGO / ThinLTO builds of setup.py), or the frame-rate limit when the game sleeps to it.
 #include "uit_prof.h"
 #include "uit_crit.h"
+#include "uit_tbud.h"   // [UIT 0526]
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +109,120 @@ static uint64_t thread_cpu_ns(void) {
     uint64_t kk = ((uint64_t)k.dwHighDateTime << 32) | k.dwLowDateTime, uu = ((uint64_t)u.dwHighDateTime << 32) | u.dwLowDateTime;
     return (kk + uu) * 100;
 }
+// [UIT 0526] the thread budget and the emulation layers (uit_tbud.h)
+_Atomic uint64_t uit_cp_tot[CP_K], uit_cx_tot[CX_N];
+_Atomic uint64_t uit_lay_tk[LAY_N][LAYC_N], uit_lay_ns[LAY_N][LAYC_N];
+__thread int uit_tb_cls;
+static _Atomic(HANDLE) g_tb_h[TB_N];   // each thread's own handle (DuplicateHandle), for its cycle count
+void uit_tb_register(int who) {
+    if (who < 0 || who >= TB_N) return;
+    uit_tb_cls = who == TB_X ? LAYC_X : who > TB_REC0 ? LAYC_REC : LAYC_GAME;
+    if (atomic_load_explicit(&g_tb_h[who], memory_order_relaxed)) return;
+    HANDLE h = NULL;
+    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) {
+        HANDLE z = NULL;
+        if (!atomic_compare_exchange_strong(&g_tb_h[who], &z, h)) CloseHandle(h);
+    }
+}
+static uint64_t tb_cycles(HANDLE h) { ULONG64 c = 0; return h && QueryThreadCycleTime(h, &c) ? (uint64_t)c : ~0ull; }
+static uint64_t tb_times_ns(HANDLE h) {   // Windows' thread times (clock-tick resolution): the cross-check
+    FILETIME c, x, k, u;
+    if (!h || !GetThreadTimes(h, &c, &x, &k, &u)) return ~0ull;
+    return ((((uint64_t)k.dwHighDateTime << 32) | k.dwLowDateTime) + (((uint64_t)u.dwHighDateTime << 32) | u.dwLowDateTime)) * 100;
+}
+__attribute__((weak)) int runtime_main_waits(uint64_t w[4]) { (void)w; return 0; }   // src/host/threads.c
+__attribute__((weak)) int vkb_tb_backend(uint64_t *slot_ns, uint64_t idle_ns[TB_MAXREC]) { (void)slot_ns; (void)idle_ns; return 0; }   // backend_vk.c
+static struct {
+    int have; DWORD tid; uint64_t now, tsc, tw[8], cp[CP_K], cx[CX_N], mn[4], slot, idle[TB_MAXREC], cyc[TB_N];
+    int mn_ok, nrec;
+} g_tb_prev;
+static uint64_t g_tb_now0, g_tb_tsc0;   // the TSC rate: since the first present
+static double g_tb_per;                 // ns a TSC tick (0: not known yet)
+static uit_tb_acc g_tb_acc;
+// At each present (the frame thread, TOTK_CRITPATH on): the frame interval just ended into g_tb_acc.
+void uit_tb_present(uint64_t now) {
+    uint64_t tsc = __builtin_ia32_rdtsc();
+    if (!g_tb_now0) { g_tb_now0 = now; g_tb_tsc0 = tsc; }
+    else if (now - g_tb_now0 > 1000000000ull && tsc > g_tb_tsc0) g_tb_per = (double)(now - g_tb_now0) / (double)(tsc - g_tb_tsc0);
+    __typeof__(g_tb_prev) c;
+    memset(&c, 0, sizeof c);
+    c.have = 1; c.tid = GetCurrentThreadId(); c.now = now; c.tsc = tsc;
+    runtime_thread_waits(c.tw);
+    for (int k = 0; k < CP_K; k++) c.cp[k] = atomic_load_explicit(&uit_cp_tot[k], memory_order_relaxed);
+    for (int k = 0; k < CX_N; k++) c.cx[k] = atomic_load_explicit(&uit_cx_tot[k], memory_order_relaxed);
+    c.mn_ok = runtime_main_waits(c.mn);
+    c.nrec = vkb_tb_backend(&c.slot, c.idle);
+    if (c.nrec > TB_MAXREC - 1) c.nrec = TB_MAXREC - 1;
+    c.cyc[TB_FRAME] = tb_cycles(GetCurrentThread());
+    for (int i = TB_MAIN; i < TB_N; i++) c.cyc[i] = tb_cycles(atomic_load_explicit(&g_tb_h[i], memory_order_relaxed));
+    if (g_tb_prev.have) {
+        const __typeof__(g_tb_prev) *p = &g_tb_prev;
+        uit_tb_in in;
+        memset(&in, 0, sizeof in);
+        in.w = (now - p->now) / 1e6;
+#define D(a, b) ((double)((a) - (b)) / 1e6)
+        if (c.tid == p->tid && c.tw[0] != ~0ull && p->tw[0] != ~0ull) {
+            in.ft[TBW_GAME] = D(c.tw[0] + c.tw[1] + c.tw[2] + c.tw[3], p->tw[0] + p->tw[1] + p->tw[2] + p->tw[3]);
+            in.ft[TBW_X] = D(c.cp[CP_SYNC_X] + c.cp[CP_DRAIN], p->cp[CP_SYNC_X] + p->cp[CP_DRAIN]);
+            in.ft[TBW_GPU] = D(c.cp[CP_SYNC_GPU] + c.cp[CP_ACQ_BEHIND], p->cp[CP_SYNC_GPU] + p->cp[CP_ACQ_BEHIND]);
+            in.ft[TBW_PACE] = D(c.cp[CP_ACQ_PACE], p->cp[CP_ACQ_PACE]);
+        } else in.ft[0] = -1;
+        if (c.mn_ok && p->mn_ok) for (int k = 0; k < TBM_N; k++) in.mn[k] = D(c.mn[k], p->mn[k]);
+        else in.mn[0] = -1;
+        if (atomic_load_explicit(&g_tb_h[TB_X], memory_order_relaxed)) {
+            in.x[TBX_IDLE] = D(c.cx[CX_IDLE], p->cx[CX_IDLE]); in.x[TBX_REC] = D(c.cx[CX_REC_WAIT], p->cx[CX_REC_WAIT]); in.x[TBX_SLOT] = D(c.slot, p->slot);
+        } else in.x[0] = -1;
+        in.nrec = c.nrec == p->nrec ? c.nrec : 0;
+        for (int k = 1; k <= in.nrec; k++) in.rec_idle[k] = c.idle[k] >= p->idle[k] ? D(c.idle[k], p->idle[k]) : -1;
+        for (int i = 0; i < TB_N; i++)
+            in.cpu[i] = g_tb_per > 0 && c.cyc[i] != ~0ull && p->cyc[i] != ~0ull && c.cyc[i] >= p->cyc[i] && (i != TB_FRAME || c.tid == p->tid)
+                            ? (double)(c.cyc[i] - p->cyc[i]) * g_tb_per / 1e6 : -1;
+#undef D
+        uit_tb_add(&g_tb_acc, &in);
+    }
+    g_tb_prev = c;
+}
+// The [UIT 0526] lines of the [critical path] report (the window's frames, wall time).
+static void uit_tb_report(double nf) {
+    char l1[2048], l2[512];
+    uit_tb_format(&g_tb_acc, l1, sizeof l1, l2, sizeof l2);
+    if (l1[0]) {
+        LOG("[critical path]   [UIT 0526] threads, ms a frame (occupied: not waiting for another thread, for work or for the GPU; on a CPU: "
+            "Windows' cycle count, -1 not known): %s", l1);
+        LOG("[critical path]   [UIT 0526] frames limited by the thread occupied for 90%% or more of them: %s", l2);
+    }
+    memset(&g_tb_acc, 0, sizeof g_tb_acc);
+    {   // the cross-check of the cycle counts: Windows' thread times over the window (clock-tick resolution)
+        static uint64_t pt[TB_N], pnow;
+        uint64_t t[TB_N], now = GetTickCount64();
+        t[TB_FRAME] = ~0ull;
+        for (int i = TB_MAIN; i < TB_N; i++) t[i] = tb_times_ns(atomic_load_explicit(&g_tb_h[i], memory_order_relaxed));
+        if (pnow) {
+            double rec = 0; int any = 0;
+            for (int i = TB_REC0 + 1; i < TB_N; i++) if (t[i] != ~0ull && pt[i] != ~0ull) { rec += (double)(t[i] - pt[i]); any = 1; }
+#define TT(i) (t[i] != ~0ull && pt[i] != ~0ull ? (double)(t[i] - pt[i]) / 1e6 / nf : -1.0)
+            LOG("[critical path]   [UIT 0526] on a CPU by Windows' thread times (the check of the cycle counts; clock-tick resolution), ms a frame: "
+                "main thread %.2f, translation thread %.2f, recording threads together %.2f", TT(TB_MAIN), TT(TB_X), any ? rec / 1e6 / nf : -1.0);
+#undef TT
+        }
+        memcpy(pt, t, sizeof pt); pnow = now;
+    }
+    {   // the emulation layers over the window
+        static uint64_t ptk[LAY_N][LAYC_N], pns[LAY_N][LAYC_N];
+        double ms[LAY_N][LAYC_N];
+        for (int i = 0; i < LAY_N; i++)
+            for (int k = 0; k < LAYC_N; k++) {
+                uint64_t tk = atomic_load_explicit(&uit_lay_tk[i][k], memory_order_relaxed), ns = atomic_load_explicit(&uit_lay_ns[i][k], memory_order_relaxed);
+                ms[i][k] = ((double)(tk - ptk[i][k]) * g_tb_per + (double)(ns - pns[i][k])) / 1e6 / nf;
+                ptk[i][k] = tk; pns[i][k] = ns;
+            }
+        char b[1536];
+        uit_lay_format(ms, b, sizeof b);
+        LOG("[critical path]   [UIT 0526] Switch emulation layers, CPU ms a frame (largest first; by game threads, the translation thread, "
+            "the recording threads; game and other threads include helper threads such as texture streaming): %s", g_tb_per > 0 ? b : "not known yet (the TSC rate)");
+    }
+}
+
 // [UIT 0232] TOTK_CRITPATH: the [critical path] lines (uit_crit.h). Game thread, at present, every 300 frames.
 void uit_cp_report(uint64_t frame, uint64_t frames, uint64_t wall_ns, double gpu_ms) {
     if (!uit_cp_on() || !frames) return;
@@ -200,6 +315,7 @@ void uit_cp_report(uint64_t frame, uint64_t frames, uint64_t wall_ns, double gpu
         "walk + own chunks %.2f, waiting for the other recording threads %.2f, moves + submit %.2f; largest chunk %.2f ms a frame (%.0f draws)",
         xbusy, X(CX_SUBMIT), X(CX_PRESENT), X(CX_IDLE), subs, X(CX_REC_PRO), X(CX_REC_WALK), X(CX_REC_WAIT), X(CX_REC_COMMIT), X(CX_REC_BIG),
         x[CX_REC_BIGDRAWS] / nf);
+    uit_tb_report(nf);   // [UIT 0526]
     char v[512];
     LOG("[critical path]   -> the frame waits on %s", uit_cp_verdict(fr, F(CPT_FRAME, CP_SYNC_X), F(CPT_FRAME, CP_SYNC_GPU), F(CPT_FRAME, CP_DRAIN),
                                                                F(CPT_FRAME, CP_ACQ_PACE), xbusy, X(CX_REC_WAIT),

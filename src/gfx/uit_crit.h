@@ -20,6 +20,9 @@ enum { DR_POOL, DR_READTEX, DR_WRITETEX, DR_PROGRAM, DR_FINISH, DR_SUSPEND, DR_G
 enum { CX_SUBMIT, CX_PRESENT, CX_IDLE, CX_REC_PRO, CX_REC_WALK, CX_REC_WAIT, CX_REC_COMMIT, CX_REC_BIG, CX_REC_BIGDRAWS, CX_SUBS, CX_N };
 extern _Atomic uint64_t uit_cp_ns[CPT_N][CP_K], uit_cp_n[CPT_N][CP_K], uit_dr_ns[DR_N], uit_dr_n[DR_N], uit_cx[CX_N];
 extern __thread int uit_cp_frame_thread;   // set at acquire / present
+// [UIT 0526] the same, never set back to 0 (the frame thread's kinds; the translation thread's): the per-frame thread
+// budget (uit_tbud.h) takes their differences at each present
+extern _Atomic uint64_t uit_cp_tot[CP_K], uit_cx_tot[CX_N];
 // The frame thread is the thread that acquired or presented last (its uit_cp_frame_thread's address), not every thread
 // that ever did: before, the flag stayed on a thread that had presented once (boot, loading), and its later fence
 // waits were counted as the frame thread's while the frame thread itself sat in a blocking wait for it (t263: the
@@ -39,6 +42,7 @@ static inline void uit_cp_add(int k, uint64_t ns) {
     int c = uit_cp_is_frame() ? CPT_FRAME : CPT_OTHER;
     atomic_fetch_add_explicit(&uit_cp_ns[c][k], ns, memory_order_relaxed);
     atomic_fetch_add_explicit(&uit_cp_n[c][k], 1, memory_order_relaxed);
+    if (c == CPT_FRAME) atomic_fetch_add_explicit(&uit_cp_tot[k], ns, memory_order_relaxed);   // [UIT 0526]
 }
 static inline void uit_dr_add(int why, uint64_t ns) {
     if (!uit_cp_on()) return;
@@ -46,7 +50,7 @@ static inline void uit_dr_add(int why, uint64_t ns) {
     atomic_fetch_add_explicit(&uit_dr_n[why], 1, memory_order_relaxed);
 }
 static inline void uit_cx_add(int k, uint64_t v) {
-    if (uit_cp_on()) atomic_fetch_add_explicit(&uit_cx[k], v, memory_order_relaxed);
+    if (uit_cp_on()) { atomic_fetch_add_explicit(&uit_cx[k], v, memory_order_relaxed); atomic_fetch_add_explicit(&uit_cx_tot[k], v, memory_order_relaxed); }
 }
 // The line (game thread, at present, every 300 frames): frame_ns = the 300 frames' wall time.
 void uit_cp_report(uint64_t frame, uint64_t frames, uint64_t wall_ns, double gpu_ms);
