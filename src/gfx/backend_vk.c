@@ -3414,6 +3414,15 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                          (double)(h - ph) / f, (double)(nn - pn) / f, (double)(w - pw) / f);
                 ph = h; pn = nn; pw = w;
             }
+            {   // [UIT 0532] TOTK_DIRTY_GEN_SKIP
+                static uint64_t pk, pw;
+                uint64_t k, w;
+                nvn_dirty_genskip_stats(&k, &w);
+                if (k != pk || w != pw)
+                    VLOG("per frame: [UIT 0532] page-run questions answered by a pool's highest generation %.0f, by reading every page %.0f (TOTK_DIRTY_GEN_SKIP)",
+                         (double)(k - pk) / f, (double)(w - pw) / f);
+                pk = k; pw = w;
+            }
             static uint64_t ps[PK_COUNT], psn[PK_COUNT];
             VLOG("per frame: new images %.2f ms / %.1f, uploads %.2f ms / %.1f, queue submits %.2f ms / %.1f",
                  (double)(vkb_step_ns[0] - ps[0]) / 1e6 / f, (double)(vkb_step_n[0] - psn[0]) / f, (double)(vkb_step_ns[1] - ps[1]) / 1e6 / f,

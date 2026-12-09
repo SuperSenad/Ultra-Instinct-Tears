@@ -16,7 +16,32 @@
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page);
 
 #define MAX_RANGE 16384   // MacNativeGames: about 3,900 live pools in TOTK's world
-typedef struct { uintptr_t base, end; _Atomic uint64_t *gen; _Atomic int live, watched; _Atomic uint64_t epoch; } range_t;   // watched: the OS reports its writes
+typedef struct { uintptr_t base, end; _Atomic uint64_t *gen; _Atomic int live, watched; _Atomic uint64_t epoch;
+                 _Atomic uint64_t maxgen; } range_t;   // watched: the OS reports its writes; maxgen: [UIT 0532] its pages' highest generation
+// [UIT 0532] TOTK_DIRTY_GEN_SKIP (Performance > CPU+ > Skip unchanged memory pools at once, default On; 0 = as before).
+// A pool copy at a submission's start (backend_vk.c sync_gather) asks for the runs of pages written since its stamp and
+// went through every page's generation even when none was newer: ~440 pools a submission, most of them unchanged. Every
+// generation is given under the range's lock (scan_pages, nvn_dirty_gpu_write's race case) or before the range is
+// published (nvn_dirty_add_range), and maxgen is raised with it, so under the lock "maxgen <= stamp" means no page is
+// newer than stamp: the same answer (no runs, not written) without the walk. Lock-free readers do not use it.
+static _Atomic int gen_skip_v = -1;
+static int gen_skip_on(void) {
+    _Atomic int *const v_ = &gen_skip_v;
+    int x = atomic_load_explicit(v_, memory_order_relaxed);
+    if (x < 0) {
+        const char *e = getenv("TOTK_DIRTY_GEN_SKIP");
+        x = !(e && *e == '0');
+        int old = -1;
+        if (atomic_compare_exchange_strong(v_, &old, x))
+            LOG("dirty tracking: [UIT 0532] TOTK_DIRTY_GEN_SKIP=%d: %s", x, x ? "pools with no page written since the last look are skipped at once"
+                                                                      : "every page's generation is read, as before");
+    }
+    return x;
+}
+static inline void gen_raise(range_t *r, uint64_t g) {   // r_lock(r) held (or r not published yet)
+    if (atomic_load_explicit(&r->maxgen, memory_order_relaxed) < g) atomic_store(&r->maxgen, g);
+}
+static _Atomic uint64_t g_gen_skipped, g_gen_walked;   // [UIT 0532] runs / since answered by maxgen, and by the walk
 static range_t g_r[MAX_RANGE];
 static _Atomic int g_nr, g_live, g_live_peak;
 // [UIT 0025] A scan resets the pages' watch bits and only then gives them their generation: between the two, a reader
@@ -150,6 +175,9 @@ static void ix_remove(int slot) {   // g_slot_mu held
     ix_maxend_from(pos, n - 1);
     ix_write_end();
 }
+void nvn_dirty_genskip_stats(uint64_t *skipped, uint64_t *walked) {   // [UIT 0532]
+    *skipped = atomic_load(&g_gen_skipped); *walked = atomic_load(&g_gen_walked);
+}
 void nvn_dirty_index_stats(uint64_t *hits, uint64_t *none, uint64_t *slow) {
     *hits = atomic_load(&g_ix_hits); *none = atomic_load(&g_ix_none); *slow = atomic_load(&g_ix_slow);
 }
@@ -243,6 +271,7 @@ static void scan_pages(range_t *r, uintptr_t a, size_t len, int count) {
         }
         atomic_fetch_add(&g_scans, 1);
         uint64_t g = n && count ? atomic_fetch_add(&g_now, 1) + 1 : 0;
+        if (count && n) gen_raise(r, g);   // [UIT 0532] before the pages: a locked reader never sees a newer page than maxgen
         for (int i = 0; i < n; i++) {
             uintptr_t p = (pages[i] - r->base) / 4096;
             if (count) atomic_store(&r->gen[p], g);
@@ -291,9 +320,11 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     }
     range_t *r = &g_r[slot];
     free(r->gen);
+    atomic_store(&r->maxgen, 0);   // [UIT 0532] the slot's earlier pool's
     if (new_pool_written()) {   // [UIT 0201] (gen is not published yet: plain stores)
         uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
         for (size_t i = 0; i < npages; i++) atomic_store_explicit(&gen[i], g, memory_order_relaxed);
+        atomic_store(&r->maxgen, g);
     }
     __atomic_store_n(&r->base, base, __ATOMIC_RELAXED); __atomic_store_n(&r->end, end, __ATOMIC_RELAXED); r->gen = gen;   // [UIT 0242] see RBASE
     atomic_store(&r->watched, 1);
@@ -334,6 +365,7 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
     t_stamp = atomic_load(&g_now);
     int w = 0;
     uintptr_t lo = ((uintptr_t)addr - r->base) / 4096, hi = ((uintptr_t)addr + len - r->base + 4095) / 4096;
+    if (gen_skip_on() && atomic_load(&r->maxgen) <= stamp) { atomic_fetch_add_explicit(&g_gen_skipped, 1, memory_order_relaxed); r_unlock(r); return 0; }   // [UIT 0532]
     for (uintptr_t p = lo; p < hi && !w; p++) w = atomic_load(&r->gen[p]) > stamp;
     r_unlock(r);
     return w;
@@ -363,6 +395,12 @@ static int runs(const void *addr, size_t len, uint64_t stamp, size_t gap, void (
     if (fresh) scan_pages(r, (uintptr_t)addr, len, 1);   // [UIT 0310] this span now, even if the epoch's scan was earlier
     else scan(r, (uintptr_t)addr, len, 1);
     t_stamp = atomic_load(&g_now);
+    if (gen_skip_on() && atomic_load(&r->maxgen) <= stamp) {   // [UIT 0532] no page newer than stamp: no runs
+        atomic_fetch_add_explicit(&g_gen_skipped, 1, memory_order_relaxed);
+        r_unlock(r);
+        return 0;
+    }
+    atomic_fetch_add_explicit(&g_gen_walked, 1, memory_order_relaxed);
     uintptr_t a = (uintptr_t)addr, first = (a - r->base) / 4096, last = (a + len - r->base + 4095) / 4096;
     uintptr_t run_lo = 0, run_hi = 0;   // pages, relative to the range base; run_hi 0: none open
     for (uintptr_t p = first; p < last; p++) {
@@ -432,7 +470,12 @@ int nvn_dirty_gpu_write(void *dst, const void *src, size_t n) {
                 memcpy(pre + off, s, c);
                 memcpy((void *)d, s, c);
                 scan_pages(r, pg, 4096, 0);
-                if (memcmp((void *)pg, pre, 4096)) atomic_store(&r->gen[(pg - r->base) / 4096], atomic_fetch_add(&g_now, 1) + 1), atomic_fetch_add(&g_gpu_raced, 1);
+                if (memcmp((void *)pg, pre, 4096)) {
+                    uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
+                    gen_raise(r, g);   // [UIT 0532]
+                    atomic_store(&r->gen[(pg - r->base) / 4096], g);
+                    atomic_fetch_add(&g_gpu_raced, 1);
+                }
                 r_unlock(r);
             }
         }
