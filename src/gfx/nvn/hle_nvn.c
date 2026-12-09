@@ -966,10 +966,13 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, si
 // TOTK: records are written into a growable host buffer per command buffer, never into game command memory.
 // Games hand the same command memory to several command buffers recording concurrently (budgeted for real NVN
 // encodings); our records are larger and would overwrite each other there. The game's memory is accounted only.
+#include "nvn_cmd_hint.h"   // [UIT 0534] TOTK_CMD_SIZE_HINT
 static void cmd_reserve(cmd_t *o, size_t need) {
     if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
     size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
-    size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0; if (!cap) cap = 64 << 10;
+    size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
+    if (!cap) cap = cmd_hint_cap(o, need + OP_RESERVE);   // [UIT 0534] 64 KiB, or 5/4 of this buffer's last large recording
+    else atomic_fetch_add_explicit(&g_cmd_hint_grows, 1, memory_order_relaxed);
     while (used + need + OP_RESERVE > cap) cap *= 2;
     uint8_t *b = realloc(o->seg, cap); if (!b) die("command recording buffer allocation (%zu bytes)", cap);
     o->seg = b; o->cur = b + used; o->end = b + cap;
@@ -1298,6 +1301,7 @@ static uint8_t *nocopy_take(cmd_t *o) {   /* NULL: copy it (small, or not contig
             c->last_size = c->body_bytes ? last_size : 0;
             g_copy_bytes += malloc_size(o->seg);
             g_nocopy_n++; g_nocopy_bytes += at;
+            cmd_hint_note(o, (size_t)(o->cur - o->seg));   /* [UIT 0534] the next recording's first capacity */
             o->seg = o->cur = o->end = NULL;   /* the next recording: a new buffer (cmd_reserve) */
             return start;
         }
@@ -1336,7 +1340,9 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
             (unsigned long long)made, g_ncopies, g_copy_bytes / 1048576.0, (unsigned long long)g_submits, (unsigned long long)g_copy_drop_readd, (unsigned long long)g_copy_drop_token, (unsigned long long)g_copy_mark_faults, (unsigned long long)g_copy_kept_queued,
             g_cbk_used, g_cbk_empty, g_cbk_cap, (unsigned long long)g_cbk_compactions);
         if (cmd_nocopy_on()) LOG("[UIT 0385] recordings without a copy: %llu (%.1f MiB not copied), %llu copied (small)",
-                                 (unsigned long long)g_nocopy_n, g_nocopy_bytes / 1048576.0, (unsigned long long)g_nocopy_copied); } }
+                                 (unsigned long long)g_nocopy_n, g_nocopy_bytes / 1048576.0, (unsigned long long)g_nocopy_copied);
+        LOG("[UIT 0534] recording buffers started at their last large size: %llu; buffer growths (realloc) %llu (TOTK_CMD_SIZE_HINT=%d)",
+            (unsigned long long)g_cmd_hint_used, (unsigned long long)g_cmd_hint_grows, cmd_hint_on()); } }
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
