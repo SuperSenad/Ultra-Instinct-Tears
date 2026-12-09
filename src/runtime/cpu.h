@@ -80,7 +80,7 @@ void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
 #define ST16(a, v) (*(u16u *)(uintptr_t)(a) = (uint16_t)(v))
 #define ST32(a, v) (*(u32u *)(uintptr_t)(a) = (uint32_t)(v))
 #define ST64(a, v) (*(u64u *)(uintptr_t)(a) = (uint64_t)(v))
-// [UIT 0525] the same through volatile: tools/lifter/restrict.py (TOTK_LIFT_LOOP_ADDR) uses them inside loops that make
+// [UIT 0527] the same through volatile: tools/lifter/restrict.py (TOTK_LIFT_LOOP_ADDR) uses them inside loops that make
 // no call, so each pass loads and stores guest memory again without a memory clobber at the loop header
 #define LDV8(a)  (*(const volatile u8a *)(uintptr_t)(a))
 #define LDV16(a) (*(const volatile u16u *)(uintptr_t)(a))

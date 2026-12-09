@@ -66,7 +66,7 @@ R = ['void f_800000400(Cpu *c) {', '    FN_ENTER(c);', '    uint64_t rc_x1 = c->
 check(restrict.apply(list(R), False, True)[0] == 'void f_800000400(Cpu *__restrict c) {',
       'a function with register-cache locals and no loop takes Cpu *__restrict c (0192)')
 
-# [UIT 0525] TOTK_LIFT_LOOP_ADDR=1: a loop that makes no call gets no clobber; its guest loads and stores go through
+# [UIT 0527] TOTK_LIFT_LOOP_ADDR=1: a loop that makes no call gets no clobber; its guest loads and stores go through
 # volatile (LDV / STV) or, for a helper that takes ea, an opaque address; a loop with a call, a memset (DC ZVA) or a
 # header shared with such a loop keeps the clobber
 restrict.LOOP_ADDR = True
@@ -84,18 +84,18 @@ LA = ['void f_800000500(Cpu *c) {', '    FN_ENTER(c);', 'L_800000500:;',
 ol = restrict.apply(list(LA), False, True)
 def after(lab): return ol[ol.index(lab) + 1]
 check(B not in after('L_800000500:;') and 'LDV32(ea)' in ol[ol.index('L_800000500:;') + 1] and 'STV64(ea' in ol[ol.index('L_800000500:;') + 2],
-      '[UIT 0525] a call-free loop: no clobber at its header, its loads and stores through volatile')
+      '[UIT 0527] a call-free loop: no clobber at its header, its loads and stores through volatile')
 check(restrict.OPAQUE in ol[ol.index('L_800000500:;') + 3] and 'sl_ldm(c' in ol[ol.index('L_800000500:;') + 3],
-      '[UIT 0525] a helper that takes ea in a call-free loop: the address made opaque')
+      '[UIT 0527] a helper that takes ea in a call-free loop: the address made opaque')
 check(B in after('L_800000514:;') and 'LDV' not in ol[ol.index('L_800000514:;') + 2],
-      '[UIT 0525] a loop with a call keeps the clobber and its plain loads')
-check(B in after('L_800000524:;'), "[UIT 0525] a loop with DC ZVA's memset keeps the clobber")
+      '[UIT 0527] a loop with a call keeps the clobber and its plain loads')
+check(B in after('L_800000524:;'), "[UIT 0527] a loop with DC ZVA's memset keeps the clobber")
 check(B in after('L_800000530:;') and 'LDV8' in ol[ol.index('L_800000530:;') + 2],
-      '[UIT 0525] a header shared by a call-free loop and one with a call keeps the clobber (the call-free part is volatile too)')
-check(restrict.apply(list(LA), False, True) == ol, '[UIT 0525] the edit is the same every time')
+      '[UIT 0527] a header shared by a call-free loop and one with a call keeps the clobber (the call-free part is volatile too)')
+check(restrict.apply(list(LA), False, True) == ol, '[UIT 0527] the edit is the same every time')
 restrict.LOOP_ADDR = False
 check(not any('LDV' in l or 'STV' in l or restrict.OPAQUE in l for l in restrict.apply(list(LA), False, True)),
-      '[UIT 0525] off: no volatile access and no opaque address')
+      '[UIT 0527] off: no volatile access and no opaque address')
 
 # ---------------------------------------------------------------- 2. spin waits
 BASE = 0x800100000
@@ -108,7 +108,7 @@ FNS = [(BASE, BASE + 12), (BASE + 12, BASE + 24), (BASE + 24, BASE + 40), (BASE 
 
 def lift(on, fl, rst, loops):
     regcache.ON, regcache.FLAGS, restrict.ON, restrict.ALL = on, on and fl, bool(rst), rst == 2   # 2: every function (0190)
-    restrict.LOOP_ADDR = loops == 'addr'   # [UIT 0525]
+    restrict.LOOP_ADDR = loops == 'addr'   # [UIT 0527]
     mod = gen.Module.__new__(gen.Module)
     mod.name, mod.base, mod.lo, mod.hi, mod.words = 'main', BASE, BASE, BASE + 4 * len(W), W
     mod.lifter, mod.cache, mod.stats, mod.mu, mod.spins = Lifter(BASE, 'c'), {}, Counter(), None, {}
@@ -150,8 +150,8 @@ int main(int argc, char **argv) {
 '''
 VARIANTS = [('old', 0, 0, 0, 0), ('restrict', 0, 0, 1, 1), ('register cache', 1, 0, 0, 1), ('cache + flags', 1, 1, 0, 1),
             ('cache + flags + restrict', 1, 1, 1, 1), ('cache + flags + restrict on every function', 1, 1, 2, 1),
-            ('cache + flags + restrict, lighter loop barriers (0525)', 1, 1, 1, 'addr'),
-            ('restrict, lighter loop barriers (0525)', 0, 0, 1, 'addr')]
+            ('cache + flags + restrict, lighter loop barriers (0527)', 1, 1, 1, 'addr'),
+            ('restrict, lighter loop barriers (0527)', 0, 0, 1, 'addr')]
 CONTROLS = [('restrict, no barriers', 0, 0, 2, 0), ('cache + flags, no barriers', 1, 1, 0, 0),
             ('cache + flags + restrict, loop barriers only', 1, 1, 1, 'labels')]
 names = ('ldr/cbz', 'ldar/cbz', 'ldr/cmp/b.ne', 'ldr/cbz through two tail calls')

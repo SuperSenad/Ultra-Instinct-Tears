@@ -1,4 +1,4 @@
-// [UIT 0526] One table for indirect calls (TOTK_DISPATCH_TABLE; default on, =0 turns it off).
+// [UIT 0528] One table for indirect calls (TOTK_DISPATCH_TABLE; default on, =0 turns it off).
 //
 // One 32-bit slot per possible function start (every 4 bytes) from the lowest to the highest lifted function of all
 // modules: 0 = not called yet, else 1 + the host function's address minus the lowest host address a slot can hold

@@ -18,9 +18,9 @@ GAME_TABLE(sdk)
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
 static FnTable tables[MAX_MODULES];
 static FlatMap flat[MAX_MODULES];   // [UIT 0088] empty with TOTK_DISPATCH_FLAT=0 (flat_find then searches as before; UIT 0127: on by default)
-#include "dispatch_table.h"   // [UIT 0526]
-static FnPtrTable g_ftab;    // [UIT 0526] every lifted function by guest address, for rt_dispatch (TOTK_DISPATCH_TABLE)
-static _Atomic unsigned long long g_misses, g_fills;   // [UIT 0526] dispatch_slow calls; entries the table got
+#include "dispatch_table.h"   // [UIT 0528]
+static FnPtrTable g_ftab;    // [UIT 0528] every lifted function by guest address, for rt_dispatch (TOTK_DISPATCH_TABLE)
+static _Atomic unsigned long long g_misses, g_fills;   // [UIT 0528] dispatch_slow calls; entries the table got
 
 // HLE stubs live at fake addresses HLE_BASE + 16*i
 #define MAX_HLE 4096
@@ -206,7 +206,7 @@ void dispatch_init(void) {
     uint64_t counts[] = {main_fn_count, subsdk0_fn_count, sdk_fn_count};
     for (int t = 0; t < MAX_MODULES; t++)
         tables[t] = (FnTable){addrs[t], fns[t], counts[t], addrs[t][0], addrs[t][counts[t] - 1]};
-    // [UIT 0526] dispatch_table.h: one table over all three modules holding each function's host address (as a 32-bit
+    // [UIT 0528] dispatch_table.h: one table over all three modules holding each function's host address (as a 32-bit
     // offset), filled the first time any thread calls it; rt_dispatch then finds a lifted function with one load and no
     // per-thread cache. TOTK_DISPATCH_TABLE=0: the per-thread cache for every address, as before. With it on the
     // per-module index table below is not needed (a first call searches once, then the table has it).
@@ -229,7 +229,7 @@ void dispatch_init(void) {
         // (hle_call_slot and the other runtime functions dispatch_slow can return stay in range: same executable)
         uintptr_t rmin = (uintptr_t)hle_call_slot < fmin ? (uintptr_t)hle_call_slot : fmin;
         table_on = ftab_init(&g_ftab, lo, hi, rmin, fmax > (uintptr_t)hle_call_slot ? fmax : (uintptr_t)hle_call_slot);
-        fprintf(stderr, "[totk] dispatch: [UIT 0526] one function table for indirect calls (TOTK_DISPATCH_TABLE): %s\n",
+        fprintf(stderr, "[totk] dispatch: [UIT 0528] one function table for indirect calls (TOTK_DISPATCH_TABLE): %s\n",
                 table_on ? "on" : "off (could not be made; the per-thread cache is used)");
     }
     // [UIT 0088] dispatch_flat.h. [UIT 0127] On by default (TOTK_DISPATCH_FLAT=0 turns it off): it returns what the
@@ -315,7 +315,7 @@ _Atomic unsigned long long rt_dispatch_misses;
 // on every indirect call, cache hit or not; out of line the hit is a few instructions and a tail jump
 __attribute__((noinline, cold)) static GuestFn dispatch_slow(Cpu *c) {
     uint64_t pc = c->pc;
-    __c11_atomic_fetch_add(&g_misses, 1, __ATOMIC_RELAXED);   // [UIT 0526] every slow lookup (the slow path only)
+    __c11_atomic_fetch_add(&g_misses, 1, __ATOMIC_RELAXED);   // [UIT 0528] every slow lookup (the slow path only)
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
         int i = (int)((pc - HLE_BASE) / 16);
         if (i < hle_count) {
@@ -356,7 +356,7 @@ __attribute__((noinline, cold)) static GuestFn dispatch_slow(Cpu *c) {
         FATAL("no function at %llx (lr=%llx %s+%llx)\n", (unsigned long long)pc, (unsigned long long)c->x[30],
               s ? s : "?", (unsigned long long)off);
     }
-    if (ftab_put(&g_ftab, pc, f)) {   // [UIT 0526] a lifted function: in the table for every thread from now on
+    if (ftab_put(&g_ftab, pc, f)) {   // [UIT 0528] a lifted function: in the table for every thread from now on
         __c11_atomic_fetch_add(&g_fills, 1, __ATOMIC_RELAXED);
         return f;
     }
@@ -366,7 +366,7 @@ __attribute__((noinline, cold)) static GuestFn dispatch_slow(Cpu *c) {
     return f;
 }
 
-// [UIT 0526] for the log ([bench] lines, src/host/bench_live.c): v[0] slow-path dispatches so far (a call the table and
+// [UIT 0528] for the log ([bench] lines, src/host/bench_live.c): v[0] slow-path dispatches so far (a call the table and
 // the per-thread cache both missed), v[1] functions put in the table so far, v[2] 1 when the table is on
 void rt_dispatch_stats(unsigned long long v[3]) {
     v[0] = __c11_atomic_load(&g_misses, __ATOMIC_RELAXED);
@@ -395,7 +395,7 @@ __attribute__((noinline)) static void dispatch_preempt(Cpu *c) {
 void rt_dispatch(Cpu *c) {
     if (__builtin_expect(c->thread && __atomic_load_n((const int *)c->thread, __ATOMIC_RELAXED), 0))
         __attribute__((musttail)) return dispatch_preempt(c);
-    GuestFn tf = ftab_get(&g_ftab, c->pc);   // [UIT 0526]
+    GuestFn tf = ftab_get(&g_ftab, c->pc);   // [UIT 0528]
     if (__builtin_expect(tf != NULL, 1))
         __attribute__((musttail)) return tf(c);
     unsigned h = dc_slot(c->pc);
@@ -407,7 +407,7 @@ void rt_dispatch(Cpu *c) {
 }
 
 __attribute__((noinline)) static void dispatch_go(Cpu *c) {
-    GuestFn tf = ftab_get(&g_ftab, c->pc);   // [UIT 0526]
+    GuestFn tf = ftab_get(&g_ftab, c->pc);   // [UIT 0528]
     if (__builtin_expect(tf != NULL, 1))
         __attribute__((musttail)) return tf(c);
     unsigned h = dc_slot(c->pc);

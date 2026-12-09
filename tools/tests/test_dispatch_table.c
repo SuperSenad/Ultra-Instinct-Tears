@@ -1,4 +1,4 @@
-// [UIT 0526] Box test of the one function table for indirect calls (src/runtime/dispatch_table.h, src/runtime/dispatch.c
+// [UIT 0528] Box test of the one function table for indirect calls (src/runtime/dispatch_table.h, src/runtime/dispatch.c
 // TOTK_DISPATCH_TABLE):
 // 1. the table alone: random lookups (function starts, addresses inside, misaligned, outside) and fills from 8 threads
 //    at once give either nothing or exactly the function a search gives, never part of a value;

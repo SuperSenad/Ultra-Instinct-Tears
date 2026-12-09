@@ -1294,7 +1294,7 @@ def main():
         print(f'{args.name}: memory read again at {restrict.STATS["loop_barriers"]} loop headers, '
               f'{restrict.STATS["tail_barriers"]} tail calls and {restrict.STATS["entry_barriers"]} function entries',
               file=sys.stderr)
-        if restrict.LOOP_ADDR:   # [UIT 0525]
+        if restrict.LOOP_ADDR:   # [UIT 0527]
             print(f'{args.name}: lighter loop barriers: {restrict.STATS["loop_addr_headers"]} call-free loop headers without '
                   f'the clobber, {restrict.STATS["loop_addr_volatile"]} loads and stores through volatile, '
                   f'{restrict.STATS["loop_addr_opaque"]} opaque addresses', file=sys.stderr)

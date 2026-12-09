@@ -61,7 +61,7 @@ VREG_USE = re.compile(r'c->v\[|\bV(?:S|SF|Q|W|REG|HI)\d*\(|\b(?:fp|sv|sl|simd)_\
 SPLIT_MARK = '/* [UIT 0370] fast part of a split function: optimized (tools/build_game.py) */'   # = gen.py's
 
 
-# [UIT 0525] TOTK_LIFT_LOOP_ADDR=1 (launcher: Performance > CPU+ > Lighter loop barriers): a loop whose lines make no call
+# [UIT 0527] TOTK_LIFT_LOOP_ADDR=1 (launcher: Performance > CPU+ > Lighter loop barriers): a loop whose lines make no call
 # gets no memory clobber at its header; each guest address computed inside it (`uint64_t ea = ...;`, the only form the
 # lifter writes for a guest load or store other than literal loads from read-only code and the atomics, which the
 # compiler never moves out of a loop) goes through an empty volatile asm instead, so the compiler cannot prove the
@@ -107,7 +107,7 @@ MEM = re.compile(r'\b(LD|ST)(8|16|32|64|128)\(')
 
 
 def _loop_access(l):
-    """[UIT 0525] a line of a call-free loop that computes a guest address: its loads and stores through volatile
+    """[UIT 0527] a line of a call-free loop that computes a guest address: its loads and stores through volatile
     (LDV / STV: the compiler keeps their addressing, but neither moves them out of the loop nor drops them) when they
     are all plain LD / ST of ea, else the address made opaque (the helpers that take ea, e.g. sl_ldm)"""
     if not re.search(r'\bsl_\w+\(', l):
@@ -142,7 +142,7 @@ def loop_barriers(lines):
             if t in at and at[t] <= i:
                 back.add(t)
     keep, opaque = set(back), set()
-    if LOOP_ADDR:   # [UIT 0525]
+    if LOOP_ADDR:   # [UIT 0527]
         edges = {}
         for i, l in enumerate(lines):
             for t in GOTO.findall(l):
@@ -180,7 +180,7 @@ def loop_barriers(lines):
                 out.append(f'    {BARRIER}')
                 STATS['loop_barriers'] += 1
             else:
-                STATS['loop_addr_headers'] += 1   # [UIT 0525] a call-free loop: its addresses are opaque instead
+                STATS['loop_addr_headers'] += 1   # [UIT 0527] a call-free loop: its addresses are opaque instead
     return out
 
 
