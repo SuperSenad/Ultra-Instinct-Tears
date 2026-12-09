@@ -36,6 +36,10 @@ static uint64_t res_until;
 static SDL_Mutex *mx;              // res / res2 / saving from the writer thread
 static char done[160], done2[200];
 static int done_new;
+// [UIT 0526] runtime/dispatch.c: indirect calls that missed the function table and the per-thread cache, and functions
+// the table got, over the benchmark (a [bench] line), so the miss rate is in every benchmark's log
+void rt_dispatch_stats(unsigned long long v[3]);
+static unsigned long long disp0[3];
 
 static int clamp_s(int s) { return s < 10 ? 10 : s > 300 ? 300 : s; }
 
@@ -54,6 +58,7 @@ typedef struct {
     int n, requested, early, lost, background;
     char started[32], name[40], live[1024], gpu[256];
     char warm[320];   // [UIT 0384]
+    unsigned long long disp[3];   // [UIT 0526] rt_dispatch_stats over the run
 } Job;
 
 static char *cfg_lines(void) {   // the TOTK_* lines of the settings file but the bindings, as "KEY=value\0" ... "\0" (NULL: none)
@@ -119,6 +124,9 @@ static int SDLCALL writer(void *arg) {
     uit_bench_summary(sum, sizeof sum, &st);
     fprintf(stderr, "[bench] %d frames, %.1f s: %s; %s %s" SEP "%s.txt\n", st.frames, st.seconds, sum,
             ok ? "saved" : "could not save", dir, j->name);
+    fprintf(stderr, "[bench] [UIT 0526] indirect calls: %llu slow lookups (%.1f a frame), %llu functions newly in the function "
+            "table (%s)\n", j->disp[0], st.frames > 0 ? (double)j->disp[0] / st.frames : 0.0, j->disp[1],
+            j->disp[2] ? "TOTK_DISPATCH_TABLE on" : "table off: per-thread cache only");
     SDL_LockMutex(mx);
     snprintf(done, sizeof done, "Benchmark: %s", sum);
     if (ok) snprintf(done2, sizeof done2, "Saved benchmarks" SEP "%s.txt%s%s", j->name, j->background ? " (was in the background)" : "",
@@ -209,6 +217,8 @@ static void finish(int early) {
     memcpy(j->name, name, sizeof name);
     live_state(j);
     warm_note(j);   // [UIT 0384]
+    rt_dispatch_stats(j->disp);   // [UIT 0526]
+    for (int k = 0; k < 2; k++) j->disp[k] -= disp0[k];
     saving = 1;
     SDL_Thread *t = SDL_CreateThread(writer, "uit-bench", j);
     if (t) SDL_DetachThread(t);
@@ -237,6 +247,7 @@ int uit_bench_toggle(void) {
     running = 1;
     res_until = 0;
     fprintf(stderr, "[bench] started: %d s\n", seconds);
+    rt_dispatch_stats(disp0);   // [UIT 0526]
     warm_at_start = warm_note_on() && vkb_shader_warm_left(&warm_left0, &warm_total0);   // [UIT 0384]
     if (warm_at_start)
         fprintf(stderr, "[bench] warning: the shader warm-up is still running (%zu of %zu shaders left): its shader builds can "
