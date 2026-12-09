@@ -123,8 +123,9 @@ def program(aapcs=False):
     words += f1 + f2
     return words, [(a0, a0 + 4 * f0n), (a0 + 4 * f0n, a0 + 4 * (f0n + len(f1))), (a0 + 4 * (f0n + len(f1)), a0 + 4 * len(words))]
 
-def lift(words, fns, on, fl=False, rst=False, trust=False, la=False):
+def lift(words, fns, on, fl=False, rst=False, trust=False, la=False, wide=False):
     restrict.LOOP_ADDR = la   # [UIT 0527] TOTK_LIFT_LOOP_ADDR
+    regcache.WIDE = on and wide   # [UIT 0529] TOTK_LIFT_REGCACHE_WIDE (more registers where no loop has a barrier)
     regcache.ON, regcache.FLAGS, regcache.TRUST = on, on and fl, on and trust   # [UIT 0512]
     restrict.ON = rst   # [UIT 0190] Cpu *__restrict c; loop barriers whenever it or the cache is on, as gen.py does
     mod = gen.Module.__new__(gen.Module)
@@ -244,6 +245,7 @@ regcache.STATS.clear()
 mism, runs, compiled, cached_any, bad_exit = 0, 0, 0, 0, 0
 kinds, last_new, last_fl, last_rst, flags_any, trust_any = Counter(), '', '', '', 0, 0
 la_any, last_la = 0, ''
+wide_any, last_wide = 0, ''   # [UIT 0529]
 with tempfile.TemporaryDirectory() as d:
     t = pathlib.Path(d)
     for pi in range(NPROG):
@@ -260,6 +262,11 @@ with tempfile.TemporaryDirectory() as d:
         la_any += restrict.STATS['loop_addr_headers'] > la0
         last_rst = rfr
         last_la = lad
+        wd0 = regcache.STATS['wide']
+        wid = lift(words, fns, True, True, True, aapcs, False, True)   # [UIT 0529] wider register cache (the user's set)
+        wide_any += regcache.STATS['wide'] > wd0
+        if regcache.STATS['wide'] > wd0:
+            last_wide = wid
         tr0 = regcache.STATS['trust_calls']
         tru = lift(words, fns, True, True, True, True) if aapcs else None   # [UIT 0512] TOTK_LIFT_CALLEE_TRUST=1 too
         trust_any += aapcs and regcache.STATS['trust_calls'] > tr0
@@ -271,7 +278,7 @@ with tempfile.TemporaryDirectory() as d:
         last_new = new
         cached_any += regcache.STATS['cached'] > before
         res = []
-        for tag, src in (('old', old), ('new', new), ('fl', fln), ('rst', rst), ('rfr', rfr), ('lad', lad)) + ((('tru', tru),) if tru else ()):
+        for tag, src in (('old', old), ('new', new), ('fl', fln), ('rst', rst), ('rfr', rfr), ('lad', lad), ('wid', wid)) + ((('tru', tru),) if tru else ()):
             (t / f'{tag}.c').write_text(src)
             h = HARNESS.replace('FN0', gen.fname(fns[0][0])).replace('FN2', gen.fname(fns[2][0])).replace('A2', hex(fns[2][0]) + 'ull')
             (t / 'h.c').write_text(h)
@@ -300,8 +307,10 @@ with tempfile.TemporaryDirectory() as d:
             bad_exit += 1
             print(f'  program {pi}: both exit {res[0][0]} {res[0][1][:60]!r}')
 st = regcache.STATS
-check(mism == 0, f'{compiled} random programs x {NSTATE} states: old, register-cached, operand-flags, restrict (0190), all-three and lighter-loop-barrier (0527) code end in the same registers, flags, memory '
+check(mism == 0, f'{compiled} random programs x {NSTATE} states: old, register-cached, operand-flags, restrict (0190), all-three, lighter-loop-barrier (0527) and wider-register-cache (0529) code end in the same registers, flags, memory '
       f'({mism} differ)')
+check(wide_any >= NPROG // 10, f'wider register cache (0529, {regcache.WIDE_N} registers where no loop has a barrier): used in {wide_any} '
+      f'programs ({regcache.STATS["wide"]} functions; run and compared with the rest)')
 check(la_any >= NPROG // 10, f'lighter loop barriers (0527): call-free loops in {la_any} programs, '
       f'{restrict.STATS["loop_addr_headers"]} headers without the clobber, {restrict.STATS["loop_addr_volatile"]} volatile accesses, '
       f'{restrict.STATS["loop_addr_opaque"]} opaque addresses (run and compared with the rest)')
@@ -321,7 +330,7 @@ check(flags_any >= compiled // 4 and st['flags_reads_direct'] > 0 and st['flags_
       f'from the operands, {st["flags_pack_at_spill"]} packed at a write-back; {st["flags_no_gain"]} no gain, '
       f'{st["flags_order"]} odd order, {st["flags_multi_def"]} multi-def; structural check failed {st["flags_verify_failed"]}')
 zw = HERE.parent / 'ltools' / 'zwcc'
-for tag, code in (('register cache', last_new), ('operand flags', last_fl), ('restrict + loop barriers (0190)', last_rst), ('lighter loop barriers (0527)', last_la),
+for tag, code in (('register cache', last_new), ('operand flags', last_fl), ('restrict + loop barriers (0190)', last_rst), ('lighter loop barriers (0527)', last_la), ('wider register cache (0529)', last_wide),
                   ('FP-rounding-in-the-FP-unit (0085, SIMD_FPCR_HOST)', last_new and '#define SIMD_FPCR_HOST 1\n' + last_new)):
     if not (zw.exists() and code):   # the Windows build's compiler (musttail, -O2 x86-64-v3) takes the new code too
         continue

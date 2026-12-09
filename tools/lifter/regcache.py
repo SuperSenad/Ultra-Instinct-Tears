@@ -99,6 +99,13 @@ FPCR_HOST = ON and os.environ.get('TOTK_LIFT_FPCR_HOST', '0') == '1'
 # read back as before. The idea comes from totk-pc-recomp (its regs.py: a call reloads only X0-X18 and X30).
 TRUST = ON and os.environ.get('TOTK_LIFT_CALLEE_TRUST', '0') == '1'
 CALLEE_SAVED = {f'rc_x{r}' for r in range(19, 30)} | {'rc_sp'}
+# [UIT 0529] Performance > CPU+ > More registers in loops without calls (needs the above; on by default): a function
+# with no barrier inside any loop (a leaf, or calls only outside its loops) may cache up to WIDE_N registers instead of
+# NREGS, with the same use threshold. A barrier inside a loop would write back and read again every extra register on
+# each pass, so functions with one keep NREGS (on the lab kernels, 12 registers for every function made the sort kernel,
+# a call through a pointer in its loop, 14% slower). TOTK_LIFT_REGCACHE_WIDE_N (default 8): the lab's best of 8, 10, 12, 16.
+WIDE = ON and os.environ.get('TOTK_LIFT_REGCACHE_WIDE', '0') == '1'
+WIDE_N = int(os.environ.get('TOTK_LIFT_REGCACHE_WIDE_N', '8'))
 SAFE = _safe_names() | HOST_SAFE if ON else set()
 
 R_CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
@@ -233,7 +240,11 @@ def apply(lines):
         uses['sp'] += wt * len(R_SP.findall(text))
         fl += wt * len(R_FLAGS.findall(text))
     need = 2 * bar + 3
-    regs = [r for r, n in sorted(uses.items(), key=lambda kv: -kv[1]) if n >= need][:NREGS]
+    cap = NREGS
+    if WIDE and not any(wt > 1 and k in ('unit', 'if') for k, wt in zip(kinds, w)):   # [UIT 0529]
+        cap = max(NREGS, WIDE_N)
+    regs = [r for r, n in sorted(uses.items(), key=lambda kv: -kv[1]) if n >= need][:cap]
+    STATS['wide'] += len(regs) > NREGS
     # [UIT 0462] a call or return that need not write the flags back costs them nothing (the read after a call is
     # dead and the compiler drops it, as it drops the unused read at the entry): only the other barriers count against
     # keeping them, and one compare-and-test is enough (in the Cpu struct each compare packs and stores NZCV)

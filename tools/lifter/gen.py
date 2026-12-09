@@ -1305,8 +1305,10 @@ def main():
               file=sys.stderr)
     if regcache.ON and m.lifter.sc:   # [UIT 0078]
         st = regcache.STATS
+        wide = (f'; {st["wide"]} keep more than {regcache.NREGS} registers (up to {regcache.WIDE_N}, no call in their '
+                f'loops: 0529)') if regcache.WIDE else ''   # [UIT 0529]
         print(f'{args.name}: register cache: {st["cached"]} of {st["functions"]} functions keep registers in locals '
-              f'({st["regs"]} registers, flags in {st["flags"]}); {st["verify_failed"]} kept the old C (check failed)',
+              f'({st["regs"]} registers, flags in {st["flags"]}); {st["verify_failed"]} kept the old C (check failed)' + wide,
               file=sys.stderr)
         if regcache.FPCR_HOST:   # [UIT 0085]
             print(f'{args.name}: FP rounding follows FPCR in the host FP unit (SIMD_FPCR_HOST)', file=sys.stderr)
