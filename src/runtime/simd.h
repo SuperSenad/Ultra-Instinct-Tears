@@ -84,6 +84,8 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #endif
 #define LD128(a) (*(const u128u *)(uintptr_t)(a))
 #define ST128(a, v) (*(u128u *)(uintptr_t)(a) = (u128)(v))
+#define LDV128(a) (*(const volatile u128u *)(uintptr_t)(a))   // [UIT 0525] restrict.py TOTK_LIFT_LOOP_ADDR
+#define STV128(a, v) (*(volatile u128u *)(uintptr_t)(a) = (u128)(v))
 #define SHUF __builtin_shufflevector
 #define CVT __builtin_convertvector
 

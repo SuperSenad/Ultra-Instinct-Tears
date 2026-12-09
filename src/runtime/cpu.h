@@ -80,6 +80,16 @@ void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
 #define ST16(a, v) (*(u16u *)(uintptr_t)(a) = (uint16_t)(v))
 #define ST32(a, v) (*(u32u *)(uintptr_t)(a) = (uint32_t)(v))
 #define ST64(a, v) (*(u64u *)(uintptr_t)(a) = (uint64_t)(v))
+// [UIT 0525] the same through volatile: tools/lifter/restrict.py (TOTK_LIFT_LOOP_ADDR) uses them inside loops that make
+// no call, so each pass loads and stores guest memory again without a memory clobber at the loop header
+#define LDV8(a)  (*(const volatile u8a *)(uintptr_t)(a))
+#define LDV16(a) (*(const volatile u16u *)(uintptr_t)(a))
+#define LDV32(a) (*(const volatile u32u *)(uintptr_t)(a))
+#define LDV64(a) (*(const volatile u64u *)(uintptr_t)(a))
+#define STV8(a, v)  (*(volatile u8a *)(uintptr_t)(a) = (uint8_t)(v))
+#define STV16(a, v) (*(volatile u16u *)(uintptr_t)(a) = (uint16_t)(v))
+#define STV32(a, v) (*(volatile u32u *)(uintptr_t)(a) = (uint32_t)(v))
+#define STV64(a, v) (*(volatile u64u *)(uintptr_t)(a) = (uint64_t)(v))
 
 // ---- exclusive monitor (emulated with compare-and-swap)
 // [UIT 0122] excl_addr is read and written through volatile: the thread may give its virtual core up between a
