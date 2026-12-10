@@ -65,8 +65,11 @@ check(check_draw(DR.replace("else bind_set(cb, resolve_set(W, 0), 0);", "else bi
 # log line and launcher entry
 m = re.search(r'VLOG\("per frame: \[UIT 0525\] descriptor sets \(TOTK_VK_UBO_SET %s\)(.*?)",', BK, re.S)
 check(m is not None and "per frame: [UIT 0525] descriptor sets (TOTK_VK_UBO_SET off)" in BK, "per-frame lines on and off")
-ent = INI[INI.index("[TOTK_VK_UBO_SET]"):INI.index("[TOTK_SPIN_GATE]")]
-check("tab = performance" in ent and "group = CPU+" in ent and "default = -" in ent and "choices = -:Off|1:On|2:Check" in ent, "launcher entry")
+# the entry itself: from its [section] line to the next [section] line (the launcher layout moved [TOTK_SPIN_GATE] above it)
+_i = INI.index("[TOTK_VK_UBO_SET]")
+_j = INI.find("\n[", _i + 1)
+ent = INI[_i:_j if _j >= 0 else len(INI)]
+check("tab = performance" in ent and "section = Expert tuning" in ent and "group = GPU command recording" in ent and "default = -" in ent and "choices = -:Off|1:On|2:Check" in ent, "launcher entry")
 check("totk-pc-recomp" in ent, "launcher entry credits totk-pc-recomp")
 for p in ("src/gfx/vkb_uboset.h",):
     check(all(ord(c) < 128 for c in rd(p)), "%s ASCII" % p)
