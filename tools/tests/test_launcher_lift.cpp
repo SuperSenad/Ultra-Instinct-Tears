@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
     CHECK(lift_unavailable(*q, f).empty());
     CHECK(has(lift_unavailable(*l, f), "build id differs"));
     mini::string s = lift_unavailable(*sh, f);
-    CHECK(has(s, "3 possible places") && has(s, "Advanced > Troubleshooting > Shadow-size check"));
+    CHECK(has(s, "3 possible places") && has(s, "shadow-size check runs by itself"));
 
     LiftFeatures g = parse_lift_features("build=x\nshadow=0\nshadow_probes=0\n");
     CHECK(has(lift_unavailable(*sh, g), "the game code was not found"));

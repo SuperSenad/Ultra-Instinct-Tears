@@ -388,7 +388,7 @@ def code_kinds(top):
 CODE_WHY = ('Replacement program code (NSO) and cheats change the Switch program as it runs. Ultra Instinct Tears runs the '
             'game recompiled for PC, so they cannot apply; .ips and .pchtxt code patches can (they are built in at the '
             'rebuild). A frame rate or resolution patch is not needed: those are built in (Performance > Frame rate > '
-            'Frame rate target, and Graphics > Image quality).')
+            'Frame rate target, and Graphics > Upscaling).')
 PATCH_EXT = ('.ips', '.pchtxt')
 PATCH_NOTE = 'its code patches are built into the game at the next rebuild (About > Rebuild the game)'
 
@@ -857,8 +857,7 @@ What works: RomFS mods, the ones that replace or add game files (models, texture
 A mod's ResourceSizeTable (System\Resource\...rsizetable.zs) is merged with the game's and other mods' tables at start
 (Mods > Mod settings > Fit the resource size table to mods).
 HD texture packs work: the memory for the world's textures grows by the amount the pack's own heap table asks for
-(System\HeapSize\...HeapDef.byml.zs), by itself; for a pack without one, Mods > Mod settings > Extra texture memory
-for HD texture packs.
+(System\HeapSize\...HeapDef.byml.zs), by itself; for a pack without one, Mods > Mod settings > Extra texture memory for HD texture packs.
 
 Code patches (.ips, .pchtxt in a mod's exefs folder) for game version 1.4.3 are built into the game when it is rebuilt
 (About > Rebuild the game): rebuild after adding one or turning it on or off. A patch that changes the code a built-in
@@ -867,7 +866,7 @@ setting changes is left out (the launcher's setting does it instead).
 What cannot work: replacement program code (main, subsdk, .nso files), cheats, and .dll or .exe mods. They replace or
 change the Switch program as it runs, and Ultra Instinct Tears runs the game recompiled for PC. The launcher says so
 instead of installing them. Frame rate and resolution mods are not needed: Performance > Frame rate > Frame rate
-target, and Graphics > Image quality > Scene resolution.
+target, and Graphics > More upscaling settings > Scene resolution.
 
 Mods are for game version 1.4.3. A mod made for another version may show "files the game does not have" in the launcher.
 To rule mods out when something looks wrong: Mods > Mod settings > Load mods: Off (keeps each mod's own on/off).

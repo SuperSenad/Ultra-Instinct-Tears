@@ -73,7 +73,7 @@ to any log. Delete it when you are done testing.
 
 `UIT_UPDATE_API=http://127.0.0.1:PORT` points the updater at another API
 (`tools/tests/mock_github.py` is a small stand-in used by the tests), and
-**Advanced > Updates and reports > GitHub repository for updates** (`owner/name`)
+**Advanced > More updates and report settings > GitHub repository for updates** (`owner/name`)
 checks a fork.
 
 ## HTTPS on the player's PC

@@ -71,10 +71,10 @@ static int debug_mv(void) {
     return v;
 }
 
-// [UIT 0464] TOTK_DLSS_MV_CAPTURE=1 (Advanced > DLSS internals > DLSS motion capture): the check of the game's render
+// [UIT 0464] TOTK_DLSS_MV_CAPTURE=1 (Advanced > Developer tools > DLSS internals > DLSS motion capture): the check of the game's render
 // targets for a motion buffer (vkb_mvfit.h) runs on every second DLSS frame and logs every step ("motion check"), with
 // the render target survey and the [debug-mv] lines; nothing on screen changes.
-// [UIT 0465] TOTK_DLSS_GAME_MV=1 (Advanced > DLSS internals > Game motion buffer for DLSS): the check runs quietly (every
+// [UIT 0465] TOTK_DLSS_GAME_MV=1 (Advanced > Developer tools > DLSS internals > Game motion buffer for DLSS): the check runs quietly (every
 // fourth DLSS frame) and, once a target is confirmed in this run, dlss_mv.comp takes moving things' motion from it; the
 // camera-only vectors stay everywhere else, and whenever nothing is confirmed (or a confirmed target stops matching).
 static int mv_capture(void) {
@@ -379,7 +379,7 @@ static VkDescriptorPool g_pool;
 static VkDescriptorSet g_sets[SETS];
 static unsigned g_set_i;
 static own_img g_mv, g_mask, g_dc[2], g_out, g_mvcam;   // g_mvcam: [UIT 0465] the camera motion alone while merging
-/* [UIT 0483] Sharpening after DLSS (TOTK_DLSS_SHARPNESS, Graphics > Image quality > Sharpening after DLSS, live): the
+/* [UIT 0483] Sharpening after DLSS (TOTK_DLSS_SHARPNESS, Graphics > Upscaling > Sharpening after DLSS, live): the
    game's own sharpening sits in its FXAA, which DLSS's frames do not get, so DLSS's picture can look softer than the
    game's. RCAS (src/vk/shaders/dlss_sharpen.comp) from g_out into g_sh, which is then what goes to the canvas. */
 static own_img g_sh;
@@ -671,7 +671,7 @@ static void mvc_collect(void) {
         if (mvf_judge(c)) {
             mvf_describe(c, sl->sw, sl->sh, line, sizeof line);
             DLOG("motion check: %s%s", line,
-                 c->state == 1 ? (game_mv() ? "; used for moving things from now on" : "; Advanced > DLSS internals > Game motion buffer for DLSS would use it")
+                 c->state == 1 ? (game_mv() ? "; used for moving things from now on" : "; Advanced > Developer tools > DLSS internals > Game motion buffer for DLSS would use it")
                  : c->state == -2 ? "; camera motion only again" : "");
             if (c->state == -1) mvc_skip(c->key >> 1);
         } else if (mv_capture() && (c->moving + c->still) % 300 == 0) {

@@ -61,7 +61,7 @@ VREG_USE = re.compile(r'c->v\[|\bV(?:S|SF|Q|W|REG|HI)\d*\(|\b(?:fp|sv|sl|simd)_\
 SPLIT_MARK = '/* [UIT 0370] fast part of a split function: optimized (tools/build_game.py) */'   # = gen.py's
 
 
-# [UIT 0527] TOTK_LIFT_LOOP_ADDR=1 (launcher: Performance > CPU+ > Lighter loop barriers): a loop whose lines make no call
+# [UIT 0527] TOTK_LIFT_LOOP_ADDR=1 (launcher: Performance > Expert tuning > Game code > Lighter loop barriers): a loop whose lines make no call
 # gets no memory clobber at its header; each guest address computed inside it (`uint64_t ea = ...;`, the only form the
 # lifter writes for a guest load or store other than literal loads from read-only code and the atomics, which the
 # compiler never moves out of a loop) goes through an empty volatile asm instead, so the compiler cannot prove the

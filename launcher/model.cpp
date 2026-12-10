@@ -150,8 +150,8 @@ mini::string lift_unavailable(const Setting &s, const LiftFeatures &f) {
     if (s.lift == "shadow") {
         auto p = f.kv.find("shadow_probes");
         if (p != f.kv.end() && !p->second.empty() && p->second != "0")
-            return "Not confirmed yet: the scan found " + p->second + " possible places. Play a minute outdoors with "
-                   "Advanced > Troubleshooting > Shadow-size check on, quit, then use About > Rebuild the game";
+            return "Not confirmed yet: the scan found " + p->second + " possible places. Play a minute outdoors (the "
+                   "shadow-size check runs by itself), quit, then use About > Rebuild the game";
     }
     return "Unavailable in this build: " + (note.empty() ? mini::string("the game code was not found") : note_words(note));
 }

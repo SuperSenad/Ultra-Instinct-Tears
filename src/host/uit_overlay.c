@@ -30,20 +30,20 @@
 const UitOvSetting kUitOvSettings[OV_COUNT] = {
     {OV_FSR, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "AMD FSR 1", "Sharper upscaling to the window size (F8). Off: plain bilinear.",
      "TOTK_UPSCALER", "off", B("on", "off"), NULL, 0, 0, 0, NULL, NULL, NULL,
-     "Graphics > Image quality > Upscaler: AMD FSR 1"},
+     "Graphics > Upscaling > Upscaler: AMD FSR 1"},
     {OV_DLSS, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "NVIDIA DLSS", "DLSS on or off for this session (F10); the upscaler itself is chosen in the launcher.",
      NULL, "on", B("on", "off"), NULL, 0, 0, 0, NULL, NULL, NULL,
-     "Graphics > Image quality > Upscaler: NVIDIA DLSS"},
+     "Graphics > Upscaling > Upscaler: NVIDIA DLSS"},
     {OV_SHARP, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Sharpening", "FSR 1 sharpening: 0 is the strongest, 2 the softest (F9 cycles).",
      "TOTK_FSR_SHARPNESS", "0.25", B(NULL, NULL), NULL, 0, 2, 0.05, NULL, "Maximum", NULL,
-     "Graphics > Image quality > Sharpening"},
+     "Graphics > Upscaling > Sharpening"},
     // [UIT 0483, 0482] DLSS's own sharpening and the field of view, both read each frame
     {OV_DLSS_SHARP, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Sharpening after DLSS", "A light sharpening pass on DLSS's picture. 0 leaves it as DLSS made it.",
      "TOTK_DLSS_SHARPNESS", "0", B(NULL, NULL), NULL, 0, 1, 0.05, NULL, "Off", NULL,
-     "Graphics > Image quality > Sharpening after DLSS"},
+     "Graphics > Upscaling > Sharpening after DLSS"},
     {OV_FOV, UIT_OV_TAB_DISPLAY, UIT_OVS_CHOICE, "Field of view", "How much of the world the camera shows, as a share of the game's own view.",
      "TOTK_FOV", "-", B(NULL, NULL), "-:Game's own|90:Narrower (90%)|110:Wider (110%)|120:Wide (120%)|130:Very wide (130%)|140:Widest (140%)",
-     0, 0, 0, NULL, NULL, NULL, "Graphics > Resolution and shape > Field of view"},
+     0, 0, 0, NULL, NULL, NULL, "Graphics > View and aspect ratio > Field of view"},
     // [UIT 0488] colour adjustment at the present (src/vk/present_color.c); the five values only with Custom
     {OV_COLOR, UIT_OV_TAB_DISPLAY, UIT_OVS_CHOICE, "Colour profile", "A colour look for the picture, like a TV's picture modes.",
      "TOTK_COLOR_PRESET", "-", B(NULL, NULL), "-:Game's own|vivid:Vivid|clarity:Clarity|warm:Warm|cool:Cool|custom:Custom",
@@ -99,10 +99,10 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "Performance > Frame rate > Frame rate in the background"},
     {OV_TEXBUD, UIT_OV_TAB_PERF, UIT_OVS_INT, "Texture upload budget", "Texture data sent to the GPU per frame. Higher: textures sooner, more hitching.",
      "TOTK_TEX_BUDGET_MB", "256", B(NULL, NULL), NULL, 8, 1536, 8, "MB per frame", NULL, NULL,
-     "Performance > Stutter > Textures > Texture upload budget"},
+     "Performance > Textures > Texture upload budget"},
     {OV_TEXGRACE, UIT_OV_TAB_PERF, UIT_OVS_FLOAT, "Wait for nearly-ready textures", "How long a frame waits for a texture that is almost done (fewer pop-ins).",
      "TOTK_TEX_GRACE_MS", "2", B(NULL, NULL), NULL, 0, 50, 0.5, "ms", "Never wait", NULL,
-     "Performance > Stutter > More texture settings > Wait for nearly-ready textures"},
+     "Performance > More texture settings > Wait for nearly-ready textures"},
 
     {OV_VOLUME, UIT_OV_TAB_GAME, UIT_OVS_INT, "Volume", "The game's overall volume.",
      "TOTK_VOLUME", "100", B(NULL, NULL), NULL, 0, 100, 5, "%", NULL, NULL, "Game > Sound > Volume"},
@@ -184,7 +184,7 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     // [UIT 0302] a timed frame-time recording: benchmarks\<date>-<time>.txt (summary) and .csv (every frame)
     {OV_BENCHLEN, UIT_OV_TAB_OVERLAY, UIT_OVS_INT, "Benchmark length", "How long a benchmark records.",
-     "TOTK_BENCH_SECONDS", "60", B(NULL, NULL), NULL, 10, 300, 10, "s", NULL, NULL, "Game > In-game overlay > Benchmark length"},
+     "TOTK_BENCH_SECONDS", "60", B(NULL, NULL), NULL, 10, 300, 10, "s", NULL, NULL, "Game > Benchmark > Benchmark length"},
     {OV_BENCH, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Start benchmark",
      "Records frame times, then saves a report in the benchmarks folder (Shift+F8 too).",
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
@@ -2557,7 +2557,7 @@ static void kb_draw(UitOv *o, Dl *d, const UitOvFrame *f) {
     }
     y += 16 * s - gap;
     // the hints
-    {   // [UIT 0270] the confirm button (type) and the back one (delete) follow Game > Controller > Confirm button
+    {   // [UIT 0270] the confirm button (type) and the back one (delete) follow Game > Controller > Confirm button (menus)
         char kh[160];
         int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
         snprintf(kh, sizeof kh, "%s type \xc2\xb7 %s delete \xc2\xb7 %s space \xc2\xb7 %s symbols \xc2\xb7 L3 shift \xc2\xb7 L / R move \xc2\xb7 + OK \xc2\xb7 \xe2\x80\x93 cancel",
@@ -2736,7 +2736,7 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     float fy = y1 - foot;
     rect(d, x0 + pad, fy, x1 - pad, fy + 1, P_LINE, 0);
     float ly = fy + (foot - text_h(d, UIT_OVF_SMALL)) * 0.5f;
-    // [UIT 0270] the controller's confirm / back / reset buttons as Game > Controller > Confirm button sets them
+    // [UIT 0270] the controller's confirm / back / reset buttons as Game > Controller > Confirm button (menus) sets them
     int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
     const char *fa = uit_ov_face_label(fam, okp), *fb = uit_ov_face_label(fam, 1 - okp), *fx = uit_ov_face_label(fam, 2);
     char keys[200];

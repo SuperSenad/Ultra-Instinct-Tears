@@ -10,7 +10,7 @@
 // merged). TOTK_VK_POOL_GAP_OLD=1 (development): the 0028 behaviour, 64 KiB always.
 static inline size_t vkb_shadow_gap(int wb_pending, int old) { return wb_pending && !old ? 0 : 65536; }
 
-// [UIT 0536] TOTK_VK_POOL_GAP_SNAP (Performance > CPU+ > Copy only the written pages of memory pools, default On; 0 = as before).
+// [UIT 0536] TOTK_VK_POOL_GAP_SNAP (Performance > Expert tuning > Memory pool copies > Copy only the written pages of memory pools, default On; 0 = as before).
 // With frame ahead / early fence returns (0477 / 0449) a pool copy's runs are copied by the CPU from game memory into
 // upload memory when recorded (run_put_gm), inside the translation thread's "write-watch scans" layer; the 64 KiB gap
 // then makes the CPU copy up to 15 unwritten pages per gap, whose bytes the device copy already has. On: gap 0 there

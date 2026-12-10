@@ -20,8 +20,8 @@ settings; don't compare them with other emulators.
 4. Expected: the game starts and gets to the title screen and your save with no crash.
 
 ## B. Floating ground (0158)
-1. Check that Performance > Stutter > Textures > Split triangle strips where the game splits them is **On** (the
-   default). Textures is a folded group: open it.
+1. Check that the triangle strip split (TOTK_VK_PRIM_RESTART) is **On** (the
+   default; it is no longer a launcher setting).
 2. Load at a spot where the slabs used to show: Lookout Landing, Hyrule Field, or a lake or river shore. Look around
    and walk over those places. Expected: no slabs in the air or over water, and the ground you see is the ground you walk on.
 3. Log: `[UIT 0158] the game sets primitive restart on, index 0xffff` and `[UIT 0158] strips and fans restart at the
@@ -99,7 +99,7 @@ This changes the game's code, so do it only after A–G look fine.
 1. **Baseline (options off, as installed):** Game > In-game overlay > Frame rate counter On. Route: Lookout Landing
    around noon (many people), then glide toward Hyrule Field. Pick 3 fixed spots and stand still 10 seconds at each.
    Note the FPS at each spot. Keep the frame rate target, upscaler, resolution and window mode the same for every run.
-2. **Turn the options on** (all under Performance > CPU, a folded group: open it):
+2. **Turn the options on** (all under Performance > Expert tuning, a folded group: open it):
    - Faster game code translation: **On**
    - Flags from the compared values: **On**
    - Game registers kept apart from game memory: **On**
@@ -115,18 +115,18 @@ This changes the game's code, so do it only after A–G look fine.
    `memory read again at N loop headers, M tail calls and 0 function entries`.
 4. **Measure:** Play with log, same route, same 3 spots. Note the FPS at each spot.
 5. **Retrain PGO** (the code changed, so an old profile no longer fits). **After any re-convert (step 3) the PGO
-   fast build must be redone:** first About > Faster game code (PGO) > **Back to the normal build**, then Steps 1-3:
-   About > Faster game code (PGO) > Step 1:
+   fast build must be redone:** first About > Faster game code (PGO), Back to the normal build, then Steps 1-3:
+   About > Faster game code (PGO), Step 1:
    build the profiling version. Step 2: press Play and play 10 minutes or more the way you normally do. Step 3:
    build the fast version. Then measure the same 3 spots again.
 6. **Compare** steps 1, 4 and 5 (on vs off, at the same spots).
 7. **If it freezes** (the picture stops while the sound keeps playing, or a loading screen lasts more than a minute):
    close the game (Alt+F4, or Task Manager), start the launcher and press About > Report a problem. Then:
-   - Set Game registers kept apart from game memory **Off**, reinstall the same zip again (About > Install update > Install anyway, as in step 3) and retest.
+   - Set Game registers kept apart from game memory **Off**, reinstall the same zip again (About > Install update, Install anyway, as in step 3) and retest.
    - If it still freezes, also set Faster game code translation **Off** and reinstall the same zip again (as in step 3). That is back to the
      old code. Send a report either way.
    - Same for crashes, or for people or physics acting oddly.
-8. Optional (12900K): Performance > CPU > Core placement (hybrid CPUs): "Game and graphics on performance cores,
+8. Optional (12900K): Performance > Expert tuning > Threads and cores > Core placement (hybrid CPUs): "Game and graphics on performance cores,
    background on efficiency cores". No setup run is needed. Compare the low points on the same route.
 
 ## J. Settings search (1.0.0, launcher only)
@@ -136,7 +136,7 @@ Every settings tab (Graphics, Performance, Game, Mods, Advanced) has a search fi
    `p-cores` / `pcores`, a cfg key such as `TOTK_TEX_GRACE_MS`, and `zzqx` (should say "No settings match").
 2. **Down** or **Enter** goes to the first result. Change it with Left/Right, then **Up** on the first result to return to
    the field. **Esc** on a result returns to the field, **Esc** clears, and **Esc** again leaves. The focus should stay on
-   the setting you changed, and folded groups (Performance > Stutter > Textures, for example) should be folded again.
+   the setting you changed, and folded groups (Performance > Textures, for example) should be folded again.
 3. Mouse: click the field and type. The **(x)** clears. Click a result. Click "Also: Game 2" to jump to that tab's matches.
 4. Xbox controller: press **View** (the two-windows button left of the Xbox button). The keyboard opens in the right
    panel. Use the **D-pad / left stick** to move, **A** to type, **X** to delete, **Y** for a space, and **Menu** for Done
@@ -186,8 +186,8 @@ when it starts. Never while the game runs, so it cannot cost FPS. Settings are i
    the new launcher opens (not just the old one coming forward) and starts the game, and only one window is left.
 
 ## M. Less waiting inside a frame (1.0.0, 0254-0258)
-All under Performance > CPU (a folded group: open it). All On by default except where noted; each one can be turned
-Off for a run to compare. Use Play with log, Lookout Landing at noon, Advanced > Developer: profiling > Frame time
+All under Performance > Expert tuning (a folded group: open it). All On by default except where noted; each one can be turned
+Off for a run to compare. Use Play with log, Lookout Landing at noon, Advanced > Developer tools > Profiling > Frame time
 breakdown On.
 1. **Look only at GPU drawings over a buffer read's memory** (0254), **Copy GPU results the game reads back with the
    frame that draws them** (0255), **Queue the game's small texture writes instead of waiting for the queue** (0256).
@@ -239,7 +239,7 @@ breakdown On.
 2. Press **Shift+F8** (or overlay, Overlay tab > Start benchmark): "Benchmarking 60 s" counts down in the top right.
    After a minute it shows the average FPS and lows and where it was saved. Open `benchmarks\` next to
    `UltraInstinctTears.exe`: a .txt report and a .csv. Shift+F8 again during a run stops it early (the report says so).
-   **Game > In-game overlay > Benchmark length** changes the length (10-300 s).
+   **Game > Benchmark > Benchmark length** changes the length (10-300 s).
 3. **Performance > Frame rate > Frame rate in the background** shows 30 FPS (default). At the 60 FPS target, Alt+Tab
    to another window: GPU use drops, the music keeps playing normally. Click back into the game: smooth again at once.
    Try Off, 15 and 60 from the overlay's Performance tab. At the 30 FPS target, 15 slows the game and its sound to half
@@ -256,7 +256,7 @@ breakdown On.
    window).
 
 ## R. No dips when the game patches a big texture (1.0.1, 0310-0311)
-1. **Performance > CPU > Upload only the written rows of changed textures** and **Performance > CPU > Write only
+1. **Upload only the written rows of changed textures** and **Write only
    the changed region of a texture the game patches** are On by default (they sit in the folded advanced CPU group;
    search `texture` finds both).
 2. Play with log where the 1.0.0 dips were (open the map, set or move a marker, then run and glide around the area
@@ -314,11 +314,11 @@ game - 42% - 5:34 elapsed" ("Almost done - 97% - 12:10 elapsed" near the end), w
 7. Faster game code (PGO) builds show the same screen (the same stages, the percent from setup.py's steps).
 
 ## U. Rebuild the game from the launcher (1.0.4, 0389)
-Settings that only a rebuild puts into the game are tagged **rebuild** in their row (Performance > CPU+ (folded):
+Settings that only a rebuild puts into the game are tagged **rebuild** in their row (Performance > Expert tuning (folded):
 the translation and compile switches such as Optimize the big functions with unresolved jumps; Advanced >
 Compatibility switches+ (folded) > Row lookup cache). The first update or rebuild with this version records what the
 game was built with; before that there is no notice.
-1. Change one of them, e.g. Performance > CPU+ (folded) > Optimize the big functions with unresolved jumps: Off (on by default since 0447). The
+1. Change one of them, e.g. Performance > Expert tuning > Game code > Optimize the big functions with unresolved jumps: Off (on by default since 0447). The
    bottom line flashes "This change needs the game to be rebuilt: About > Rebuild the game", then stays on (gold)
    "Some changes need the game to be rebuilt. Rebuild now: About > Rebuild the game" (clicking it opens the rebuild),
    and a gold dot shows after About. Set it back: "Back to how the game was built: no rebuild needed for this one",
@@ -370,7 +370,7 @@ Launcher **Game > Mouse** (Mouse camera on by default). Play with the mouse and 
 4. Overlay (F1), Game tab: Mouse sensitivity, Bow aiming sensitivity and Invert up and down change at once.
 5. **Game > Keyboard keys**: open the Y row and press the middle mouse button: the middle button now attacks in game.
    Reset under the group puts U and the left button back. Any mouse button can press any Switch button.
-6. If moving the mouse with the bow drawn turns the aim the wrong way or tilts it: **Game > Mouse+ > Bow aiming style**,
+6. If moving the mouse with the bow drawn turns the aim the wrong way or tilts it: **Game > More mouse settings > Bow aiming style**,
    try Flat or Upright, and say which one works.
 
 ## X. Buttons that open the overlay (1.1.0 test build 2, 0455)

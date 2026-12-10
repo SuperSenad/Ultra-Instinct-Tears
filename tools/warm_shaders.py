@@ -1,5 +1,5 @@
 """[UIT 0081] Re-warm the shaders after an update or a rebuild: tools/setup.py --warm-shaders (and, with
-Performance > Stutter > Shaders+ > "Warm up shaders after an update" on, the end of every setup that changed the game
+Performance > More shader settings > Warm up shaders after an update on, the end of every setup that changed the game
 or its shaders) starts UltraInstinctTears.exe with TOTK_WARM_ONLY=1. The game makes the shaders you have seen
 (<shaders>/used.txt, the same list and settings as at a normal start), which fills the graphics driver's own shader
 cache, and exits before the title screen (src/gfx/vkb_shader.c prewarm_start). This module reads the game's progress
@@ -131,7 +131,7 @@ def run(cmd, cwd, say, log_path, env=None, boot_s=BOOT_S, stall_s=STALL_S):
     p.wait()
     t.join(5)
     if st['off']:
-        return True, 'shader warm-up is off (Performance > Stutter > Shaders > Shader warm-up): nothing to do'
+        return True, 'shader warm-up is off (Performance > Shaders > Shader warm-up): nothing to do'
     if st['done']:
         made, variants, secs = st['done']
         return True, f'{made} shaders and {variants} variants made in {secs:.0f} s'

@@ -18,7 +18,7 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
 #define MAX_RANGE 16384   // MacNativeGames: about 3,900 live pools in TOTK's world
 typedef struct { uintptr_t base, end; _Atomic uint64_t *gen; _Atomic int live, watched; _Atomic uint64_t epoch;
                  _Atomic uint64_t maxgen; } range_t;   // watched: the OS reports its writes; maxgen: [UIT 0532] its pages' highest generation
-// [UIT 0532] TOTK_DIRTY_GEN_SKIP (Performance > CPU+ > Skip unchanged memory pools at once, default On; 0 = as before).
+// [UIT 0532] TOTK_DIRTY_GEN_SKIP (Performance > Expert tuning > Memory pool copies > Skip unchanged memory pools at once, default On; 0 = as before).
 // A pool copy at a submission's start (backend_vk.c sync_gather) asks for the runs of pages written since its stamp and
 // went through every page's generation even when none was newer: ~440 pools a submission, most of them unchanged. Every
 // generation is given under the range's lock (scan_pages, nvn_dirty_gpu_write's race case) or before the range is
@@ -210,7 +210,7 @@ static range_t *find(uintptr_t a) {
 static _Atomic uint64_t g_epoch;
 static _Thread_local int t_epoch_thread;
 void nvn_dirty_epoch_begin(void) { t_epoch_thread = 1; atomic_fetch_add(&g_epoch, 1); }
-// [UIT 0537] TOTK_DIRTY_REC_EPOCH (Performance > CPU+ > Recording threads use the submission's write-watch scan, default
+// [UIT 0537] TOTK_DIRTY_REC_EPOCH (Performance > Expert tuning > Memory pool copies > Recording threads use the submission's write-watch scan, default
 // On; 0 = as before). The recording threads (backend_vk.c mt_thread) record chunks of the submission the translation
 // thread began (nvn_dirty_epoch_begin), but were "other threads" above: each of their looks made a write-watch call of
 // its own - the texture checks (vkb_tex.c vkb_tex_stale, one per texture a submission, made by whichever recording

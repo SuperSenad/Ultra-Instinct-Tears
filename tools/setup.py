@@ -854,7 +854,7 @@ def setting_or_default(key):
 
 def lift_options():
     """The lift-time TOTK_LIFT_* values: from the environment, else from ultrainstincttears.cfg (the launcher writes
-    them there: Performance > CPU+). Only set ones are returned, so a build without any keeps its old stamp; [UIT 0447]
+    them there: Performance > Expert tuning). Only set ones are returned, so a build without any keeps its old stamp; [UIT 0447]
     those settings.ini gives an On default always (lift_defaults(), UIT 0511)."""
     cfg = ROOT / 'ultrainstincttears.cfg'
     found = {}
@@ -917,7 +917,7 @@ def step_lift(dump, state, cpus):
     if packed(state) and all(ok_module(exefs / n, h) for n, h in EXEFS.items()):
         drop_package_romfs(dump)   # [UIT 0531] the code modules are taken in and the RomFS is packed: its files can go
     # diag/lift-confirm.txt: the game found which shadow-size site is the real one (src/host/uit_lift.c); the code is
-    # lifted again so that site's patch goes in (Graphics > Detail and pop-in > Shadow resolution)
+    # lifted again so that site's patch goes in (Graphics > Detail and pop-in > Shadow resolution (experimental))
     confirm = ROOT / 'diag/lift-confirm.txt'
     stamp = tree_hash(sorted((ROOT / 'tools/lifter').glob('*.py')) + sorted((ROOT / 'tools/lifter').glob('*.txt')) +   # (*.txt: spin_waits_v143.txt, UIT 0077)
                       [ROOT / 'tools/gen_game.py', ROOT / 'src/host/mouse_direct_sites.h'] +   # [UIT 0510] patches.py reads it
@@ -929,7 +929,7 @@ def step_lift(dump, state, cpus):
         say('  translation options: ' + ', '.join(f'{k}={v}' for k, v in sorted(opts.items())))
     os.environ['TOTK_LIFT_ROOT'] = str(ROOT)
     stamp += exefs_patch_stamp(exefs)
-    # [UIT 0375] the split of the big functions (Performance > CPU+, TOTK_LIFT_SPLIT_HUGE) made this same translation
+    # [UIT 0375] the split of the big functions (Performance > Expert tuning, TOTK_LIFT_SPLIT_HUGE) made this same translation
     # fail to compile once: it stays off for it (lifted as without the option) until the lifter or an option changes
     split = os.environ.get('TOTK_LIFT_SPLIT_HUGE', '0') not in ('', '0')
     if split and state.get('split-failed') == stamp:
@@ -1132,7 +1132,7 @@ def step_compile(dump, state, cpus):
     elif SPEED['pgo'] == 'use':
         speed += ['--pgo', 'use', '--profile', pgo_merge(state)]
     cmd = [sys.executable, 'tools/build_game.py', '--generated', DATA / 'generated', '--target', 'ultratears', '--cpus', cpus] + no_dlss
-    # [UIT 0359] Performance > CPU+ > Try to optimize the unoptimized game files: those files at -O1 first, at most
+    # [UIT 0359] Try to optimize the unoptimized game files (TOTK_SETUP_O0_TRY, always on now): those files at -O1 first, at most
     # O0_TRY_SECONDS each, else -O0 as before (tools/cc_try.py, which remembers a file that took too long)
     if setting_or_default('TOTK_SETUP_O0_TRY') in ('1', 'on'):   # [UIT 0511] on by default
         cmd += ['--o0-try', str(O0_TRY_SECONDS)]
@@ -1315,7 +1315,7 @@ def dump_is_separate(dump):
 def rewarm(state, asked):
     """[UIT 0081] Make the shaders you have seen again after an update or a rebuild (tools/warm_shaders.py), so the
     first start afterwards does not wait for them. asked: --warm-shaders; else only when the game or its shaders
-    changed since the last warm-up and Performance > Stutter > Shaders+ > "Warm up shaders after an update" is on
+    changed since the last warm-up and Performance > More shader settings > Warm up shaders after an update is on
     ([UIT 0379] on by default: only TOTK_SETUP_REWARM=0 turns it off)."""
     now = warm_shaders.stamp(ROOT, GAME_EXE, state)
     stale = state.get('warm-stamp') != now
@@ -1325,7 +1325,7 @@ def rewarm(state, asked):
             return
         if warm_shaders.setting(ROOT, 'TOTK_SETUP_REWARM') in ('0', 'off'):
             say(f'  tip: the game or its shaders changed; tools/setup.py --warm-shaders makes your {n} shaders now '
-                'instead of at the next start (or turn on Performance > Stutter > Shaders+ > Warm up shaders after an update)')
+                'instead of at the next start (or turn on Performance > More shader settings > Warm up shaders after an update)')
             return
     say('[warm] making the shaders you have seen (the game opens its window and closes it when done)')
     if not (ROOT / GAME_EXE).is_file():
@@ -1335,7 +1335,7 @@ def rewarm(state, asked):
         say('  nothing to make yet: the list of shaders you have seen fills as you play')
         return
     if warm_shaders.setting(ROOT, 'TOTK_SHADER_PREWARM') == '0':
-        say('  shader warm-up is off (Performance > Stutter > Shaders > Shader warm-up): nothing to do')
+        say('  shader warm-up is off (Performance > Shaders > Shader warm-up): nothing to do')
         return
     t0 = time.time()
     ok, msg = warm_shaders.run([ROOT / GAME_EXE], ROOT, say, ROOT / 'build/warm-shaders.log')

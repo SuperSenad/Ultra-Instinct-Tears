@@ -33,6 +33,14 @@ CASES = [
     ("no cfg file", True, None, "press:recommend;ok;check:TOTK_FPS=60;check:TOTK_FULLSCREEN=1;press:reset;ok;check:TOTK_FPS=-;each;reload", None),
     ("empty cfg", False, "", "each;press:recommend;ok;save;reload;press:reset;ok", None),
     ("CRLF cfg", True, USER_CFG.replace("\n", "\r\n"), "press:recommend;ok;check:TOTK_VK_ROBUST=-;check:TOTK_FPS=60", ["# shaders"]),
+    # [UIT 0540] a 1.1.0 settings file after the 1.2.0 layout: settings that moved tab, section or group keep their saved
+    # values through a visit to each new place, a save and a reload (keys, values and defaults did not change)
+    ("1.1.0 cfg after the reorg", True, "TOTK_DRS=1\nTOTK_PRESENT_MODE=immediate\nTOTK_VK_RECORD_THREADS=2\nTOTK_BENCH_SECONDS=30\n"
+     "TOTK_LAUNCHER_UPDATE_REPO=SuperSenad/Ultra-Instinct-Tears\nTOTK_PROF_GAME=1\nTOTK_BC7=0\nTOTK_LANG=de\n",
+     "jump:TOTK_DRS;jump:TOTK_PRESENT_MODE;jump:TOTK_VK_RECORD_THREADS;jump:TOTK_BENCH_SECONDS;jump:TOTK_LAUNCHER_UPDATE_REPO;"
+     "jump:TOTK_PROF_GAME;jump:TOTK_BC7;jump:TOTK_LANG;save;reload;check:TOTK_DRS=1;check:TOTK_PRESENT_MODE=immediate;"
+     "check:TOTK_VK_RECORD_THREADS=2;check:TOTK_BENCH_SECONDS=30;check:TOTK_LAUNCHER_UPDATE_REPO=SuperSenad/Ultra-Instinct-Tears;"
+     "check:TOTK_PROF_GAME=1;check:TOTK_BC7=0;check:TOTK_LANG=de", None),
     ("other tabs", True, USER_CFG, "tab:1;down:3;accept;tab:2;accept;tab:0;press:recommend;cancel;press:reset;cancel", None),
     # the settings file from before the rename (ultratears.cfg): copied to the new name, the old one left as it was
     ("old cfg name", True, USER_CFG, "check:TOTK_FPS=60;check:TOTK_VK_ROBUST=1;press:recommend;ok;check:TOTK_VK_ROBUST=-", ["# shaders"]),
@@ -54,7 +62,7 @@ CASES = [
     ("bind pad cancel", True, USER_CFG, "padtype:ps;bind:TOTK_PAD_L;presskey:Escape;check:TOTK_PAD_L=-;bind:TOTK_PAD_L;presspad:leftshoulder;check:TOTK_PAD_L=-", None),
     ("bind reset group", True, USER_CFG, "bind:TOTK_PAD_A;presspad:south;bind:TOTK_PAD_DUP;presspad:dpdown;check:TOTK_PAD_DDOWN=dpup;"
      "jump:TOTK_PAD_DRIGHT;down;accept;ok;check:TOTK_PAD_A=-;check:TOTK_PAD_B=-;check:TOTK_PAD_DUP=-;check:TOTK_PAD_DDOWN=-;check:TOTK_FPS=60", ["# shaders"]),
-    # Performance > Stutter (the old Stutter tab) and the shadow-verify diagnostic in Advanced
+    # Performance > Shaders / Textures (the old Stutter tab) and the shadow-verify diagnostic in Advanced
     ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:6;tab:0", ["# shaders"]),
     ("shadow verify", True, USER_CFG, "jump:TOTK_VK_SHADOW_VERIFY;accept;check:TOTK_VK_SHADOW_VERIFY=60;jump:TOTK_VK_SHADOW_VERIFY_MIB;reset;check:TOTK_VK_SHADOW_VERIFY_MIB=-", None),
     ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_BARRIER_MERGE;check:TOTK_VK_BARRIER_MERGE=-;accept;check:TOTK_VK_BARRIER_MERGE=0;accept;check:TOTK_VK_BARRIER_MERGE=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=0;accept;check:TOTK_VK_PCORES=-", None),   # [UIT 0511] on by default
@@ -242,14 +250,14 @@ CASES = [
      "search:tex grace;checkrows:TOTK_TEX_GRACE_MS;search:zzqx;checkrows:-;checkcount:0;search:;checkquery:-;checkcount:0;"
      "tab:1;search:sharpening;checkfocus:TOTK_FSR_SHARPNESS;right;check:TOTK_FSR_SHARPNESS=0.3", None),
     ("search folds", True, USER_CFG,
-     "tab:2;checkopen:performance/Stutter/Textures+=0;search:grace;checkrows:TOTK_TEX_GRACE_MS;checkopen:performance/Stutter/Textures+=0;"
-     "search:;checkopen:performance/Stutter/Textures+=0;checkfocus:group:performance/Stutter/Textures+;"
-     "jump:TOTK_TEX_GRACE_MS;checkopen:performance/Stutter/Textures+=1;search:fps;search:;checkopen:performance/Stutter/Textures+=1;"
+     "tab:2;checkopen:performance/Textures+=0;search:grace;checkrows:TOTK_TEX_GRACE_MS;checkopen:performance/Textures+=0;"
+     "search:;checkopen:performance/Textures+=0;checkfocus:group:performance/Textures+;"
+     "jump:TOTK_TEX_GRACE_MS;checkopen:performance/Textures+=1;search:fps;search:;checkopen:performance/Textures+=1;"
      "checkfocus:TOTK_FPS", None),   # clearing keeps the setting the search landed on
     ("search keyboard", True, USER_CFG,
      "tab:2;key:ctrl+f;checkfocus:search;text:tex grace;checkrows:TOTK_TEX_GRACE_MS;key:Down;checkfocus:TOTK_TEX_GRACE_MS;"
      "key:Up;checkfocus:search;key:Return;checkfocus:TOTK_TEX_GRACE_MS;key:Escape;checkfocus:search;checkquery:tex grace;"
-     "key:Escape;checkquery:-;checkfocus:search;key:Escape;checkfocus:group:performance/Stutter/Textures+;"
+     "key:Escape;checkquery:-;checkfocus:search;key:Escape;checkfocus:group:performance/Textures+;"
      "key:/;checkfocus:search;checkquery:-;text:frame rate;key:ctrl+Backspace;checkquery:frame ;key:Backspace;checkquery:frame;"
      "key:Tab;checktab:3;checkquery:-;key:shift+Tab;checkquery:frame;checkfocus:TOTK_FPS;tab:0;key:/;checktab:2;checkfocus:search", None),
     ("search pad", True, USER_CFG,

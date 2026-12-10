@@ -140,7 +140,7 @@ static const char *default_exefs(void) {
     return exefs;
 }
 
-/* [UIT 0471] TOTK_NV_SHADER_CACHE (launcher: Performance > Stutter > Shaders > Keep NVIDIA's shader cache with the game; on by
+/* [UIT 0471] TOTK_NV_SHADER_CACHE (launcher: Performance > Shaders > Keep NVIDIA's shader cache with the game; on by
    default; =0 leaves the driver's own place): NVIDIA's driver keeps the shaders it compiled for the game in its own
    cache folder, shared with every other program and limited in size (1 GB by default), so other games and a small
    limit push the game's shaders out and they are compiled again in play. Before the Vulkan driver is loaded (it reads

@@ -1306,7 +1306,7 @@ static int ptc_on(void) {
 // was the hottest line of the lookups in the build 15 profile
 #include "vkb_bcnt.h"
 static __thread vkb_bcnt_local t_ptc_hits, t_ptc_misses;
-// [UIT 0538] TOTK_VK_POOL_LAST (Performance > CPU+ > Try the last memory pool first, default On; 0 = the full search
+// [UIT 0538] TOTK_VK_POOL_LAST (Performance > Expert tuning > Memory pool copies > Try the last memory pool first, default On; 0 = the full search
 // only; 2 = check mode: every shortcut answer is compared with the full search, a difference counted and logged). The
 // per-thread cache's lookups (vkb_pool_tcache.h ptc_find_last) try the entry the last lookup returned first, only while
 // no two cached pools overlap, so the answer is the full search's. Test build 20's profile: 0.72% of all running samples
@@ -2213,7 +2213,7 @@ void vkb_lf_counters(uint64_t v[12]) {
     v[11] = p ? atomic_load_explicit(&uit_prof_ns[UP_G_DRAIN], memory_order_relaxed) : 0;
 }
 
-// [UIT native] TOTK_VK_MEMLOG=1 (launcher: Advanced > Developer: profiling+ > Memory use in the log): with the per-frame lines
+// [UIT native] TOTK_VK_MEMLOG=1 (launcher: Advanced > Developer tools > Profiling > Memory use in the log): with the per-frame lines
 // (every 300 frames), the video memory the driver gives this process against its budget (VK_EXT_memory_budget:
 // device-local heaps, and the system memory the GPU uses), and the process's RAM (working set, commit, their peaks)
 // and the system's free memory. Read-only queries; nothing changes. Off: no line.

@@ -1,4 +1,4 @@
-// [UIT 0470] TOTK_AB (launcher: Advanced > Developer: profiling > A/B test inside one run; off by default): one setting
+// [UIT 0470] TOTK_AB (launcher: Advanced > Developer tools > Profiling > A/B test inside one run; off by default): one setting
 // is switched between its own value (A) and the other one (B) in timed phases inside one run, A, B, A, B, ..., so both
 // are measured at the same place, with the same weather and time of day, without a restart. After the last phase the
 // setting goes back to A. TOTK_AB_PHASE_S: seconds a phase (default 30, 5..600); TOTK_AB_PHASES: phases (default 8,

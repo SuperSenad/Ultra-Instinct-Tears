@@ -1,4 +1,4 @@
-// [UIT 0472] TOTK_WAIT_CHAIN (launcher: Advanced > Developer: profiling > Wait chain from each present; off by default):
+// [UIT 0472] TOTK_WAIT_CHAIN (launcher: Advanced > Developer tools > Profiling > Wait chain from each present; off by default):
 // which chain of game threads each frame waited through, walked back from its present.
 // Every blocking wait of a game thread that another game thread ended (a signal, an unlock, an exit, or handing over a
 // virtual core) is kept in the waiting thread's ring with: when it began and ended, the guest address it waited from

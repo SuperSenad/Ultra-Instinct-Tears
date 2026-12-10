@@ -268,7 +268,7 @@ static int mf_name_says_fpsres(const ModfsMod *mod) {
 const char *modfs_unsupported_text(unsigned u) {
     if (u & MODFS_U_FPSRES)
         return "A frame rate / resolution code patch. Ultra Instinct Tears has these built in (Performance > Frame rate > "
-               "Frame rate target, and Graphics > Image quality > Scene resolution), so the patch is not needed and cannot apply.";
+               "Frame rate target, and Graphics > More upscaling settings > Scene resolution), so the patch is not needed and cannot apply.";
     if (u & MODFS_CODE)
         return "Has replacement program code (exefs: main, subsdk or .nso). Ultra Instinct Tears runs the game recompiled "
                "for PC, so a whole replaced program cannot load. Its .ips / .pchtxt patches and RomFS files still do.";

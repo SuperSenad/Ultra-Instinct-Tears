@@ -236,7 +236,7 @@ static const char *hk_why(int id) {
     case OV_WINSIZE: return is_fullscreen() ? "Leave fullscreen to change the window size" : NULL;
     case OV_FPS: return totk_fps_start() > 30 ? NULL : "This run started at 30 FPS: pick 60 or 120 in the launcher (Performance > Frame rate)";
     case OV_HOLD: case OV_MAXIV: return totk_fps_start() > 30 ? NULL : "Applies at 60 or 120 FPS";
-    case OV_TEXBUD: case OV_TEXGRACE: return vkb_tex_live(&b, &g) ? NULL : "Texture streaming was off at start (Performance > Stutter > Textures > Texture streaming)";
+    case OV_TEXBUD: case OV_TEXGRACE: return vkb_tex_live(&b, &g) ? NULL : "Texture streaming was off at start (Performance > Textures > Texture streaming)";
     case OV_RUMBLE: runtime_hid_feedback_on("rumble", &started);
         return started ? NULL : "Off when the game started: turn it on in the launcher (Game > Controller)";
     case OV_GYRO: runtime_hid_feedback_on("gyro", &started);
@@ -821,7 +821,7 @@ void uit_overlay_init(SDL_Window *w, void (*fullscreen)(void), void (*mark)(void
     ov.shot_combo = uit_shot_pad();   // [UIT 0346]
     if (uit_shot_key() && uit_shot_key() == (int)hotkey)
         fprintf(stderr, "[overlay] the screenshot key is the overlay key too (%s): it opens the overlay\n", hotkey_name);
-    // [UIT 0270] Game > Controller > Confirm button: game = the right face button confirms in the overlay too
+    // [UIT 0270] Game > Controller > Confirm button (menus): game = the right face button confirms in the overlay too
     e = getenv("TOTK_UI_CONFIRM");
     ov.confirm_game = e && !strcmp(e, "game");
     uit_ov_set_binds(&ov, uit_input_binds());   // window_sdl.c's input_map_init ran first
@@ -1000,7 +1000,7 @@ uint32_t uit_overlay_pad(SDL_Gamepad *pad) {
             if (phys & 1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN || (ly > 20000 && ay > ax)) nav |= OVNAV_DOWN;
             if (phys & 1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT || (lx < -20000 && ax >= ay)) nav |= OVNAV_LEFT;
             if (phys & 1u << SDL_GAMEPAD_BUTTON_DPAD_RIGHT || (lx > 20000 && ax >= ay)) nav |= OVNAV_RIGHT;
-            // [UIT 0270] by position, as Game > Controller > Confirm button (TOTK_UI_CONFIRM) says (the launcher's own)
+            // [UIT 0270] by position, as Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM) says (the launcher's own)
             nav |= uit_ov_face_nav(phys, ov.confirm_game);
             if (phys & 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) nav |= OVNAV_TABL;
             if (phys & 1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) nav |= OVNAV_TABR;
@@ -1047,7 +1047,7 @@ int uit_overlay_wait_ms(int idle_ms) { return uit_overlay_busy() ? 16 : idle_ms;
 // ---------------------------------------------------------------- drawing
 /* [UIT 0486] Under the FPS counter, as totk-pc-recomp's overlay: the milliseconds per frame the game was held up by a
    shader compile (on the drawing thread, or waiting for a background one) and the draws left out while their shader
-   compiled (Performance > Stutter > Shaders > Build missed shaders in the background), over the last half second. */
+   compiled (Performance > Shaders > Asynchronous shaders), over the last half second. */
 extern uint64_t vkb_shader_load_ns;
 uint64_t vkb_shader_skipped_total(void);
 static char stall_text[96];

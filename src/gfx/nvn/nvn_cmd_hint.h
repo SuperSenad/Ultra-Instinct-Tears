@@ -1,4 +1,4 @@
-// [UIT 0534] TOTK_CMD_SIZE_HINT (Performance > CPU+ > Start large command recordings at their last size, default Off;
+// [UIT 0534] TOTK_CMD_SIZE_HINT (Performance > Expert tuning > GPU command recording > Start large command recordings at their last size, default Off;
 // 1 = on). Off by default: in tools/tests/test_cmd_sizehint.c's model it halves the buffer growths (about 19 -> 10
 // reallocs and 2.1 -> 1.3 MiB moved a frame) but the time a frame did not improve consistently on the test heap; the
 // game's heap is Windows', where it has not been measured yet. A recording of 32 KiB or more becomes its handle

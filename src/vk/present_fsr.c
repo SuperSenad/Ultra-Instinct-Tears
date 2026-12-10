@@ -200,7 +200,7 @@ int vkp_fsr_record(VkCommandBuffer cb, VkImage src, VkFormat src_fmt, const int 
     if (dlss_upscaler() == UPSCALER_DLSS) {   // [native-1031] say once that FSR 1 is doing DLSS's last step, and how not to
         static int said;
         if (!said++) LOG("DLSS makes a %dx%d picture and FSR 1 enlarges it to %dx%d. For DLSS to make the full picture itself: "
-                         "Graphics > Resolution and shape > Output resolution (experimental): The display's size", crop[2], crop[3], dw, dh);
+                         "Graphics > Display > Output resolution (experimental): The display's size", crop[2], crop[3], dw, dh);
     }
     if (!g_state) {
         g_state = init() ? 1 : -1;

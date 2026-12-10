@@ -1,4 +1,4 @@
-// [UIT 0494] TOTK_FOG_PROBE=1 (launcher: Advanced > Developer: capture > Log fog passes (test)): a log, nothing else.
+// [UIT 0494] TOTK_FOG_PROBE=1 (launcher: Advanced > Developer tools > Capture > Log fog passes (test)): a log, nothing else.
 // The picture is not changed: draws are only read. Blended draws into a float colour target (the game's lit scene; fog
 // layers, clouds, particles and light volumes are blended into it) are grouped per frame by their shaders, targets and
 // blend state, and one frame every TOTK_FOG_PROBE_EVERY seconds (default 2) is written to diag/fog-probe-<date>-<time>.txt:

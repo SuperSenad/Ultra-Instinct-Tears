@@ -128,7 +128,7 @@ float uit_ov_text_width(const UitOvAtlas *a, int font, const char *utf8);
 typedef enum { OVIN_UP, OVIN_DOWN, OVIN_LEFT, OVIN_RIGHT, OVIN_CONFIRM, OVIN_BACK, OVIN_TAB_PREV, OVIN_TAB_NEXT,
                OVIN_RESET /* Delete: a binding back to its default (Controls tab) */ } UitOvInput;
 // Controller navigation bits for uit_ov_pad. [UIT 0270] overlay_live.c maps the face buttons by position
-// (uit_ov_face_nav): Game > Controller > Confirm button (TOTK_UI_CONFIRM) standard = the bottom button confirms and the
+// (uit_ov_face_nav): Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM) standard = the bottom button confirms and the
 // right one closes, game = the right one confirms and the bottom one closes; the left button puts a binding back to its
 // default, the top one is the keyboard dialog's Y. (Before 0270 they went by the printed letters A / B / X / Y.)
 enum { OVNAV_UP = 1, OVNAV_DOWN = 2, OVNAV_LEFT = 4, OVNAV_RIGHT = 8, OVNAV_CONFIRM = 16, OVNAV_BACK = 32, OVNAV_TABL = 64, OVNAV_TABR = 128,

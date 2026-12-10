@@ -64,7 +64,7 @@ A lot of the work has gone into the CPU side of the game: improving translated g
 
 If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**.
 
-Most of the performance options are under **Performance > CPU** and **Performance > Stutter**. Nearly every tweak can be switched off individually.
+Most of the performance options are under **Performance > Shaders**, **Performance > Textures** and the folded **Performance > Expert tuning** section. Nearly every tweak can be switched off individually.
 
 ### Graphics, upscaling, and visual fixes
 

@@ -228,7 +228,7 @@ static int core_allowed(const thr_t *t, int c) { return (int)((t->mask >> c) & 1
 // Both off: the old scheduling exactly (the mark is not even set).
 #define AP_FIRST_NS 250000ull   // the waiter spins this long before the first interruption (most waits end sooner)
 #define AP_GAP_NS 1000000ull    // and interrupts the same owner at most this often
-// [UIT 0357] TOTK_CORE_SPIN_US (launcher: Performance > CPU+ > Spin before waiting for a core): how long of those 250 us
+// [UIT 0357] TOTK_CORE_SPIN_US (launcher: Performance > Expert tuning > Threads and cores > Spin before waiting for a core): how long of those 250 us
 // the waiter spins on the CPU before it sleeps (default 50; 250 spins all of it, as before 0357). The rest of the 250
 // us it sleeps until a core is handed to it (core_grant wakes it) or the 250 us are over; then the interruptions start
 // as before. The 250 us spin was 4-7% of all CPU samples on the cores the game and the GPU command threads run on. A

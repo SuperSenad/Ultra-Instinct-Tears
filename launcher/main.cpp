@@ -53,16 +53,17 @@ enum Glyph { G_Move, G_Change, G_Accept, G_Back, G_Reset, G_Tabs, G_Page, G_Play
 
 // ---------------------------------------------------------------- screens
 
-// 0032: the Stutter tab is the "Stutter" section of Performance (settings.ini: section = Stutter)
+// [UIT 0540] a tab: its own groups first (the common settings), then folded sections of expert groups
+// (Performance > Expert tuning, Advanced > Developer tools; settings.ini: section =)
 static const char *kTabNames[] = {"Play", "Graphics", "Performance", "Game", "Mods", "Saves", "Advanced", "About"};
 static const char *kTabKeys[] = {"", "graphics", "performance", "game", "mods", "saves", "advanced", ""};
 static const char *kTabBlurb[] = {
     "",
-    "How the picture is scaled and shown.",
-    "Frame rate, how the game paces itself, and stutter (shader warm-up and texture streaming).",
-    "Language, controller and sound.",
+    "The window, upscaling, detail, colour and HDR.",
+    "Frame rate, shader warm-up and texture streaming. Expert tuning for threads and the renderer is folded at the end.",
+    "Controller, mouse, sound, language, the in-game overlay, screenshots, saves, amiibo and cheats.",
     "RomFS mods: install them, turn each on or off and set which one wins a file both change. Changes apply the next time you press Play.",
-    "Folders, troubleshooting and developer switches. Most players never need these.",
+    "Updates, folders and troubleshooting. Developer tools are folded at the end. Most players never need these.",
     "",
 };
 enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_SAVES = 5, TAB_ADVANCED = 6, TAB_ABOUT = 7, TAB_COUNT = 8 };
@@ -203,7 +204,7 @@ struct App {
     mini::string tok(int i) const { return token(S[i], val(i)); }
     mini::string shown(int i) const { return display(S[i], val(i)); }
 
-    // [UIT 0270] Game > Controller > Confirm button (TOTK_UI_CONFIRM): which face button confirms here and in the
+    // [UIT 0270] Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM): which face button confirms here and in the
     // overlay. By position, as SDL reports them: standard = the bottom (south) button confirms and the right (east) one
     // goes back; game = the right one confirms and the bottom one goes back, as in the game. Names follow the controller.
     bool confirm_game() const { int i = idx("TOTK_UI_CONFIRM"); return i >= 0 && tok(i) == "game"; }
@@ -434,7 +435,9 @@ struct App {
     static bool is_sec(const mini::string &g) { return g.size() > 4 && g.compare(0, 4, "sec:") == 0; }
     mini::string section_label(const mini::string &sg) const {
         mini::string n = sg.substr(sg.rfind('/') + 1);
-        return n == "Stutter" ? "Stutter: shader warm-up and texture streaming" : n;
+        // [UIT 0540] what a folded section holds, in its heading
+        return n == "Expert tuning" ? "Expert tuning: threads, GPU recording, memory copies, game code"
+             : n == "Developer tools" ? "Developer tools: profiling, logging, capture, tracing" : n;
     }
 
     int group_count(const mini::string &g, int *changed, mini::vector<int> *members = nullptr) const {
@@ -3967,7 +3970,7 @@ struct App {
                                     "Code patches (.ips, .pchtxt in exefs) for this game version are built into the game when it is rebuilt "
                                     "(About > Rebuild the game); rebuild after turning such a mod on or off. Replacement program code (main, "
                                     ".nso) and cheat files cannot load. Frame rate and resolution are settings here instead (Performance > "
-                                    "Frame rate, Graphics > Image quality).";
+                                    "Frame rate, Graphics > Upscaling).";
             break;
         case B_ModFolder:
             body = "Choose an unpacked mod folder: it is copied into the mods folder (the original stays where it is) and goes on top of the "
@@ -4062,7 +4065,9 @@ struct App {
                        ". A " + (pad ? "button" : "key") + " that another Switch button uses swaps with it. ";
                 body += open ? (pad_dev ? face_name("west") : mini::string("Del")) + " on this heading resets the whole group." : (pad_dev ? "Press " + ok_name() : mini::string("Press Enter or click")) + " to show them.";
             } else if (is_sec(it.gid)) {
-                body = mini::string(group_label(it.gid) == "Stutter" ? "Shader warm-up and texture streaming, the two causes of hitches (this was the Stutter tab). " : "") +
+                mini::string sl = group_label(it.gid);
+                body = mini::string(sl.rfind("Expert tuning", 0) == 0 ? "Fine control over threads, the renderer and the translated game code. The defaults are the tested ones; change one at a time and compare. "
+                                    : sl.rfind("Developer tools", 0) == 0 ? "Diagnostics for bug reports and development: profilers, logs, captures and traces. They cost speed and are off by default. " : "") +
                        mini::to_string(n) + " settings in this section. ";
                 body += open ? "They are shown below this heading." : (pad_dev ? "Press " + ok_name() : mini::string("Press Enter or click")) + " to show them.";
             } else {
@@ -5008,7 +5013,7 @@ struct App {
             return;
         }
         bool edit_m = modal.kind == Modal::Edit;
-        if (b == ok_button()) { push(A_Accept); return; }   // [UIT 0270] south or east, by Game > Controller > Confirm button
+        if (b == ok_button()) { push(A_Accept); return; }   // [UIT 0270] south or east, by Game > Controller > Confirm button (menus)
         if (b == back_button()) { push(A_Back); return; }
         switch (b) {
         case SDL_GAMEPAD_BUTTON_WEST: push(A_Reset); break;
@@ -5487,8 +5492,6 @@ static int app_main(int argc, char **argv) {
     }
     for (int i = 0; i < (int)app.S.size(); i++) app.by_key[app.S[i].key] = i;
     if (setup) app.inst_settings();   // [UIT 0433] the two typed paths
-    for (const Setting &st : app.S)
-        if (st.section == "Stutter") app.expanded.insert(App::sec_gid(st));   // the old Stutter tab starts open
     {   // the settings file before the rename: copied to the new name once, the old file stays as a backup
         mini::string cfg = join(app.dir, "ultrainstincttears.cfg"), old = join(app.dir, "ultratears.cfg");
         if (!file_exists(cfg) && file_exists(old)) {

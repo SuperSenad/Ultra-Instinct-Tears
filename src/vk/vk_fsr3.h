@@ -1,6 +1,6 @@
 // [UIT 0487] AMD FSR 3.1 temporal upscaler (src/vk/vk_fsr3.cpp): the FidelityFX SDK 1.1.4's upscaler
 // (third_party/FidelityFX, MIT) on the SDK's Vulkan backend, driven directly (no ffx-api DLL: nothing is downloaded or
-// shipped). Graphics > Image quality > Upscaler: AMD FSR 3.1. It runs where DLSS runs (src/gfx/vkb_dlss.c): the same
+// shipped). Graphics > Upscaling > Upscaler: AMD FSR 3.1. It runs where DLSS runs (src/gfx/vkb_dlss.c): the same
 // scene colour, depth, motion vectors and jitter. Plain C interface: the SDK is C++.
 #pragma once
 #include <stdint.h>

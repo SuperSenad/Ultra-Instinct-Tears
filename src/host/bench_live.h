@@ -1,5 +1,5 @@
 // [UIT 0302] The benchmark (window thread): Overlay > Performance > Start benchmark, or Shift+F8. It records the game's
-// frame times (src/gfx/uit_frametime.h) for Game > In-game overlay > Benchmark length (TOTK_BENCH_SECONDS, 10..300,
+// frame times (src/gfx/uit_frametime.h) for Game > Benchmark > Benchmark length (TOTK_BENCH_SECONDS, 10..300,
 // default 60) and writes benchmarks/<date>-<time>.txt (the report) and .csv (every frame) next to the exe, from a
 // thread of its own. Nothing is recorded while none runs. Every function: window (SDL main) thread only.
 #pragma once
