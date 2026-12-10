@@ -591,6 +591,15 @@ def github_token():
     return t if re.fullmatch(r'[\w-]{10,255}', t) else ''
 
 
+def under_recomplauncher():
+    """[UIT 0540] RecompLauncher (recomplauncher.com) sets RECOMPLAUNCHER=1 for the game and its setup step."""
+    return os.environ.get('RECOMPLAUNCHER') == '1'
+
+
+RL_REFUSED = ('check', 'download', 'install')
+RL_MESSAGE = 'RecompLauncher keeps Ultra Instinct Tears up to date, so updating from here is off. Update the game in RecompLauncher.'
+
+
 def tag_version(tag):
     m = re.fullmatch(r'v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)', (tag or '').strip())
     return m.group(1) if m else ''
@@ -1298,6 +1307,8 @@ def light_done(bk, man):
 def launcher_aside(say):
     """The launcher may be running: Windows lets a running .exe be renamed, not overwritten."""
     launcher = ROOT / EXES[1]
+    if under_recomplauncher():   # [UIT 0540] setup.py keeps the shipped launcher there: nothing to move aside
+        return
     if launcher.is_file():
         old = launcher.with_name('UltraInstinctTearsLauncher.old.exe')
         try:
@@ -1779,6 +1790,13 @@ def main():
     k = sub.add_parser('check', help='[UIT 0320] the launcher\'s start-up check: one "release" / "online error" line, short timeouts')
     k.add_argument('--deadline', type=float, default=CHECK_DEADLINE, help='seconds for the whole check')
     a = ap.parse_args()
+    if under_recomplauncher():   # [UIT 0540] RecompLauncher installs and updates the game: nothing here may replace its files
+        if a.cmd in RL_REFUSED:
+            print(RL_MESSAGE, file=sys.stderr)
+            print(RL_MESSAGE)
+            return 2
+        if a.cmd == 'scan':
+            a.online = False   # no GitHub lookup from here (local packages are only listed)
     if a.cmd == 'download':
         return download(a)
     if a.cmd == 'check':

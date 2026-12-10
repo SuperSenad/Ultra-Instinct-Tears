@@ -1176,7 +1176,8 @@ def step_compile(dump, state, cpus):
     # [UIT 0150] setup.py run from the launcher (About > Faster game code (PGO)): Windows lets the running launcher .exe be
     # renamed, not overwritten, so move it aside first (as tools/update.py does); a copy stays if the link fails
     exe = ROOT / 'UltraInstinctTearsLauncher.exe'
-    if os.name == 'nt' and exe.is_file():
+    rl_keep = os.environ.get('RECOMPLAUNCHER') == '1' and exe.is_file()   # [UIT 0540]
+    if os.name == 'nt' and exe.is_file() and not rl_keep:
         old = exe.with_name('UltraInstinctTearsLauncher.old.exe')
         try:
             old.unlink(missing_ok=True)
@@ -1188,7 +1189,11 @@ def step_compile(dump, state, cpus):
                 shutil.copy2(old, exe)
         except OSError as e:
             say(f'  note: could not move the launcher aside ({e}); its rebuild may fail, the game is unaffected')
-    launcher = subprocess.run([sys.executable, 'tools/build_launcher.py', '-j', str(cpus)], cwd=ROOT).returncode == 0
+    if rl_keep:   # [UIT 0540] RecompLauncher starts this program (its setup step runs it): the shipped launcher stays as it is
+        say('  RecompLauncher: the launcher that came with the release is kept (not built again)')
+        launcher = True
+    else:
+        launcher = subprocess.run([sys.executable, 'tools/build_launcher.py', '-j', str(cpus)], cwd=ROOT).returncode == 0
     if not launcher:
         say('  WARNING: UltraInstinctTearsLauncher.exe did not build (the lines above say why); '
             'UltraInstinctTears.exe and ultrainstincttears.cfg work without it')
