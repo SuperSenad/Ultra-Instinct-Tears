@@ -895,8 +895,9 @@ static void test_amiibo_tab(const char *fontdir) {
         uit_ov_init(&c, &kHooks, L3 | R3, 1000);
         uit_ov_set_open(&c, 1, 0);
         while (c.tab != UIT_OV_TAB_CHEATS) uit_ov_input(&c, OVIN_TAB_NEXT);
-        CHECK(c.nrows == 4 && c.rows[0] == OV_CHEAT_DUR && c.rows[1] == OV_CHEAT_AMIIBO && c.rows[2] == OV_CHEAT_STAMINA &&
-              c.rows[3] == OV_CHEAT_ARROWS);
+        // [UIT 0540] in the launcher's order: durability, stamina, arrows, amiibo
+        CHECK(c.nrows == 4 && c.rows[0] == OV_CHEAT_DUR && c.rows[1] == OV_CHEAT_STAMINA && c.rows[2] == OV_CHEAT_ARROWS &&
+              c.rows[3] == OV_CHEAT_AMIIBO);
         CHECK(!strcmp(kUitOvSettings[OV_CHEAT_STAMINA].key, "TOTK_CHEAT_STAMINA"));   // [UIT 0344]
         CHECK(!strcmp(kUitOvSettings[OV_CHEAT_ARROWS].key, "TOTK_CHEAT_ARROWS"));   // [UIT 0345]
         CHECK(!strcmp(kUitOvSettings[OV_CHEAT_DUR].key, "TOTK_CHEAT_DURABILITY") && !strcmp(kUitOvSettings[OV_CHEAT_AMIIBO].key, "TOTK_CHEAT_AMIIBO"));
@@ -904,7 +905,7 @@ static void test_amiibo_tab(const char *fontdir) {
         c.sel[c.tab] = 0;
         uit_ov_input(&c, OVIN_CONFIRM);
         CHECK(g_val[OV_CHEAT_DUR] == 1 && c.pending[OV_CHEAT_DUR]);
-        uit_ov_input(&c, OVIN_DOWN);
+        for (int k = 0; k < 3; k++) uit_ov_input(&c, OVIN_DOWN);
         uit_ov_input(&c, OVIN_RIGHT);
         CHECK(g_val[OV_CHEAT_AMIIBO] == 1 && c.pending[OV_CHEAT_AMIIBO]);
         UitCfgEdit e[8];
@@ -1456,7 +1457,7 @@ static void test_preview(const char *fontdir, const char *outdir) {
     CHECK(uit_ov_atlas_build(&a, (const unsigned char *)r.data(), (const unsigned char *)b.data(), uit_ov_scale(W, H)));
     static UitOvQuad q[8192];
     float *img = (float *)malloc((size_t)W * H * 3 * sizeof(float));
-    const char *names[UIT_OV_TABS + 3] = {"display", "performance", "game", "controls", "amiibo", "cheats", "overlay", "fps", "ring", "keyboard"};
+    const char *names[UIT_OV_TABS + 3] = {"display", "colour", "performance", "game", "controls", "amiibo", "cheats", "overlay", "fps", "ring", "keyboard"};
     for (int t = 0; t < UIT_OV_TABS + 3; t++) {
         for (int y = 0; y < H; y++)   // a stand-in for the game picture: sky to grass
             for (int x = 0; x < W; x++) {
@@ -1699,11 +1700,11 @@ static void test_quit(const char *fontdir, const char *outdir) {
         uit_ov_mouse(&o, cx(o.tabbox[UIT_OV_TAB_GAME]), cy(o.tabbox[UIT_OV_TAB_GAME]), 1, 0);
         uit_ov_build(&o, &a, &f, q, 8192);
         // [UIT 0321] [UIT 0386] the Game tab has 15 rows ([UIT 0451] the mouse's 4, [UIT 0510] 5 with its mode) with Restart
-        // and Quit, the panel shows 8: they are below, the list scrolls to them
-        CHECK(o.nrows == 15 && o.rvis == UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
+        // and Quit, the panel shows the room of 8 ([UIT 0540] less the headings): they are below, the list scrolls to them
+        CHECK(o.nrows == 15 && o.rvis >= 5 && o.rvis < UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, -1);   // the wheel, down
         uit_ov_build(&o, &a, &f, q, 8192);
-        CHECK(o.rscroll[UIT_OV_TAB_GAME] == 7 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0);
+        CHECK(o.rscroll[UIT_OV_TAB_GAME] > 0 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0 && o.rowbox[OV_QUIT].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, 1);   // and up again: back to the top
         uit_ov_build(&o, &a, &f, q, 8192);
         CHECK(o.rscroll[UIT_OV_TAB_GAME] == 0 && o.rowbox[OV_VOLUME].y1 > 0);
@@ -2194,6 +2195,18 @@ static void test_profiles() {
     printf("settings profiles: %d settings kept, loaded back (greyed left), three apart, none without a settings file\n", kept);
 }
 
+static void test_order() {   // [UIT 0540] kUitOvOrder: every row once; a section's rows together, on one tab
+    int seen[OV_COUNT] = {0};
+    for (int k = 0; k < OV_COUNT; k++) {
+        int id = kUitOvOrder[k].id;
+        CHECK(id >= 0 && id < OV_COUNT && !seen[id] && kUitOvOrder[k].section && kUitOvOrder[k].section[0]);
+        if (id >= 0 && id < OV_COUNT) seen[id]++;
+        for (int j = 0; j < k; j++)
+            if (!strcmp(kUitOvOrder[j].section, kUitOvOrder[k].section) && kUitOvSettings[kUitOvOrder[j].id].tab == kUitOvSettings[id].tab)
+                for (int m = j + 1; m < k; m++) CHECK(kUitOvSettings[kUitOvOrder[m].id].tab != kUitOvSettings[id].tab || !strcmp(kUitOvOrder[m].section, kUitOvOrder[k].section));
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { printf("usage: test_overlay launcher/settings.ini third_party/inter [preview dir]\n"); return 2; }
     mini::string err;
@@ -2206,6 +2219,7 @@ int main(int argc, char **argv) {
     test_state();
     test_face_guide();
     test_binds(S);
+    test_order();
     test_draw(argv[2]);
     test_amiibo_tab(argv[2]);
     test_kb(argv[2]);

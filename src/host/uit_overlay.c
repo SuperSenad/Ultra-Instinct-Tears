@@ -45,29 +45,29 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "TOTK_FOV", "-", B(NULL, NULL), "-:Game's own|90:Narrower (90%)|110:Wider (110%)|120:Wide (120%)|130:Very wide (130%)|140:Widest (140%)",
      0, 0, 0, NULL, NULL, NULL, "Graphics > View and aspect ratio > Field of view"},
     // [UIT 0488] colour adjustment at the present (src/vk/present_color.c); the five values only with Custom
-    {OV_COLOR, UIT_OV_TAB_DISPLAY, UIT_OVS_CHOICE, "Colour profile", "A colour look for the picture, like a TV's picture modes.",
+    {OV_COLOR, UIT_OV_TAB_COLOUR, UIT_OVS_CHOICE, "Colour profile", "A colour look for the picture, like a TV's picture modes.",
      "TOTK_COLOR_PRESET", "-", B(NULL, NULL), "-:Game's own|vivid:Vivid|clarity:Clarity|warm:Warm|cool:Cool|custom:Custom",
      0, 0, 0, NULL, NULL, NULL, "Graphics > Colour > Colour profile"},
-    {OV_COLOR_B, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Brightness", "Lighter or darker overall. 0 leaves it unchanged.",
+    {OV_COLOR_B, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Brightness", "Lighter or darker overall. 0 leaves it unchanged.",
      "TOTK_COLOR_BRIGHTNESS", "0", B(NULL, NULL), NULL, -30, 30, 1, "%", NULL, NULL, "Graphics > Colour > Brightness"},
-    {OV_COLOR_C, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Contrast", "The difference between dark and bright. 100 leaves it unchanged.",
+    {OV_COLOR_C, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Contrast", "The difference between dark and bright. 100 leaves it unchanged.",
      "TOTK_COLOR_CONTRAST", "100", B(NULL, NULL), NULL, 70, 150, 5, "%", NULL, NULL, "Graphics > Colour > Contrast"},
-    {OV_COLOR_S, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Saturation", "How strong the colours are. 100 leaves them unchanged, 0 is black and white.",
+    {OV_COLOR_S, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Saturation", "How strong the colours are. 100 leaves them unchanged, 0 is black and white.",
      "TOTK_COLOR_SATURATION", "100", B(NULL, NULL), NULL, 0, 200, 5, "%", NULL, NULL, "Graphics > Colour > Saturation"},
-    {OV_COLOR_G, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Gamma", "The mid-tones. Below 1 brightens them, above 1 darkens them; 1 leaves them unchanged.",
+    {OV_COLOR_G, UIT_OV_TAB_COLOUR, UIT_OVS_FLOAT, "Gamma", "The mid-tones. Below 1 brightens them, above 1 darkens them; 1 leaves them unchanged.",
      "TOTK_COLOR_GAMMA", "1", B(NULL, NULL), NULL, 0.8, 1.2, 0.02, NULL, NULL, NULL, "Graphics > Colour > Gamma"},
-    {OV_COLOR_W, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Warmth", "Warmer (towards orange) above 0, cooler (towards blue) below. 0 leaves it unchanged.",
+    {OV_COLOR_W, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Warmth", "Warmer (towards orange) above 0, cooler (towards blue) below. 0 leaves it unchanged.",
      "TOTK_COLOR_WARMTH", "0", B(NULL, NULL), NULL, -50, 50, 5, NULL, NULL, NULL, "Graphics > Colour > Warmth"},
     // [UIT 0492] HDR10 output (src/vk/present_hdr.c): on / off after a restart, the four values live
-    {OV_HDR, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "HDR output (test)", "HDR10 on a display with HDR turned on. Takes effect after a restart.",
+    {OV_HDR, UIT_OV_TAB_COLOUR, UIT_OVS_BOOL, "HDR output (test)", "HDR10 on a display with HDR turned on. Takes effect after a restart.",
      "TOTK_HDR", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL, "Graphics > HDR > HDR output (test)"},
-    {OV_HDR_PEAK, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Peak brightness", "Your display's brightest highlight, in nits.",
+    {OV_HDR_PEAK, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Peak brightness", "Your display's brightest highlight, in nits.",
      "TOTK_HDR_PEAK_NITS", "1000", B(NULL, NULL), NULL, 400, 10000, 50, "nits", NULL, NULL, "Graphics > HDR > Peak brightness"},
-    {OV_HDR_GAME, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Game brightness (paper white)", "How bright the game's white is, in nits. 203 is the HDR reference.",
+    {OV_HDR_GAME, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Game brightness (paper white)", "How bright the game's white is, in nits. 203 is the HDR reference.",
      "TOTK_HDR_GAME_NITS", "203", B(NULL, NULL), NULL, 80, 500, 1, "nits", NULL, NULL, "Graphics > HDR > Game brightness (paper white)"},
-    {OV_HDR_UI, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "HUD and menu brightness", "How bright the HUD, menus, movies and this overlay are, in nits.",
+    {OV_HDR_UI, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "HUD and menu brightness", "How bright the HUD, menus, movies and this overlay are, in nits.",
      "TOTK_HDR_UI_NITS", "203", B(NULL, NULL), NULL, 80, 500, 1, "nits", NULL, NULL, "Graphics > HDR > HUD and menu brightness"},
-    {OV_HDR_HUE, UIT_OV_TAB_DISPLAY, UIT_OVS_INT, "Highlight hue correction", "Keeps bright colours (fire, sunsets) their hue instead of turning white or yellow.",
+    {OV_HDR_HUE, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Highlight hue correction", "Keeps bright colours (fire, sunsets) their hue instead of turning white or yellow.",
      "TOTK_HDR_HUE", "70", B(NULL, NULL), NULL, 0, 100, 5, "%", NULL, NULL, "Graphics > HDR > Highlight hue correction"},
     {OV_FULLSCREEN, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "Fullscreen", "Borderless fullscreen (F11, Alt+Enter). Saved as how the game starts.",
      "TOTK_FULLSCREEN", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL,
@@ -212,8 +212,37 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
 };
 #undef B
-static const char *const kTabNames[UIT_OV_TABS] = {"Display", "Performance", "Game", "Controls", "Amiibo", "Cheats",
-                                                             "Overlay"};
+static const char *const kTabNames[UIT_OV_TABS] = {"Display", "Colour", "Performance", "Game", "Controls", "Amiibo",
+                                                             "Cheats", "Overlay & tools"};
+
+// [UIT 0540] the rows of each tab in the order they are shown, grouped under headings; the launcher's order inside a group
+const UitOvPlace kUitOvOrder[OV_COUNT] = {
+    {OV_FSR, "Upscaling"}, {OV_DLSS, "Upscaling"}, {OV_SHARP, "Upscaling"}, {OV_DLSS_SHARP, "Upscaling"},
+    {OV_FOV, "View"},
+    {OV_FULLSCREEN, "Window"}, {OV_WINSIZE, "Window"}, {OV_PRESENT, "Window"}, {OV_TRIPLE, "Window"},
+    {OV_COLOR, "Colour"}, {OV_COLOR_B, "Colour"}, {OV_COLOR_C, "Colour"}, {OV_COLOR_S, "Colour"}, {OV_COLOR_G, "Colour"},
+    {OV_COLOR_W, "Colour"},
+    {OV_HDR, "HDR"}, {OV_HDR_PEAK, "HDR"}, {OV_HDR_GAME, "HDR"}, {OV_HDR_UI, "HDR"}, {OV_HDR_HUE, "HDR"},
+    {OV_FPS, "Frame rate"}, {OV_MAXIV, "Frame rate"}, {OV_BGFPS, "Frame rate"}, {OV_HOLD, "Frame rate"},
+    {OV_TEXBUD, "Textures"}, {OV_TEXGRACE, "Textures"},
+    {OV_VOLUME, "Sound"},
+    {OV_RUMBLE, "Controller"}, {OV_GYRO, "Controller"}, {OV_LSDZ, "Controller"}, {OV_RSDZ, "Controller"},
+    {OV_GYRODZ, "Controller"}, {OV_STICKOUT, "Controller"}, {OV_TRIGPT, "Controller"},
+    {OV_MOUSE, "Mouse"}, {OV_MMODE, "Mouse"}, {OV_MSENS, "Mouse"}, {OV_MAIMSENS, "Mouse"}, {OV_MINVERT, "Mouse"},
+    {OV_RESTART, "Game"}, {OV_QUIT, "Game"},
+    {OV_CHEAT_DUR, "Cheats"}, {OV_CHEAT_STAMINA, "Cheats"}, {OV_CHEAT_ARROWS, "Cheats"}, {OV_CHEAT_AMIIBO, "Cheats"},
+    {OV_OPENPAD, "This menu"}, {OV_OPENPAD_PICK, "This menu"}, {OV_SAVE, "This menu"},
+    {OV_SHOWFPS, "While you play"}, {OV_FTGRAPH, "While you play"},
+    {OV_PROF, "Settings profiles"}, {OV_PROF_SAVE, "Settings profiles"}, {OV_PROF_LOAD, "Settings profiles"},
+    {OV_SHOT, "Screenshots"}, {OV_SHOTKEY, "Screenshots"}, {OV_SHOTPAD, "Screenshots"},
+    {OV_BENCH, "Benchmark"}, {OV_BENCHLEN, "Benchmark"},
+    {OV_MARK, "Diagnostics"}, {OV_CAPTURE, "Diagnostics"},
+    {OV_KEYS, "Keys"},
+};
+static const char *row_section(int id) {
+    for (int k = 0; k < OV_COUNT; k++) if (kUitOvOrder[k].id == id) return kUitOvOrder[k].section;
+    return "";
+}
 
 int uit_ov_choice_count(const UitOvSetting *s) {
     if (!s->choices) return 0;
@@ -620,8 +649,10 @@ static void rows_for_tab(UitOv *o) {
         if (o->sel[o->tab] >= UIT_OV_AM_ROWS(o)) o->sel[o->tab] = UIT_OV_AM_ROWS(o) - 1;
         return;
     }
-    for (int i = 0; i < OV_COUNT; i++)
+    for (int k = 0; k < OV_COUNT; k++) {   // [UIT 0540] in kUitOvOrder's order
+        int i = kUitOvOrder[k].id;
         if (S(i)->tab == o->tab && shown(o, i)) o->rows[o->nrows++] = i;
+    }
     if (o->sel[o->tab] >= o->nrows) o->sel[o->tab] = o->nrows ? o->nrows - 1 : 0;
 }
 
@@ -2689,16 +2720,51 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     // rows
     for (int i = 0; i < OV_COUNT; i++) o->rowbox[i] = (UitOvBox){0};
     float cw = 340 * s;
-    int *rs = &o->rscroll[o->tab], vis = most;   // [UIT 0321] keep the selected row in sight
-    if (o->sel[o->tab] < *rs) *rs = o->sel[o->tab];
-    if (o->sel[o->tab] >= *rs + vis) *rs = o->sel[o->tab] - vis + 1;
-    if (*rs > o->nrows - vis) *rs = o->nrows - vis;
-    if (*rs < 0) *rs = 0;
-    for (int r = *rs; r < o->nrows && r < *rs + vis; r++) {
+    // [UIT 0540] rows under small headings: the first row shown always has its section's heading above it (where in the
+    // tab you are), and so does every row that starts a new section. The list keeps the panel's height; headings take
+    // room from rows, so as many whole rows are shown as fit.
+    float area = rowh * (float)most, headh = 30 * s;
+    int *rs = &o->rscroll[o->tab], vis = 0, sel = o->sel[o->tab];
+    #define OV_STARTS(r) ((r) == *rs || strcmp(row_section(o->rows[r]), row_section(o->rows[(r) - 1])) != 0)
+    if (sel < *rs) *rs = sel;
+    for (;;) {   // scroll down until the selected row fits
+        float hy = 0;
+        int last = *rs - 1;
+        for (int r = *rs; r < o->nrows; r++) {
+            float h = rowh + (OV_STARTS(r) ? headh : 0);
+            if (hy + h > area + 0.5f) break;
+            hy += h;
+            last = r;
+        }
+        if (sel <= last || *rs >= sel) break;
+        (*rs)++;
+    }
+    for (;;) {   // and up while the rows below leave room at the end (no empty space under the last row)
+        if (*rs == 0) break;
+        float hy = 0;
+        int r0 = *rs - 1, keep = *rs;
+        *rs = r0;
+        for (int r = r0; r < o->nrows; r++) hy += rowh + (OV_STARTS(r) ? headh : 0);
+        if (hy > area + 0.5f || sel < *rs) { *rs = keep; break; }
+    }
+    float ry = y;
+    for (int r = *rs; r < o->nrows; r++) {
         int id = o->rows[r], on = r == o->sel[o->tab];
+        float need = rowh + (OV_STARTS(r) ? headh : 0);
+        if (ry - y + need > area + 0.5f) break;
+        if (OV_STARTS(r)) {   // the heading: small capitals in the faint colour, as the launcher's group headings
+            char up[48];
+            const char *sn = row_section(id);
+            size_t k = 0;
+            for (; sn[k] && k + 1 < sizeof up; k++) up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k];
+            up[k] = 0;
+            text(d, UIT_OVF_SMALL, x0 + pad, ry + headh - text_h(d, UIT_OVF_SMALL) - 6 * s, C_FAINT, up, 0);
+            ry += headh;
+        }
+        vis++;
         const UitOvSetting *st = S(id);
         const char *w = why(o, id);
-        float ry = y + rowh * (float)(r - *rs), rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
+        float rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
         o->rowbox[id] = (UitOvBox){rx0, ry, rx1, ry + rowh};
         if (on) {
             rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, P_FOCUS, 10 * s);
@@ -2721,9 +2787,12 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
         if (w) text(d, UIT_OVF_SMALL, lx, ty + nh + 5 * s, C_GOLD, w, maxw);
         else if (ht) text(d, UIT_OVF_SMALL, lx, ty + nh + 5 * s, on ? C_DIM : C_FAINT, ht, maxw);
         if (st->kind != UIT_OVS_INFO) control(o, d, id, rx1 - 16 * s - cw, rx1 - 16 * s, ry + rowh * 0.5f, on, w != NULL);
+        ry += rowh;
     }
+    #undef OV_STARTS
+    o->rvis = vis ? vis : 1;
     if (o->nrows > vis && o->tab != UIT_OV_TAB_AMIIBO && o->tab != UIT_OV_TAB_CONTROLS) {   // [UIT 0321] the scroll bar
-        float tx = x1 - pad * 0.5f + 6 * s, th = rowh * (float)vis, k = th / (float)o->nrows;
+        float tx = x1 - pad * 0.5f + 6 * s, th = area, k = th / (float)o->nrows;
         rect(d, tx, y, tx + 4 * s, y + th, P_LINE, 2 * s);
         rect(d, tx, y + k * (float)*rs, tx + 4 * s, y + k * (float)(*rs + vis), C_DIM, 2 * s);
     }
@@ -2748,7 +2817,8 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     else if (o->tab == UIT_OV_TAB_CONTROLS) snprintf(keys, sizeof keys, "Esc / %s  cancel  \xc2\xb7  Delete / %s  unbind", fb, fx);
     else if (o->pcap) snprintf(keys, sizeof keys, "Esc  cancel");   // [UIT 0455]
     else
-        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  Esc / %s  close", fa, fb);
+        // [UIT 0540] the tab keys too: with eight tabs the hint beside them no longer fits at most sizes
+        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  LB / RB  tabs  \xc2\xb7  Esc / %s  close", fa, fb);
     float hw = text(d, UIT_OVF_SMALL, x0 + pad, ly, o->cap || o->pcap ? C_GOLD : C_FAINT, keys, 0);
     if (o->status[0] && f->now_ms - o->status_ms > 5000) o->status[0] = 0;   // a message shows for 5 s
     // [UIT 0455] while the menu waits for chosen buttons, or a new combo waits to be used, the footer says so (no timeout)

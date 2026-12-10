@@ -217,7 +217,7 @@ breakdown On.
    `[UIT 0290] sticks: deadzone left X%, right Y%, outer Z%; triggers press at T%`.
 
 ## O. Quit game and Restart game from the overlay (1.0.1, 0292-0295)
-1. Play. Open the overlay (F1, or hold L3 + R3), go to the Overlay tab (LB / RB or Q / E). The last two rows are
+1. Play. Open the overlay (F1, or hold L3 + R3), go to the Overlay & tools tab (LB / RB or Q / E). The last two rows are
    **Restart game** [Restart…] and **Quit game** [Quit…]. The panel shows 8 rows, so the list scrolls down to them
    (D-pad / arrows or the mouse wheel) with a thin bar on the right; at 1920x1080 the whole panel stays on screen (0321).
 2. **Quit…** with the controller: the dialog "Quit to desktop? Progress since your last save will be lost." shows, with
@@ -234,9 +234,9 @@ breakdown On.
 6. The log never shows `closing took over 12 s` on a normal quit; if it does, send the log.
 
 ## P. Frame-time graph, benchmark, background frame rate (1.0.1, 0301-0303)
-1. **Game > In-game overlay > Frame-time graph** On (or the overlay's Overlay tab): a small graph appears under the FPS
+1. **Game > In-game overlay > Frame-time graph** On (or the overlay's Overlay & tools tab): a small graph appears under the FPS
    counter. Walk around: bars stay low and even; a stutter shows as a tall red bar. Off: it is gone.
-2. Press **Shift+F8** (or overlay, Overlay tab > Start benchmark): "Benchmarking 60 s" counts down in the top right.
+2. Press **Shift+F8** (or overlay, Overlay & tools tab, Start benchmark): "Benchmarking 60 s" counts down in the top right.
    After a minute it shows the average FPS and lows and where it was saved. Open `benchmarks\` next to
    `UltraInstinctTears.exe`: a .txt report and a .csv. Shift+F8 again during a run stops it early (the report says so).
    **Game > Benchmark > Benchmark length** changes the length (10-300 s).
@@ -374,7 +374,7 @@ Launcher **Game > Mouse** (Mouse camera on by default). Play with the mouse and 
    try Flat or Upright, and say which one works.
 
 ## X. Buttons that open the overlay (1.1.0 test build 2, 0455)
-Overlay tab, first rows: **Buttons that open this menu** and **Choose the buttons yourself**. The keyboard key (F1) always works.
+Overlay & tools tab, first rows: **Buttons that open this menu** and **Choose the buttons yourself**. The keyboard key (F1) always works.
 1. Controller connected. Pick **Minus + Plus (View + Menu)** with the arrows. The footer says "Hold ... to keep it - L3 + R3 works for N s".
    L3 + R3 still opens and closes the overlay now. Nothing is in ultrainstincttears.cfg yet (no TOTK_OVERLAY_PAD line).
 2. Hold the new buttons for a second (inside the overlay or with it closed): the overlay opens or stays open, and the cfg gets

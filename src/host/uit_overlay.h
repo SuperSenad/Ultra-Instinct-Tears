@@ -29,8 +29,9 @@ typedef struct {
 enum { UIT_OVQ_RECT = 0, UIT_OVQ_TEXT = 1, UIT_OVQ_OUTLINE = 2, UIT_OVQ_RING = 3 };
 
 // ---- the settings
-enum { UIT_OV_TAB_DISPLAY, UIT_OV_TAB_PERF, UIT_OV_TAB_GAME, UIT_OV_TAB_CONTROLS, UIT_OV_TAB_AMIIBO, UIT_OV_TAB_CHEATS,
-       UIT_OV_TAB_OVERLAY, UIT_OV_TABS };
+// [UIT 0540] Colour (the colour profile and HDR) has its own tab; the Overlay tab reads "Overlay & tools"
+enum { UIT_OV_TAB_DISPLAY, UIT_OV_TAB_COLOUR, UIT_OV_TAB_PERF, UIT_OV_TAB_GAME, UIT_OV_TAB_CONTROLS, UIT_OV_TAB_AMIIBO,
+       UIT_OV_TAB_CHEATS, UIT_OV_TAB_OVERLAY, UIT_OV_TABS };
 #define UIT_OV_PANEL_ROWS 8   // [UIT 0321] at most this many setting rows at once (the Game tab's 8)
 typedef enum { UIT_OVS_BOOL, UIT_OVS_CHOICE, UIT_OVS_INT, UIT_OVS_FLOAT, UIT_OVS_ACTION, UIT_OVS_INFO } UitOvKind;
 enum {
@@ -63,6 +64,9 @@ typedef struct {
     const char *launcher;            // where the launcher shows it (Tab > section > setting)
 } UitOvSetting;
 extern const UitOvSetting kUitOvSettings[OV_COUNT];
+// [UIT 0540] the order rows are shown in, each under a small heading (its section): ids in kUitOvOrder, one each
+typedef struct { int id; const char *section; } UitOvPlace;
+extern const UitOvPlace kUitOvOrder[OV_COUNT];
 int uit_ov_choice_count(const UitOvSetting *s);
 // The i-th choice's value / label (copied, NUL-terminated); 0 when i is out of range.
 int uit_ov_choice(const UitOvSetting *s, int i, char *value, size_t vn, char *label, size_t ln);
