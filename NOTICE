@@ -35,3 +35,7 @@ LAS Recomp (MIT License, Copyright (c) 2026 Peiikai)
   Full license text: tools/lifter/LICENSE-LASRecomp
 
 The save editor's notices are in NOTICE-savegame-editor.md.
+
+RecompLauncher's recomplauncher.json schema (GPL-3.0, https://github.com/elripalda/RecompLauncher, docs/recomplauncher.schema.json at
+  commit e27905f): tools/recomplauncher.schema.json is that file, unchanged. tools/check_recomplauncher.py checks recomplauncher.json
+  against it. Its docs (docs/DEVELOPERS.md, docs/ADD-SUPPORT.md) describe the format; no code of RecompLauncher is used.

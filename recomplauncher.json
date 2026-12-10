@@ -1,0 +1,61 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Ultra Instinct Tears",
+  "repo": "SuperSenad/Ultra-Instinct-Tears",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Tears of the Kingdom 1.4.3: the folder with exefs and romfs, or the base game (.xci/.nsp) with keys",
+      "help": "From your own Switch. Plain exefs and romfs folders need nothing else. A base game .xci or .nsp also needs its 1.4.3 update (.nsp) and your prod.keys.",
+      "formats": [
+        { "type": "folder" },
+        { "type": "file", "extensions": ["xci", "nsp"], "requires": ["update", "prod"] }
+      ],
+      "check": { "ids": ["0100F2C0115B6000"] }
+    },
+    {
+      "id": "update",
+      "label": "The 1.4.3 update (.nsp)",
+      "role": "update",
+      "formats": [{ "type": "file", "extensions": ["nsp"] }]
+    },
+    {
+      "id": "prod",
+      "label": "Your Switch's prod.keys",
+      "role": "key",
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
+    }
+  ],
+  "start": { "program": ["UltraInstinctTearsLauncher.exe"] },
+  "prepare": {
+    "program": ["UltraInstinctTearsLauncher.exe"],
+    "args": ["--prepare", "--game={input:game}", "--update={input:update}", "--prod-keys={input:prod}"],
+    "label": "Building the game from your copy",
+    "done": ["{install}/UltraInstinctTears.exe", "{install}/data/recomplauncher-built.txt"],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "dlss",
+        "label": "NVIDIA DLSS",
+        "note": "Downloads NVIDIA's Streamline SDK during the build, from NVIDIA's own release.",
+        "gpu": "nvidia",
+        "os": ["windows"],
+        "args": ["--get-dlss", "--accept-nvidia-license"],
+        "license": { "name": "NVIDIA Streamline license", "url": "https://github.com/NVIDIA-RTX/Streamline/blob/main/license.txt" }
+      }
+    ]
+  },
+  "saves": ["{install}/userdata"],
+  "folders": {
+    "saves": [{ "path": "{install}/userdata" }],
+    "logs": [{ "path": "{install}/logs" }],
+    "mods": [{ "path": "{install}/mods" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "help": "Your saves and profile.", "open": "saves" },
+    { "id": "mods", "label": "Open Mods Folder", "open": "mods" },
+    { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
+  ],
+  "system": { "windows": { "version": "10", "graphics": { "vulkan": "1.3" } } }
+}
