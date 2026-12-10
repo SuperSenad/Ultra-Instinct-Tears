@@ -38,5 +38,7 @@ void nvn_dirty_stats(uint64_t *faults, uint64_t *preps);           // 累计：�
 void nvn_dirty_mp_stats(uint64_t *calls, uint64_t *pages, uint64_t *ns);   // 累计：本模块 mprotect 调用次数、覆盖页数、耗时 | Cumulative: this module's mprotect call count, pages covered, time spent
 void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // 当前存活槽、槽表高水位、登记总次数 | Currently live slots, slot table high-water mark, total number of registrations
 void nvn_dirty_cost_stats(uint64_t v[6]);   // [UIT 0535] write-watch calls and ns (all; made by runs/since themselves), the runs' page pass ns (with their callbacks) and the pages it found written
+void nvn_dirty_thread_recorder(void);   // [UIT 0537] the calling thread records chunks of the submission (TOTK_DIRTY_REC_EPOCH: its looks use the epoch's scans)
+void nvn_dirty_look_stats(uint64_t v[12]);   // [UIT 0537] per kind of thread (translation, recording, other): looks, looks that made a write-watch call, calls, ns
 void nvn_dirty_genskip_stats(uint64_t *skipped, uint64_t *walked);   // [UIT 0532] TOTK_DIRTY_GEN_SKIP: page-run questions answered by a pool's highest generation, and by the walk
 void nvn_dirty_index_stats(uint64_t *hits, uint64_t *none, uint64_t *slow);   // [UIT 0240] TOTK_DIRTY_INDEX: lookups the index answered (a range / none) and those it left to the slots

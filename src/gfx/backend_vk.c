@@ -3424,13 +3424,24 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                 static uint64_t pv[6], psb, psn;
                 uint64_t v[6], sb = atomic_load(&g_snap_bytes), sn = atomic_load(&g_snap_ns);
                 nvn_dirty_cost_stats(v);
-                VLOG("per frame: [UIT 0535] write-watch calls %.1f, %.3f ms (made by the pool copies' own looks %.1f, %.3f ms; the others are the "
-                     "prescan, uploads and copy backs); page pass of the looks with their run copies %.3f ms, pages found written %.1f (%.2f MiB); "
+                VLOG("per frame: [UIT 0535] write-watch calls %.1f, %.3f ms (made by the looks themselves %.1f, %.3f ms: pool copies, texture "
+                     "checks, copy backs; the others are the prescan and uploads); page pass of the looks with their run copies %.3f ms, pages found written %.1f (%.2f MiB); "
                      "of the run copies, taken on the CPU (snapshots) %.2f MiB, %.3f ms",
                      (double)(v[0] - pv[0]) / f, (double)(v[1] - pv[1]) / 1e6 / f, (double)(v[2] - pv[2]) / f, (double)(v[3] - pv[3]) / 1e6 / f,
                      (double)(v[4] - pv[4]) / 1e6 / f, (double)(v[5] - pv[5]) / f, (double)(v[5] - pv[5]) * 4096.0 / 1048576.0 / f,
                      (double)(sb - psb) / 1048576.0 / f, (double)(sn - psn) / 1e6 / f);
                 memcpy(pv, v, sizeof pv); psb = sb; psn = sn;
+                // [UIT 0537] the looks by kind of thread (TOTK_DIRTY_REC_EPOCH)
+                static uint64_t pl[12];
+                uint64_t l[12];
+                nvn_dirty_look_stats(l);
+                double d[12];
+                for (int k = 0; k < 12; k++) d[k] = (double)(l[k] - pl[k]) / f;
+                VLOG("per frame: [UIT 0537] write-watch looks (texture checks, pool copies, copy backs) by thread: translation %.1f looks, "
+                     "%.1f made calls (%.1f calls, %.3f ms); recording threads %.1f, %.1f (%.1f, %.3f ms); other threads %.1f, %.1f (%.1f, %.3f ms) "
+                     "(TOTK_DIRTY_REC_EPOCH)",
+                     d[0], d[1], d[2], d[3] / 1e6, d[4], d[5], d[6], d[7] / 1e6, d[8], d[9], d[10], d[11] / 1e6);
+                memcpy(pl, l, sizeof pl);
             }
             {   // [UIT 0532] TOTK_DIRTY_GEN_SKIP
                 static uint64_t pk, pw;
@@ -4228,6 +4239,7 @@ static void *mt_thread(void *arg) {
     pthread_setname_np(name);
     { void plat_thread_boost(void); plat_thread_boost(); }   // the frame waits for these, as for the translation thread
     { int plat_thread_record(void); plat_thread_record(); }   // [UIT 0033] TOTK_VK_PCORES=1: performance cores (hybrid CPUs); [UIT 0358] TOTK_VK_RECORD_CORES: cores of their own
+    nvn_dirty_thread_recorder();   // [UIT 0537] its looks follow the submission's write-watch scans (TOTK_DIRTY_REC_EPOCH)
     uint32_t ps_seen = 0;   // [UIT 0249] the last prescan job this thread joined
     for (;;) {
         pthread_mutex_lock(&g_mt_mu);
