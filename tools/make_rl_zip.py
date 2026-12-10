@@ -56,10 +56,12 @@ def make(src_zip, launcher, out_dir):
                 if rel in (MANIFEST, LAUNCHER):
                     continue
                 ni = zipfile.ZipInfo(rel, info.date_time)
-                ni.compress_type, ni.external_attr = info.compress_type, info.external_attr
+                # the source package is written with DOS attributes; a Unix unzip would make those folders unreadable
                 if rel.endswith('/'):
+                    ni.compress_type, ni.external_attr = zipfile.ZIP_STORED, (0o40755 << 16) | 0x10
                     zout.writestr(ni, b'')
                 else:
+                    ni.compress_type, ni.external_attr = info.compress_type, 0o100644 << 16
                     zout.writestr(ni, zin.read(info.filename))
     tmp.replace(out)
     h = hashlib.sha256()
