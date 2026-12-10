@@ -99,7 +99,7 @@ FPCR_HOST = ON and os.environ.get('TOTK_LIFT_FPCR_HOST', '0') == '1'
 # read back as before. The idea comes from totk-pc-recomp (its regs.py: a call reloads only X0-X18 and X30).
 TRUST = ON and os.environ.get('TOTK_LIFT_CALLEE_TRUST', '0') == '1'
 CALLEE_SAVED = {f'rc_x{r}' for r in range(19, 30)} | {'rc_sp'}
-# [UIT 0529] Performance > Expert tuning > Game code > More registers in loops without calls (needs the above; on by default): a function
+# [UIT 0529] Performance > CPU+ > More registers in loops without calls (needs the above; on by default): a function
 # with no barrier inside any loop (a leaf, or calls only outside its loops) may cache up to WIDE_N registers instead of
 # NREGS, with the same use threshold. A barrier inside a loop would write back and read again every extra register on
 # each pass, so functions with one keep NREGS (on the lab kernels, 12 registers for every function made the sort kernel,
