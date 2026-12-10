@@ -11,6 +11,7 @@ the release; the launcher's updater checks the download against it.
 only) and make nothing when they fail.
 [UIT 0433] --setup: also make UltraInstinctTears-Setup.exe (tools/build_installer.py: the Windows launcher with this
 package inside), the file a new player downloads. --cxx / --rc / --sdl go to tools/build_launcher.py (a cross build).
+[UIT 0541] --setup also makes UltraInstinctTears-v<version>-Windows-x64.zip (tools/make_rl_zip.py), the file RecompLauncher installs.
 """
 import argparse
 import hashlib
@@ -69,6 +70,8 @@ def main():
     if a.setup:   # [UIT 0433]
         import build_installer
         build_installer.make(out, out.parent, cxx=a.cxx, rc=a.rc, sdl=a.sdl)
+        import make_rl_zip   # [UIT 0541] RecompLauncher's file: the same Windows launcher (before the package was appended), the package, recomplauncher.json
+        make_rl_zip.make(out, ROOT / 'build' / 'launcher' / 'setup-launcher.exe', out.parent)
 
 
 if __name__ == '__main__':
