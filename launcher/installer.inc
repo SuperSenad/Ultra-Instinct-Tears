@@ -268,16 +268,21 @@
         inst.folder = f;
         inst_check_folder();
     }
+    // [UIT 0540] the install folder's rule (also checked by --prepare): no spaces, no letters outside ASCII
+    static bool inst_plain_path(const mini::string &f) {
+        for (char c : f)
+            if (c == ' ' || (unsigned char)c >= 128) return false;
+        return true;
+    }
     void inst_check_folder() {
         const mini::string &f = inst.folder;
         inst.free = free_bytes(f);
         inst.folder_ok = -1;
-        for (char c : f)
-            if (c == ' ' || (unsigned char)c >= 128) {
-                inst.folder_note = "Please choose a folder whose path has no spaces or special letters, for example "
-                                   + inst_default_folder() + ".";
-                return;
-            }
+        if (!inst_plain_path(f)) {
+            inst.folder_note = "Please choose a folder whose path has no spaces or special letters, for example "
+                               + inst_default_folder() + ".";
+            return;
+        }
 #ifdef _WIN32
         for (const char *ev : {"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"}) {
             const char *v = SDL_getenv(ev);
@@ -559,6 +564,7 @@
         SDL_Log("setup: %s", t.c_str());
     }
     void inst_progress(int at, const mini::string &title, float pct, long long done, long long total, const mini::string &unit) {
+        if (prep_on) prep_say(pct / 100.0f, title);   // [UIT 0540]
         SDL_LockMutex(inst.mu);
         inst.w_at = at, inst.w_title = title, inst.w_pct = pct, inst.w_done = done, inst.w_total = total, inst.w_unit = unit;
         SDL_UnlockMutex(inst.mu);
@@ -1968,4 +1974,148 @@
         else if (c == "inote") ok(inst.end_body.find(arg) != mini::string::npos || inst.end_title.find(arg) != mini::string::npos, inst.end_title + " / " + inst.end_body);
         else return false;
         return true;
+    }
+
+    // ---------------------------------------------------------------- [UIT 0540] --prepare: RecompLauncher's setup step
+    // UltraInstinctTearsLauncher.exe --prepare [--game=<folder with exefs and romfs | base game .nsp/.xci>] [--update=<.nsp>]
+    // [--prod-keys=<prod.keys>] [--get-dlss --accept-nvidia-license]. No window and no question. Prints "progress <0..1> text"
+    // lines, ends on its last line with the reason when it fails, "wrong-input <id> <reason>" for a file that is not usable,
+    // "progress 1 Already built" (exit 0) when this version is already built here. Exit 0 = done, 1 = failed. It builds with the
+    // installer's own pieces: the build tools (inst_get_tools), the file checks (inst_game_check, inst_gp_check) and
+    // tools/update.py firstbuild (with the files) or rebuild (without: the game files already taken into data\). The files
+    // are written as one argument each (--game=...), so the step can leave one out when it runs without the player's copy.
+    bool prep_on = false;
+    int prep_pct = -1;
+    double prep_t = 0;
+    static void prep_line(const mini::string &t) { fputs(t.c_str(), stdout), fputc('\n', stdout), fflush(stdout); }
+    void prep_say(float f, const mini::string &text, bool force = false) {   // one progress line; the same percent again only every 30 s
+        int p = (int)(f * 100 + 0.5f);
+        p = p < 0 ? 0 : p > 100 ? 100 : p;
+        double n = SDL_GetTicksNS() / 1e9;
+        if (!force && p == prep_pct && n - prep_t < 30) return;
+        if (!force && p < prep_pct) p = prep_pct;   // never back
+        prep_pct = p, prep_t = n;
+        char b[32];
+        snprintf(b, sizeof b, "progress %.2f ", p / 100.0);
+        prep_line(mini::string(b) + text);
+    }
+    static mini::string prep_trim(mini::string s) {
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+        return s;
+    }
+    static const char *prep_gp_id(int k) { return k == 0 ? "game" : k == 1 ? "update" : "prod"; }
+    int prepare_run(const mini::string &game, const mini::string &update, const mini::string &keys, bool get_dlss, bool accept_dlss) {
+        prep_on = true;
+        inst.folder = dir;
+        inst.mu = SDL_CreateMutex();
+        mini::string logs = join(dir, "logs");
+        SDL_CreateDirectory(logs.c_str());
+        inst.log_path = join(logs, "prepare-" + timestamp() + ".log");
+        inst.t0 = SDL_GetTicksNS() / 1e9;
+        bool dlss = get_dlss && accept_dlss;
+        if (get_dlss && !accept_dlss) prep_line("DLSS is left out: NVIDIA's license was not accepted.");
+        // the same version, already built here: nothing to do (RecompLauncher runs this again after every release)
+        mini::string ver = prep_trim(read_shared(join(dir, "VERSION.txt")));
+        mini::string stamp = join(join(dir, "data"), "recomplauncher-built.txt"), have = read_shared(stamp);
+        if (!ver.empty() && file_exists(join(dir, "UltraInstinctTears.exe")) && have.substr(0, ver.size() + 1) == ver + "\n" &&
+            (!dlss || have.find("dlss=1") != mini::string::npos)) {
+            prep_line("progress 1 Already built");
+            return 0;
+        }
+        SDL_RemovePath(stamp.c_str());   // removed before anything is written: a build cut short never looks finished
+        if (!inst_plain_path(dir)) {      // the installer's own rule (inst_check_folder): the build tools can't work in such a path
+            prep_line("Ultra Instinct Tears can't be set up in " + dir);
+            prep_line("The folder's path has a space or a special letter in it. Move your RecompLauncher library to a folder whose path has none, for example C:\\Games, then set up again.");
+            return 1;
+        }
+        // the player's files
+        int route = 0;   // 0: the build already holds the game files (rebuild), 1: exefs and romfs folders, 2: packages
+        mini::string given, folder;
+        if (!game.empty()) {
+            if (is_dir(trim_slash(game))) {
+                mini::string note;
+                const char *th = SDL_getenv("UIT_SETUP_TEST_EXEFS");   // the tests' stand-in hashes, as in the installer's tests
+                if (inst_game_check(game, &folder, &note, th ? mini::string(th) : mini::string()) != 1) {
+                    prep_line("wrong-input game " + note);
+                    return 1;
+                }
+                route = 1;
+            } else {
+                inst.gp_file[0] = trim_slash(game), inst.gp_file[1] = trim_slash(update), inst.gp_file[2] = trim_slash(keys);
+                for (int k = 0; k < 3; k++) {
+                    if (inst.gp_file[k].empty()) {
+                        prep_line(mini::string("wrong-input ") + prep_gp_id(k) + (k == 1 ? " The base game needs its 1.4.3 update (.nsp): choose it." : " The base game needs your prod.keys: choose it."));
+                        return 1;
+                    }
+                    inst_gp_check(k);
+                    if (inst.gp_ok[k] != 1) {
+                        prep_line(mini::string("wrong-input ") + prep_gp_id(k) + " " + inst.gp_note[k]);
+                        return 1;
+                    }
+                }
+                route = 2;
+            }
+        } else if (!file_exists(join(join(dir, "data"), "setup.json"))) {
+            prep_line("wrong-input game Choose your copy of Tears of the Kingdom 1.4.3: the folder with exefs and romfs, or the base game file.");
+            return 1;
+        }
+        // the build tools (about 150 MB the first time); a path with the files already here is quick
+        prep_say(0, "Getting ready", true);
+        mini::string err;
+        if (!inst_get_tools(&err)) {
+            prep_line(err.substr(0, 9) == "download:" ? "The build tools couldn't be downloaded. Check your internet connection, then set up again."
+                                                      : "The build tools couldn't be unpacked (" + err + "). Set up again.");
+            return 1;
+        }
+        // tools/update.py: firstbuild with the files, or rebuild from what the last build kept in data/
+        mini::string py = SDL_getenv("TOTK_LAUNCHER_PYTHON") ? mini::string(SDL_getenv("TOTK_LAUNCHER_PYTHON")) : mini::string();
+#ifdef _WIN32
+        mini::string bundled = join(join(join(dir, "deps"), "python"), "python.exe");
+        if (py.empty()) py = file_exists(bundled) ? ut::quote(bundled) : mini::string("py -3");
+#else
+        if (py.empty()) py = "python3";
+#endif
+        mini::string prog = join(logs, "prepare-progress.json"), out = join(logs, "prepare-run.txt");
+        SDL_RemovePath(prog.c_str());
+        mini::string args = route == 0 ? " rebuild" : route == 1 ? " firstbuild --dump " + ut::quote(folder)
+                          : " firstbuild --base " + ut::quote(inst.gp_file[0]) + " --update " + ut::quote(inst.gp_file[1]) + " --keys " + ut::quote(inst.gp_file[2]);
+        args += " --progress " + ut::quote(prog);
+        if (dlss && route != 0) args += " --get-dlss";
+        else if (dlss) prep_line("DLSS is added when the game is built from your copy: it is not added to a rebuild without it.");
+        mini::string cmd = py + " " + ut::quote(join(join(dir, "tools"), "update.py")) + args;
+        inst_log("running " + cmd);
+        Game proc;
+        if (!start_process(cmd, dir, out, &proc, &err)) {
+            prep_line("The build couldn't be started (" + err + ").");
+            return 1;
+        }
+        mini::string last_text;
+        while (proc.running()) {
+            SDL_Delay(500);
+            mini::string t = read_shared(prog);
+            if (t.empty()) continue;
+            mini::string title = json_get(t, "title"), line = json_get(t, "line");
+            mini::string text = title.empty() ? mini::string("Building") : title;
+            if (!line.empty()) text += ": " + (line.size() > 100 ? line.substr(0, 100) : line);
+            float f = (float)atoi(json_get(t, "pct").c_str()) / 100.0f;
+            prep_say(f, text, text != last_text && (int)(f * 100 + 0.5f) == prep_pct);
+            last_text = text;
+        }
+        mini::string t = read_shared(prog), st = json_get(t, "state");
+        if (proc.exit_code == 0 && st == "done") {
+            mini::string e;
+            SDL_CreateDirectory(join(dir, "data").c_str());
+            if (!inst_write(stamp, ver + "\ndlss=" + (dlss ? "1" : "0") + "\n", &e)) inst_log("could not write " + stamp + ": " + e);
+            prep_line("progress 1 Built");
+            return 0;
+        }
+        mini::string det = json_get(t, "detail");
+        inst_log("failed: exit " + num(proc.exit_code) + ", state " + st + ", " + det);
+        // a problem with the player's packages or keys is told in plain words by tools/update.py (as the installer shows it)
+        if (route == 2 && !det.empty() && det.substr(0, 17) != "tools/setup.py fa") {
+            prep_line("wrong-input game " + det);
+            return 1;
+        }
+        prep_line(det.empty() ? "The build stopped (code " + num(proc.exit_code) + "). The log is " + out + "." : det + " The log is in " + join(dir, "logs") + ".");
+        return 1;
     }

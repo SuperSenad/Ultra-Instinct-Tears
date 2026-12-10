@@ -125,6 +125,13 @@ static const char *kSearchRows[] = {"1234567890", "qwertyuiop", "asdfghjkl+", "z
 enum { SOSK_SPECIAL_ROW = 4 };
 static const char *kSearchSpecial[] = {"Space", "Delete", "Clear", "Done"};
 
+// [UIT 0540] RecompLauncher (recomplauncher.com) sets RECOMPLAUNCHER=1 for the game and its setup step: it installs and
+// updates the game itself, so nothing here may update, replace or repair the files under it (tools/update.py checks it too).
+static bool under_recomplauncher() {
+    const char *v = SDL_getenv("RECOMPLAUNCHER");
+    return v && v[0] == '1' && !v[1];
+}
+
 struct App {
     SDL_Window *win = nullptr;
     SDL_Renderer *ren = nullptr;
@@ -959,6 +966,7 @@ struct App {
     }
 
     void update_start(const mini::string &file = {}) {
+        if (under_recomplauncher()) { message("Install update", kRlUpdates); return; }   // [UIT 0540]
         mini::string args = " scan --tsv";
         if (!file.empty()) args += " --file " + quote(file);
         scan_file = !file.empty();
@@ -970,7 +978,9 @@ struct App {
                                                                    : "Looking for UltraInstinctTears-src*.zip packages...");
     }
     // [UIT 0320] arms the start-up check (startup and the startupcheck script step); delay in seconds
+    static constexpr const char *kRlUpdates = "RecompLauncher keeps this up to date. Update the game there.";   // [UIT 0540]
     void startup_check(double delay) {
+        if (under_recomplauncher()) { SDL_Log("update check: off (RecompLauncher keeps the game up to date)"); return; }   // [UIT 0540]
         if (relaunched) { SDL_Log("update check: skipped (the launcher restarted itself after an update)"); return; }
         if (setting_text("TOTK_LAUNCHER_UPDATE_ONLINE") == "0") { SDL_Log("update check: off (Check GitHub for updates is off)"); return; }
         if (setting_text("TOTK_LAUNCHER_UPDATE_ON_START") == "0") { SDL_Log("update check: off (Check for updates when the launcher starts is off)"); return; }
@@ -4392,7 +4402,8 @@ struct App {
         auto rc = rebuild_changes();
         mini::string sub[] = {dir, "In your default text editor", "Logs from Play with log",
                               "Your saves as they were before each Play (Game > Saves)",
-                              update_avail ? avail_tag + " is out on GitHub: see what is new and install it"   // [UIT 0320]
+                              under_recomplauncher() ? mini::string(kRlUpdates)   // [UIT 0540]
+                              : update_avail ? avail_tag + " is out on GitHub: see what is new and install it"   // [UIT 0320]
                                            : mini::string("From a downloaded source package; backs up, rebuilds, undoes a failure"),
                               rc.empty() ? mini::string("Applies settings that need a rebuild. Your saves and settings are kept.")   // [UIT 0389]
                                          : rebuild_names(rc) + (rc.size() == 1 ? " is" : " are") + " waiting: rebuild to apply " + (rc.size() == 1 ? "it" : "them"),
@@ -5499,8 +5510,16 @@ static int app_main(int argc, char **argv) {
     mini::string script;
     int want_w = 0, want_h = 0;
     bool relaunch = false, play_now = false;
+    bool prepare = false, get_dlss = false, accept_dlss = false;   // [UIT 0540] RecompLauncher's setup step
+    mini::string p_game, p_update, p_keys;
     for (int k = 1; k < argc; k++) {
         mini::string a = argv[k];
+        if (a == "--prepare") prepare = true;
+        else if (a.substr(0, 7) == "--game=") p_game = a.substr(7);
+        else if (a.substr(0, 9) == "--update=") p_update = a.substr(9);
+        else if (a.substr(0, 12) == "--prod-keys=") p_keys = a.substr(12);
+        else if (a == "--get-dlss") get_dlss = true;
+        else if (a == "--accept-nvidia-license") accept_dlss = true;
         if (a == "--dir" && k + 1 < argc) app.dir = argv[++k];
         else if (a == "--size" && k + 1 < argc) sscanf(argv[++k], "%dx%d", &want_w, &want_h);
         else if (a == "--script" && k + 1 < argc) script = argv[++k];
@@ -5508,6 +5527,11 @@ static int app_main(int argc, char **argv) {
         else if (a == "--play") play_now = true;       // [UIT 0378] About > Install update > Play
     }
     app.relaunched = relaunch;   // [UIT 0320] just updated: no start-up check
+    if (prepare) {   // [UIT 0540] no window, no single-instance claim, no settings: the output is RecompLauncher's protocol
+        if (app.dir.empty()) { const char *base = SDL_GetBasePath(); app.dir = base ? base : "."; }
+        while (app.dir.size() > 1 && (app.dir.back() == '/' || app.dir.back() == '\\')) app.dir.pop_back();
+        return app.prepare_run(p_game, p_update, p_keys, get_dlss, accept_dlss);
+    }
     bool setup = app.inst_detect(argc, argv);   // [UIT 0433] UltraInstinctTears-Setup.exe (or --install): the installer
     if (app.dir.empty()) {
         const char *base = SDL_GetBasePath();
