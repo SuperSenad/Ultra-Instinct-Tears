@@ -1306,6 +1306,38 @@ static int ptc_on(void) {
 // was the hottest line of the lookups in the build 15 profile
 #include "vkb_bcnt.h"
 static __thread vkb_bcnt_local t_ptc_hits, t_ptc_misses;
+// [UIT 0538] TOTK_VK_POOL_LAST (Performance > CPU+ > Try the last memory pool first, default On; 0 = the full search
+// only; 2 = check mode: every shortcut answer is compared with the full search, a difference counted and logged). The
+// per-thread cache's lookups (vkb_pool_tcache.h ptc_find_last) try the entry the last lookup returned first, only while
+// no two cached pools overlap, so the answer is the full search's. Test build 20's profile: 0.72% of all running samples
+// on the lookup's line (backend_vk.c:1338), ~107,000 lookups a frame (the per-frame "pool lookups without the lock").
+static int g_plast = -1;
+static uint64_t g_plast_fast[PTC_SLOTS], g_plast_bad;
+static __thread vkb_bcnt_local t_plast_fast;
+static int plast_mode(void) {
+    if (g_plast < 0) {
+        const char *e = getenv("TOTK_VK_POOL_LAST");
+        int v = e && *e == '0' ? 0 : e && *e == '2' ? 2 : 1;
+        VLOG("[UIT 0538] TOTK_VK_POOL_LAST=%d: %s", v, v == 2 ? "pool lookups try the last pool first, each such answer checked against the full search (check mode)"
+                                                   : v ? "pool lookups try the last pool first while no two cached pools overlap"
+                                                       : "pool lookups search the whole per-thread cache (as before)");
+        g_plast = v;
+    }
+    return g_plast;
+}
+static const ptc_read *ptc_lookup(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
+    int m = plast_mode(), fast = 0;
+    const ptc_read *e = ptc_find_last(&t_ptc, addr, len, sub, gen, m != 0, &fast);
+    if (fast) {
+        vkb_bcnt_add(&t_plast_fast, &g_plast_fast[t_worker > 0 && t_worker < PTC_SLOTS ? t_worker : 0]);
+        if (m == 2 && ptc_find_scan(&t_ptc, addr, len, sub, gen) != e) {
+            uint64_t n = __atomic_add_fetch(&g_plast_bad, 1, __ATOMIC_RELAXED);
+            if (n <= 16) VLOG("[UIT 0538] check: the last-pool shortcut gave another pool than the full search for %#llx+%llu", (unsigned long long)addr, (unsigned long long)len);
+            e = ptc_find_scan(&t_ptc, addr, len, sub, gen);
+        }
+    }
+    return e;
+}
 static uint64_t *ptc_total(int hit) {
     int w = t_worker > 0 && t_worker < PTC_SLOTS ? t_worker : 0;   // the translation and game threads share slot 0
     return hit ? &g_ptc_n[w].hits : &g_ptc_n[w].misses;
@@ -1335,7 +1367,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
     int fp = ptc_on();
     if (fp) {
         gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);   // before the lock: a change after it misses later
-        const ptc_read *e = ptc_find(&t_ptc, addr, len, sub, gen);
+        const ptc_read *e = ptc_lookup(addr, len, sub, gen);   // [UIT 0538]
         if (e && (!write || e->ns || ptc_wfind(&t_ptc, addr, len, sub, gen))) { ptc_count(1); return; }
         ptc_count(0);
     }
@@ -1370,7 +1402,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
 int vkb_pool_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     if (g_ok != 1) return 0;
     if (ptc_on()) {
-        const ptc_read *e = ptc_find(&t_ptc, addr, len, g_fence + 1, atomic_load_explicit(&g_pool_gen, memory_order_acquire));
+        const ptc_read *e = ptc_lookup(addr, len, g_fence + 1, atomic_load_explicit(&g_pool_gen, memory_order_acquire));   // [UIT 0538]
         if (e && e->copy) { *buf = (VkBuffer)e->sbuf; *off = e->soff + (addr - e->base); ptc_count(1); return 1; }
     }
     vkb_rw_read(&g_pool_mu, LK_POOLS);
@@ -3409,6 +3441,14 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                 uint64_t h = 0, m = 0;
                 for (int k = 0; k < PTC_SLOTS; k++) { h += __atomic_load_n(&g_ptc_n[k].hits, __ATOMIC_RELAXED); m += __atomic_load_n(&g_ptc_n[k].misses, __ATOMIC_RELAXED); }
                 VLOG("per frame: pool lookups without the lock %.0f, with it %.0f (TOTK_VK_POOL_FASTPATH)", (double)(h - ph) / f, (double)(m - pm) / f);
+                {   // [UIT 0538]
+                    static uint64_t pfa;
+                    uint64_t fa = 0;
+                    for (int k = 0; k < PTC_SLOTS; k++) fa += __atomic_load_n(&g_plast_fast[k], __ATOMIC_RELAXED);
+                    VLOG("per frame: [UIT 0538] pool lookups answered by the last pool %.0f, check-mode differences %llu so far (TOTK_VK_POOL_LAST=%d)",
+                         (double)(fa - pfa) / f, (unsigned long long)__atomic_load_n(&g_plast_bad, __ATOMIC_RELAXED), plast_mode());
+                    pfa = fa;
+                }
                 ph = h; pm = m;
             }
             {   // [UIT 0240] TOTK_DIRTY_INDEX
@@ -4131,6 +4171,7 @@ static void mt_record(mt_chunk *c) {
     t_recording = 0;
     t_mt_ch = -1;
     ptc_flush();   // [UIT 0522]
+    vkb_bcnt_flush(&t_plast_fast, &g_plast_fast[t_worker > 0 && t_worker < PTC_SLOTS ? t_worker : 0]);   // [UIT 0538]
     t_cb = VK_NULL_HANDLE;
     c->rec_ns = runtime_now_ns() - t0;
     vkb_cnt_add(g_mt_rec_ns, c->rec_ns);
