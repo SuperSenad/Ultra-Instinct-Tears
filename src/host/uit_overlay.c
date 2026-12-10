@@ -2758,7 +2758,8 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
             size_t k = 0;
             for (; sn[k] && k + 1 < sizeof up; k++) up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k];
             up[k] = 0;
-            text(d, UIT_OVF_SMALL, x0 + pad, ry + headh - text_h(d, UIT_OVF_SMALL) - 6 * s, C_FAINT, up, 0);
+            if (r != *rs) rect(d, x0 + pad, ry + 5 * s, x1 - pad, ry + 5 * s + 1, P_LINE, 0);   // [UIT 0540] a divider above each section but the first shown
+            text(d, UIT_OVF_SMALL, x0 + pad, ry + headh - text_h(d, UIT_OVF_SMALL) - 6 * s, C_DIM, up, 0);
             ry += headh;
         }
         vis++;
@@ -2767,8 +2768,10 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
         float rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
         o->rowbox[id] = (UitOvBox){rx0, ry, rx1, ry + rowh};
         if (on) {
+            // [UIT 0540] the focused row: a lifted panel with a teal wash and a full-height bar, readable from across a room
             rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, P_FOCUS, 10 * s);
-            rect(d, rx0, ry + 14 * s, rx0 + 3 * s, ry + rowh - 14 * s, C_TEAL, 1.5f * s);
+            rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, C_TEAL_SOFT, 10 * s);
+            rect(d, rx0, ry + 2 * s, rx0 + 5 * s, ry + rowh - 2 * s, C_TEAL, 2.5f * s);
         }
         float lx = rx0 + pad * 0.5f + 8 * s, nh = text_h(d, UIT_OVF_SEMI), hh = text_h(d, UIT_OVF_SMALL);
         float ty = ry + (rowh - nh - hh - 5 * s) * 0.5f;
@@ -2808,6 +2811,8 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     // [UIT 0270] the controller's confirm / back / reset buttons as Game > Controller > Confirm button (menus) sets them
     int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
     const char *fa = uit_ov_face_label(fam, okp), *fb = uit_ov_face_label(fam, 1 - okp), *fx = uit_ov_face_label(fam, 2);
+    // [UIT 0540] the tab buttons by the pad's own names (Xbox LB / RB, PlayStation L1 / R1, Switch L / R)
+    const char *tabk = fam == UIT_PADFAM_PS ? "L1 / R1" : fam == UIT_PADFAM_NINTENDO ? "L / R" : "LB / RB";
     char keys[200];
     if (o->tab == UIT_OV_TAB_AMIIBO)
         snprintf(keys, sizeof keys, "Enter / %s  scan  \xc2\xb7  Del / %s  read the folder again  \xc2\xb7  Esc / %s  close", fa, fx, fb);
@@ -2818,7 +2823,7 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     else if (o->pcap) snprintf(keys, sizeof keys, "Esc  cancel");   // [UIT 0455]
     else
         // [UIT 0540] the tab keys too: with eight tabs the hint beside them no longer fits at most sizes
-        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  LB / RB  tabs  \xc2\xb7  Esc / %s  close", fa, fb);
+        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  %s  tabs  \xc2\xb7  Esc / %s  close", fa, tabk, fb);
     float hw = text(d, UIT_OVF_SMALL, x0 + pad, ly, o->cap || o->pcap ? C_GOLD : C_FAINT, keys, 0);
     if (o->status[0] && f->now_ms - o->status_ms > 5000) o->status[0] = 0;   // a message shows for 5 s
     // [UIT 0455] while the menu waits for chosen buttons, or a new combo waits to be used, the footer says so (no timeout)

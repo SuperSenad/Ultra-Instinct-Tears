@@ -63,9 +63,11 @@ static const char *kTabBlurb[] = {
     "Frame rate, shader warm-up and texture streaming. Expert tuning for threads and the renderer is folded at the end.",
     "Controller, mouse, sound, language, the in-game overlay, screenshots, saves, amiibo and cheats.",
     "RomFS mods: install them, turn each on or off and set which one wins a file both change. Changes apply the next time you press Play.",
+    "",   // Saves: its own line (saves_ui.inc tab_blurb)
     "Updates, folders and troubleshooting. Developer tools are folded at the end. Most players never need these.",
     "",
 };
+static_assert(sizeof kTabBlurb / sizeof kTabBlurb[0] == sizeof kTabNames / sizeof kTabNames[0], "one blurb per tab");
 enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_SAVES = 5, TAB_ADVANCED = 6, TAB_ABOUT = 7, TAB_COUNT = 8 };
 
 enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Quit, B_ResetGroup, B_Update, B_Report,
@@ -382,7 +384,7 @@ struct App {
                 secs.push_back(sec_gid(S[i])), sec_first[sec_gid(S[i])] = &S[i];
         emit_groups("");
         for (const mini::string &sg : secs) {
-            items.push_back({Item::Group, -1, section_label(sg), sg, 58});
+            items.push_back({Item::Group, -1, section_label(sg), sg, 84});   // [UIT 0540] a section: a taller two-line header
             if (expanded.count(sg)) emit_groups(sec_first[sg]->section);
         }
     }
@@ -3443,7 +3445,8 @@ struct App {
         float total = 0;
         for (size_t k = 0; k < items.size(); k++) {
             if (items[k].kind == Item::Heading && k > 0) total += d.px(14);
-            if (items[k].kind == Item::Group && k > 0 && items[k - 1].kind != Item::Group) total += d.px(14);
+            if (items[k].kind == Item::Group && is_sec(items[k].gid) && k > 0) total += d.px(40);   // [UIT 0540] room for the divider
+            else if (items[k].kind == Item::Group && k > 0 && items[k - 1].kind != Item::Group) total += d.px(14);
             ys[k] = total;
             total += d.px(items[k].h) + (items[k].kind == Item::Group ? d.px(8) : 0);
         }
@@ -3483,6 +3486,46 @@ struct App {
                 mini::string up = it.label;
                 for (auto &c : up) c = (char)toupper((unsigned char)c);
                 d.text_spaced(d.semi, d.fs(12.5f), {lx0, y1 - d.px(14) - ts.y}, pal::faint, up, d.px(1.6f));
+                continue;
+            }
+            if (it.kind == Item::Group && is_sec(it.gid)) {   // [UIT 0540] a folded section: set apart from the groups above
+                bool open = expanded.count(it.gid) > 0;
+                ImVec2 a = {rx0, y0}, b = {rx1, y1};
+                if (k > 0) d.rect({rx0, y0 - d.px(21)}, {rx1, y0 - d.px(20)}, pal::line);   // a divider across the list
+                if (open) {   // a rail beside what the section holds, down to the next section (or the end of the list)
+                    size_t e = k + 1;
+                    while (e < items.size() && !(items[e].kind == Item::Group && is_sec(items[e].gid))) e++;
+                    float ry1 = ly0 + ys[e - 1] - sc + d.px(items[e - 1].h);
+                    if (e > k + 1) d.rect({rx0 - d.px(7), y1 + d.px(6)}, {rx0 - d.px(5), ry1}, pal::line, d.px(1));
+                }
+                d.rect(a, b, foc ? pal::focus : pal::raised, d.px(10));
+                d.outline(a, b, foc ? alpha(pal::teal, 0.55f) : pal::line, d.px(10), d.px(1));
+                if (foc) d.rect({a.x, a.y + d.px(14)}, {a.x + d.px(3), b.y - d.px(14)}, pal::teal, d.px(1.5f));
+                float cy = (y0 + y1) / 2;
+                d.chevron({lx0 + d.px(6), cy}, d.px(6), foc ? pal::teal : pal::dim, open ? 1 : 0);
+                mini::string name = it.gid.substr(it.gid.rfind('/') + 1), sub;
+                size_t colon = it.label.find(": ");
+                if (colon != mini::string::npos) {
+                    sub = it.label.substr(colon + 2);
+                    if (!sub.empty() && sub[0] >= 'a' && sub[0] <= 'z') sub[0] = (char)(sub[0] - 32);
+                }
+                ImVec2 ts = d.measure(d.semi, d.fs(18.5f), "Ag"), ss = d.measure(d.reg, d.fs(14), "Ag");
+                float tx = lx0 + d.px(28), ty = cy - (ts.y + d.px(4) + ss.y) / 2;
+                d.text(d.semi, d.fs(18.5f), {tx, ty}, foc ? pal::text : pal::body, name);
+                float bx = tx + d.measure(d.semi, d.fs(18.5f), name).x + d.px(12);
+                badge(bx, ty + (ts.y - d.px(24)) / 2, name == "Developer tools" ? "For bug reports" : "Advanced users",
+                      pal::dim, alpha(pal::line, 0.9f));
+                int changed = 0, n = group_count(it.gid, &changed);
+                mini::string meta = mini::to_string(n) + (n == 1 ? " setting" : " settings");
+                if (changed) meta += " \xC2\xB7 " + mini::to_string(changed) + " changed";
+                ImVec2 ms = d.measure(d.reg, d.fs(14), meta);
+                d.text(d.reg, d.fs(14), {cx1 - ms.x, cy - ms.y / 2}, changed ? pal::teal : pal::dim, meta);
+                if (!sub.empty()) d.text_fit(d.reg, d.fs(14), {tx, ty + ts.y + d.px(4)}, pal::dim, sub, cx1 - ms.x - d.px(24) - tx);
+                if (live) {
+                    mini::string g = it.gid;
+                    int kk = (int)k;
+                    hit(a, b, kk, [this, g, kk] { focus[tab] = kk; toggle_group(g); });
+                }
                 continue;
             }
             if (it.kind == Item::Group) {
@@ -4416,8 +4459,9 @@ struct App {
         d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "LICENCES", d.px(1.6f));
         ry += d.px(28);
         d.text(d.reg, d.fs(14), {rx0, ry}, pal::dim,
-               "Based on UltraTears by kuraeow. With code from MacNativeGames, Ryujinx and SkyboundTOTK (MIT).\n"
+               "Based on UltraTears by kuraeow. With code from totk-pc-recomp, MacNativeGames, Ryujinx and SkyboundTOTK (MIT).\n"
                "Ultra Instinct Tears and this launcher: GPL-3.0.  SDL 3: zlib.  Dear ImGui: MIT.  Inter: SIL OFL 1.1.\n"
+               "NSP install: hactool (ISC) with mbed TLS (Apache-2.0), cJSON, LZ4 and ConvertUTF. Full notices: NOTICE.\n"
                "Not affiliated with or endorsed by Nintendo. You need your own legally dumped copy of the game.", rx1 - rx0);
     }
 
