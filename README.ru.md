@@ -73,7 +73,7 @@ English: [README.md](README.md).
 
 ### 1. Скачайте и распакуйте сборщик
 
-На странице [**Releases**](https://github.com/kuraeow/ultratears/releases) скачайте файл:
+На странице [**Releases**](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases) скачайте файл:
 
 ```text
 UltraTears-builder-<версия>-windows-x86_64.zip
@@ -150,7 +150,7 @@ D:\Games\UltraInstinctTears\UltraInstinctTears.exe
 откройте PowerShell и выполните:
 
 ```powershell
-git clone https://github.com/kuraeow/ultratears.git
+git clone https://github.com/SuperSenad/Ultra-Instinct-Tears.git
 cd ultratears
 ```
 
