@@ -18,6 +18,8 @@
 
 English: [README.md](README.md).
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 ## Состояние
 
 Ранняя версия. Замеры на ПК разработчика (Windows 10, 16 потоков, GeForce RTX 3060):
@@ -90,6 +92,22 @@ English: [README.md](README.md).
 «Close» удаляет всё, что он поместил на ваш ПК. Обновления приходят через лаунчер (см. раздел об обновлении ниже). Повторный
 запуск установщика чинит установку и сохраняет ваши сохранения и настройки. Python и Git не нужны: установщик приносит
 всё необходимое сам.
+
+## Через RecompLauncher
+
+Если вы уже пользуетесь [RecompLauncher](https://recomplauncher.com), он может установить и обновлять UIT вместо
+установщика выше. Для него в каждом релизе есть `UltraInstinctTears-v<версия>-Windows-x64.zip`. Файлы игры по-прежнему
+ваши: папка с `exefs` и `romfs` либо базовая игра `.nsp`/`.xci` вместе с обновлением 1.4.3 `.nsp` и вашим `prod.keys`.
+Дальше RecompLauncher запускает установку этого проекта на вашем ПК: ту же сборку, что делает установщик (около 32 ГБ
+свободного места, около получаса на 8-ядерном ПК), с той же проверкой, что файлы относятся к Tears of the Kingdom 1.4.3.
+NVIDIA DLSS предлагается как отдельная опция: SDK Streamline скачивается у NVIDIA на условиях её лицензии, как и при
+[установке из архива](#для-опытных-установка-из-архива-с-исходниками).
+
+Есть два отличия. RecompLauncher должен ставить UIT в папку, в пути которой нет пробелов и особых символов (например,
+`C:\Games`), иначе установка остановится и скажет об этом. И обновляет игру сам RecompLauncher: проверка обновлений и
+**About > Install update** в лаунчере отключены (он сообщает об этом), потому что RecompLauncher задаёт игре
+`RECOMPLAUNCHER=1`. Сохранения, журналы и моды лежат в папке установки (`userdata`, `logs`, `mods`); RecompLauncher
+может открыть их по кнопке.
 
 ## Для опытных: установка из архива с исходниками
 

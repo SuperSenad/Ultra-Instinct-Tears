@@ -6,6 +6,8 @@ A native Windows PC port of *The Legend of Zelda: Tears of the Kingdom* (version
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey.svg)
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A native Windows PC version of *The Legend of Zelda: Tears of the Kingdom* (version 1.4.3), built around performance, customization, and giving you control over how the game runs.
 
 If you want to play at higher frame rates, tune the graphics to your hardware, use your preferred controller layout, install mods, or change settings without digging through config files, that's what I've been building UIT for.
@@ -218,6 +220,21 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
 If something goes wrong, it says so plainly. Try again picks up where it stopped, and Close removes everything it put
 on your PC. Updates come through the launcher (see [Updating](#updating)). Running the installer again repairs an
 install and keeps your saves and settings. No Python or Git is needed. The installer brings what it needs.
+
+## Using RecompLauncher
+
+If you already use [RecompLauncher](https://recomplauncher.com), it can install and update UIT for you instead of the
+installer above. Each release has `UltraInstinctTears-v<version>-Windows-x64.zip` for it. You still give it your own
+game files: the folder that holds `exefs` and `romfs`, or the base game `.nsp`/`.xci` with the 1.4.3 update `.nsp` and
+your `prod.keys`. RecompLauncher then runs this project's setup on your PC, the same build as the installer does (about
+32 GB free, about half an hour on an 8-core PC), with the same check that the files are Tears of the Kingdom 1.4.3.
+NVIDIA DLSS is an option it offers; it downloads NVIDIA's Streamline SDK under NVIDIA's license, as in the
+[source zip setup](#advanced-install-from-the-source-zip).
+
+Two things differ. RecompLauncher must install UIT in a folder whose path has no spaces or special letters (for
+example `C:\Games`), or the setup stops and says so. And RecompLauncher does the updating: the update check and
+**About > Install update** are off in the launcher (it says so), because RecompLauncher sets `RECOMPLAUNCHER=1` for the
+game. Saves, logs and mods stay in the install folder (`userdata`, `logs`, `mods`), which RecompLauncher can open for you.
 
 ## Advanced: install from the source zip
 
