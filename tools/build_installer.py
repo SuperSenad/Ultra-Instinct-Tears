@@ -50,6 +50,20 @@ def append_package(launcher, package, out):
     return h
 
 
+
+# [UIT 0542] The release launcher is built with the builder's own SDL3 (no --sdl). A 1.2.1 build passed another SDL3 prefix,
+# built without iconv.h and without the Windows Gaming Input header: the launcher lost GNU libiconv and the WGI joystick
+# backend and was about 1.2 MB smaller. Both leave their names in the exe as strings, so look for them.
+SDL_MARKS = ((b'libiconv_open', 'GNU libiconv'), (b'SDL_WGI_JoystickDriver', 'the Windows Gaming Input joystick backend'))
+
+
+def check_release_sdl(launcher):
+    data = pathlib.Path(launcher).read_bytes()
+    missing = [what for mark, what in SDL_MARKS if mark not in data]
+    if missing:
+        sys.exit(f'build_installer: {launcher} does not contain {" or ".join(missing)}: it was not built with the builder\'s SDL3. '
+                 'Build the release launcher without --sdl (RELEASING.md).')
+
 def build_launcher(dst, cxx=None, rc=None, sdl=None):
     cmd = [sys.executable, str(ROOT / 'tools' / 'build_launcher.py'), '--target', 'windows', '--out', str(dst)]
     if cxx:
@@ -67,6 +81,7 @@ def make(package, out_dir, launcher=None, cxx=None, rc=None, sdl=None):
     if not launcher:
         launcher = ROOT / 'build' / 'launcher' / 'setup-launcher.exe'
         build_launcher(launcher, cxx, rc, sdl)
+    check_release_sdl(launcher)
     h = append_package(launcher, package, out)
     mb = out.stat().st_size / (1 << 20)
     print(f'{out}: {mb:.1f} MB (the launcher with {pathlib.Path(package).name} inside)')

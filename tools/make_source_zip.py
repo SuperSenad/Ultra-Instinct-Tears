@@ -47,6 +47,8 @@ def main():
             print(f'{a.notes}: warning: {w}')
         if errors:
             sys.exit('\n'.join(f'{a.notes}: error: {e}' for e in errors) + '\nmake_source_zip: fix the release notes first (RELEASING.md)')
+    if a.setup and a.sdl:   # [UIT 0542] release builds use the builder's SDL3 (see RELEASING.md)
+        sys.exit('make_source_zip: --sdl is not for release packages: the release launcher uses the builder\'s SDL3. Leave --sdl out.')
     a.version = a.version or version.release() or '0.0.0-fps'
     if git('status', '--porcelain', '--untracked-files=no'):
         sys.exit('make_source_zip: the working tree has changes: commit them first')
