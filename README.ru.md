@@ -76,7 +76,7 @@ English: [README.md](README.md).
 На странице [**Releases**](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases) скачайте файл:
 
 ```text
-UltraTears-builder-<версия>-windows-x86_64.zip
+UltraInstinctTears-Setup.exe
 ```
 
 Распакуйте **весь архив** в отдельную папку, например:
@@ -151,7 +151,7 @@ D:\Games\UltraInstinctTears\UltraInstinctTears.exe
 
 ```powershell
 git clone https://github.com/SuperSenad/Ultra-Instinct-Tears.git
-cd ultratears
+cd Ultra-Instinct-Tears
 ```
 
 Положите `exefs` и `romfs` в `ultratears\game`, как показано выше, затем запустите:
