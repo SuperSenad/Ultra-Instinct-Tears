@@ -4,6 +4,7 @@
 # Linux launcher:  python3 tools/test_launcher.py build/launcher/ultrainstincttears-launcher
 # Needs no game files; the folder gets empty stand-ins for UltraInstinctTears.exe and the DLSS DLLs.
 import os, subprocess, sys, tempfile
+os.environ.pop('RECOMPLAUNCHER', None)   # [UIT 0541] set by RecompLauncher for its programs: it turns the update dialogs off, which these tests drive
 
 USER_CFG = """# Ultra Instinct Tears settings (edited by hand)
 TOTK_UPSCALER=dlss

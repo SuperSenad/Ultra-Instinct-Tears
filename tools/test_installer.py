@@ -30,6 +30,7 @@ the installer, the same code the Windows installer runs. Needs no game files and
     message, nothing removed and no key in any log or in the report), and Remove everything leaving the player's files.
 """
 import argparse, hashlib, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, zipfile
+os.environ.pop('RECOMPLAUNCHER', None)   # [UIT 0541] set by RecompLauncher for its programs: it turns the update dialogs off, which these tests drive
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
