@@ -16,6 +16,20 @@ totk-pc-recomp (MIT License, Copyright (c) 2026 Valiantsin Dzerakh)
     by default (UIT 0514).
   Full license text: tools/lifter/LICENSE-totk-pc-recomp
 
+hactool (ISC License, Copyright (c) 2018 SciresM) and what it bundles
+  https://github.com/SciresM/hactool, commit 1d64a83, in third_party/hactool; built by tools/build_hactool.py and run by
+  tools/game_package.py (the installer's route from the player's own base game NSP/XCI, update NSP and prod.keys).
+  - mbed TLS 2.6.1 (Apache-2.0), cJSON (MIT), LZ4 (BSD 2-Clause) and ConvertUTF (Unicode, Inc. notice) come with it.
+  - tools/hactool/*.patch: from totk-pc-recomp (MIT, Copyright (c) 2026 Valiantsin Dzerakh) and, through it, MacNativeGames
+    (MIT, Copyright (c) 2026 MacNativeGames contributors).
+  Full license texts: third_party/licenses/hactool.txt, third_party/hactool/LICENSE, third_party/hactool/mbedtls/apache-2.0.txt
+
+tools/game_package.py and tools/build_hactool.py (UIT 0531): adapted from totk-pc-recomp (MIT, Copyright (c) 2026
+  Valiantsin Dzerakh: tools/extract.py merge_update_romfs, installer/steps.py key and input checks, tools/build_hactool.py)
+  and MacNativeGames (MIT, Copyright (c) 2026 MacNativeGames contributors: games/totk/scripts/extract_exefs.py and
+  extract_update_romfs.py at b75be8c: package tables, tickets, NCA header fields, hactool_prod_keys, copy_range).
+  Full license texts: third_party/licenses/valentderah-totk-recomp.txt, third_party/licenses/MacNativeGames.txt
+
 LAS Recomp (MIT License, Copyright (c) 2026 Peiikai)
   - The lifter in tools/lifter is derived from it.
   Full license text: tools/lifter/LICENSE-LASRecomp

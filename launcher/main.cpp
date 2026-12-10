@@ -797,7 +797,7 @@ struct App {
     SDL_Mutex *pick_mu = nullptr;
     mini::vector<mini::string> picked;   // from the file dialog (its callback may run on another thread)
     bool picked_ready = false;
-    enum PickKind { P_Update, P_Mod, P_InstFolder, P_InstGame } pick_kind = P_Update;   // what the dialog was opened for
+    enum PickKind { P_Update, P_Mod, P_InstFolder, P_InstGame, P_InstBase, P_InstUpdate, P_InstKeys } pick_kind = P_Update;   // what the dialog was opened for
     bool scan_file = false;
     struct Pkg { mini::string ref, label, version, commit, when; };
     // [UIT 0281] scan --online's "release" line: the newest GitHub release (tools/update.py online_line)
@@ -1539,7 +1539,7 @@ struct App {
             SDL_UnlockMutex(pick_mu);
             if (ready && !f.empty()) {
                 if (pick_kind == P_Mod) mods_install(f, "install");
-                else if (pick_kind == P_InstFolder || pick_kind == P_InstGame) inst_picked(pick_kind, f[0]);   // [UIT 0433]
+                else if (pick_kind >= P_InstFolder) inst_picked(pick_kind, f[0]);   // [UIT 0433]
                 else update_start(f[0]);
             }
         }
