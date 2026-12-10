@@ -1987,7 +1987,7 @@
     bool prep_on = false;
     int prep_pct = -1;
     double prep_t = 0;
-    static void prep_line(const mini::string &t) { fputs(t.c_str(), stdout), fputc('\n', stdout), fflush(stdout); }
+    static void prep_line(const mini::string &t) { write_stdout_line(t); }   // [UIT 0541] see platform.h
     void prep_say(float f, const mini::string &text, bool force = false) {   // one progress line; the same percent again only every 30 s
         int p = (int)(f * 100 + 0.5f);
         p = p < 0 ? 0 : p > 100 ? 100 : p;
@@ -2004,7 +2004,7 @@
         return s;
     }
     static const char *prep_gp_id(int k) { return k == 0 ? "game" : k == 1 ? "update" : "prod"; }
-    int prepare_run(const mini::string &game, const mini::string &update, const mini::string &keys, bool get_dlss, bool accept_dlss) {
+    int prepare_run(const mini::string &game, const mini::string &update, const mini::string &keys, bool get_dlss, bool accept_dlss, bool test_run = false) {
         prep_on = true;
         inst.folder = dir;
         inst.mu = SDL_CreateMutex();
@@ -2034,7 +2034,7 @@
         if (!game.empty()) {
             if (is_dir(trim_slash(game))) {
                 mini::string note;
-                const char *th = SDL_getenv("UIT_SETUP_TEST_EXEFS");   // the tests' stand-in hashes, as in the installer's tests
+                const char *th = test_run ? SDL_getenv("UIT_SETUP_TEST_EXEFS") : nullptr;   // the tests' stand-in hashes: only in a test run (--script given), as in the installer (inst_check_thread)
                 if (inst_game_check(game, &folder, &note, th ? mini::string(th) : mini::string()) != 1) {
                     prep_line("wrong-input game " + note);
                     return 1;

@@ -57,7 +57,7 @@ def tree(base, name='uit', version='1.2.1 (commit abc1234)'):
 def prepare(d, *args, env_extra=None):
     env = dict(os.environ, TOTK_LAUNCHER_PYTHON=sys.executable, RECOMPLAUNCHER='1', UIT_SETUP_API='http://127.0.0.1:9/none')
     env.update(env_extra or {})
-    r = subprocess.run([EXE, '--prepare', '--dir', str(d), *args], capture_output=True, text=True, env=env, timeout=120)
+    r = subprocess.run([EXE, '--prepare', '--dir', str(d), *(['--script', 'test'] if env_extra and 'UIT_SETUP_TEST_EXEFS' in env_extra else []), *args], capture_output=True, text=True, env=env, timeout=120)
     lines = [l for l in r.stdout.splitlines() if l.strip()]
     return r.returncode, lines
 
@@ -84,6 +84,12 @@ def main():
         check((stub_args(d) or '').startswith('firstbuild --dump ') and str(tmp / 'dump') in stub_args(d), 'folder: update.py firstbuild --dump <folder>')
         check((d / 'data' / 'recomplauncher-built.txt').is_file(), 'folder: the finished mark is written after the build')
         check(not (d / 'ultrainstincttears.cfg').exists(), 'folder: no settings file is made')
+        # the stand-in hashes only count in a test run (--script given), as in the installer
+        dn = tree(tmp, 'uit-nohash')
+        r = subprocess.run([EXE, '--prepare', '--dir', str(dn), f'--game={tmp / "dump"}'], capture_output=True, text=True,
+                           env=dict(os.environ, TOTK_LAUNCHER_PYTHON=sys.executable, **hx), timeout=60)
+        last = [l for l in r.stdout.splitlines() if l.strip()][-1:]
+        check(r.returncode == 1 and last and last[0].startswith('wrong-input game ') and stub_args(dn) is None, 'the stand-in hash override is ignored without --script')
         # ---- already built
         (d / 'logs' / 'stub-args.txt').unlink()
         rc, out = prepare(d, f'--game={tmp / "dump"}', env_extra=hx)

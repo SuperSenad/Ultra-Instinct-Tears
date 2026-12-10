@@ -41,6 +41,10 @@ void keep_awake(bool on);
 void notify_sound(bool ok);
 // [UIT 0431] The last max_bytes of a file at most (the whole file when smaller), opened as read_shared does.
 mini::string read_tail(const mini::string &path, long long max_bytes);
+// [UIT 0541] One line (plus a newline) to this process's standard output, for --prepare (RecompLauncher reads it). On Windows
+// the launcher is a GUI-subsystem exe, so the CRT's stdout can't be relied on: WriteFile on GetStdHandle(STD_OUTPUT_HANDLE).
+// A null or invalid handle (no standard handles) writes nowhere and returns false; it never crashes.
+bool write_stdout_line(const mini::string &line);
 mini::string timestamp();                            // 20261029-181502
 mini::string join(const mini::string &dir, const mini::string &name);
 // Writes launcher-crash.txt (exception, address, module+offset backtrace) next to the launcher if it crashes.

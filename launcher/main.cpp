@@ -5530,7 +5530,7 @@ static int app_main(int argc, char **argv) {
     if (prepare) {   // [UIT 0540] no window, no single-instance claim, no settings: the output is RecompLauncher's protocol
         if (app.dir.empty()) { const char *base = SDL_GetBasePath(); app.dir = base ? base : "."; }
         while (app.dir.size() > 1 && (app.dir.back() == '/' || app.dir.back() == '\\')) app.dir.pop_back();
-        return app.prepare_run(p_game, p_update, p_keys, get_dlss, accept_dlss);
+        return app.prepare_run(p_game, p_update, p_keys, get_dlss, accept_dlss, !script.empty());
     }
     bool setup = app.inst_detect(argc, argv);   // [UIT 0433] UltraInstinctTears-Setup.exe (or --install): the installer
     if (app.dir.empty()) {
