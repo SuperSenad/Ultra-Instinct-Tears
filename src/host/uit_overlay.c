@@ -30,13 +30,45 @@
 const UitOvSetting kUitOvSettings[OV_COUNT] = {
     {OV_FSR, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "AMD FSR 1", "Sharper upscaling to the window size (F8). Off: plain bilinear.",
      "TOTK_UPSCALER", "off", B("on", "off"), NULL, 0, 0, 0, NULL, NULL, NULL,
-     "Graphics > Image quality > Upscaler: AMD FSR 1"},
+     "Graphics > Upscaling > Upscaler: AMD FSR 1"},
     {OV_DLSS, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "NVIDIA DLSS", "DLSS on or off for this session (F10); the upscaler itself is chosen in the launcher.",
      NULL, "on", B("on", "off"), NULL, 0, 0, 0, NULL, NULL, NULL,
-     "Graphics > Image quality > Upscaler: NVIDIA DLSS"},
+     "Graphics > Upscaling > Upscaler: NVIDIA DLSS"},
     {OV_SHARP, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Sharpening", "FSR 1 sharpening: 0 is the strongest, 2 the softest (F9 cycles).",
      "TOTK_FSR_SHARPNESS", "0.25", B(NULL, NULL), NULL, 0, 2, 0.05, NULL, "Maximum", NULL,
-     "Graphics > Image quality > Sharpening"},
+     "Graphics > Upscaling > Sharpening"},
+    // [UIT 0483, 0482] DLSS's own sharpening and the field of view, both read each frame
+    {OV_DLSS_SHARP, UIT_OV_TAB_DISPLAY, UIT_OVS_FLOAT, "Sharpening after DLSS", "A light sharpening pass on DLSS's picture. 0 leaves it as DLSS made it.",
+     "TOTK_DLSS_SHARPNESS", "0", B(NULL, NULL), NULL, 0, 1, 0.05, NULL, "Off", NULL,
+     "Graphics > Upscaling > Sharpening after DLSS"},
+    {OV_FOV, UIT_OV_TAB_DISPLAY, UIT_OVS_CHOICE, "Field of view", "How much of the world the camera shows, as a share of the game's own view.",
+     "TOTK_FOV", "-", B(NULL, NULL), "-:Game's own|90:Narrower (90%)|110:Wider (110%)|120:Wide (120%)|130:Very wide (130%)|140:Widest (140%)",
+     0, 0, 0, NULL, NULL, NULL, "Graphics > View and aspect ratio > Field of view"},
+    // [UIT 0488] colour adjustment at the present (src/vk/present_color.c); the five values only with Custom
+    {OV_COLOR, UIT_OV_TAB_COLOUR, UIT_OVS_CHOICE, "Colour profile", "A colour look for the picture, like a TV's picture modes.",
+     "TOTK_COLOR_PRESET", "-", B(NULL, NULL), "-:Game's own|vivid:Vivid|clarity:Clarity|warm:Warm|cool:Cool|custom:Custom",
+     0, 0, 0, NULL, NULL, NULL, "Graphics > Colour > Colour profile"},
+    {OV_COLOR_B, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Brightness", "Lighter or darker overall. 0 leaves it unchanged.",
+     "TOTK_COLOR_BRIGHTNESS", "0", B(NULL, NULL), NULL, -30, 30, 1, "%", NULL, NULL, "Graphics > Colour > Brightness"},
+    {OV_COLOR_C, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Contrast", "The difference between dark and bright. 100 leaves it unchanged.",
+     "TOTK_COLOR_CONTRAST", "100", B(NULL, NULL), NULL, 70, 150, 5, "%", NULL, NULL, "Graphics > Colour > Contrast"},
+    {OV_COLOR_S, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Saturation", "How strong the colours are. 100 leaves them unchanged, 0 is black and white.",
+     "TOTK_COLOR_SATURATION", "100", B(NULL, NULL), NULL, 0, 200, 5, "%", NULL, NULL, "Graphics > Colour > Saturation"},
+    {OV_COLOR_G, UIT_OV_TAB_COLOUR, UIT_OVS_FLOAT, "Gamma", "The mid-tones. Below 1 brightens them, above 1 darkens them; 1 leaves them unchanged.",
+     "TOTK_COLOR_GAMMA", "1", B(NULL, NULL), NULL, 0.8, 1.2, 0.02, NULL, NULL, NULL, "Graphics > Colour > Gamma"},
+    {OV_COLOR_W, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Warmth", "Warmer (towards orange) above 0, cooler (towards blue) below. 0 leaves it unchanged.",
+     "TOTK_COLOR_WARMTH", "0", B(NULL, NULL), NULL, -50, 50, 5, NULL, NULL, NULL, "Graphics > Colour > Warmth"},
+    // [UIT 0492] HDR10 output (src/vk/present_hdr.c): on / off after a restart, the four values live
+    {OV_HDR, UIT_OV_TAB_COLOUR, UIT_OVS_BOOL, "HDR output (test)", "HDR10 on a display with HDR turned on. Takes effect after a restart.",
+     "TOTK_HDR", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL, "Graphics > HDR > HDR output (test)"},
+    {OV_HDR_PEAK, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Peak brightness", "Your display's brightest highlight, in nits.",
+     "TOTK_HDR_PEAK_NITS", "1000", B(NULL, NULL), NULL, 400, 10000, 50, "nits", NULL, NULL, "Graphics > HDR > Peak brightness"},
+    {OV_HDR_GAME, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Game brightness (paper white)", "How bright the game's white is, in nits. 203 is the HDR reference.",
+     "TOTK_HDR_GAME_NITS", "203", B(NULL, NULL), NULL, 80, 500, 1, "nits", NULL, NULL, "Graphics > HDR > Game brightness (paper white)"},
+    {OV_HDR_UI, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "HUD and menu brightness", "How bright the HUD, menus, movies and this overlay are, in nits.",
+     "TOTK_HDR_UI_NITS", "203", B(NULL, NULL), NULL, 80, 500, 1, "nits", NULL, NULL, "Graphics > HDR > HUD and menu brightness"},
+    {OV_HDR_HUE, UIT_OV_TAB_COLOUR, UIT_OVS_INT, "Highlight hue correction", "Keeps bright colours (fire, sunsets) their hue instead of turning white or yellow.",
+     "TOTK_HDR_HUE", "70", B(NULL, NULL), NULL, 0, 100, 5, "%", NULL, NULL, "Graphics > HDR > Highlight hue correction"},
     {OV_FULLSCREEN, UIT_OV_TAB_DISPLAY, UIT_OVS_BOOL, "Fullscreen", "Borderless fullscreen (F11, Alt+Enter). Saved as how the game starts.",
      "TOTK_FULLSCREEN", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL,
      "Graphics > Display > Start in fullscreen"},
@@ -67,10 +99,10 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "Performance > Frame rate > Frame rate in the background"},
     {OV_TEXBUD, UIT_OV_TAB_PERF, UIT_OVS_INT, "Texture upload budget", "Texture data sent to the GPU per frame. Higher: textures sooner, more hitching.",
      "TOTK_TEX_BUDGET_MB", "256", B(NULL, NULL), NULL, 8, 1536, 8, "MB per frame", NULL, NULL,
-     "Performance > Stutter > Textures > Texture upload budget"},
+     "Performance > Textures > Texture upload budget"},
     {OV_TEXGRACE, UIT_OV_TAB_PERF, UIT_OVS_FLOAT, "Wait for nearly-ready textures", "How long a frame waits for a texture that is almost done (fewer pop-ins).",
      "TOTK_TEX_GRACE_MS", "2", B(NULL, NULL), NULL, 0, 50, 0.5, "ms", "Never wait", NULL,
-     "Performance > Stutter > More texture settings > Wait for nearly-ready textures"},
+     "Performance > More texture settings > Wait for nearly-ready textures"},
 
     {OV_VOLUME, UIT_OV_TAB_GAME, UIT_OVS_INT, "Volume", "The game's overall volume.",
      "TOTK_VOLUME", "100", B(NULL, NULL), NULL, 0, 100, 5, "%", NULL, NULL, "Game > Sound > Volume"},
@@ -97,6 +129,9 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
     // [UIT 0451] the mouse camera (window_sdl.c; the stick value of the game's next frame)
     {OV_MOUSE, UIT_OV_TAB_GAME, UIT_OVS_BOOL, "Mouse camera", "Turn the camera and aim with the mouse. Off gives the pointer back.",
      "TOTK_MOUSE", "on", B("-", "0"), NULL, 0, 0, 0, NULL, NULL, NULL, "Game > Mouse > Mouse camera"},
+    // [UIT 0510] direct: the camera turns exactly with the mouse; classic: like a controller stick
+    {OV_MMODE, UIT_OV_TAB_GAME, UIT_OVS_CHOICE, "Mouse camera mode", "Direct turns the camera exactly with the mouse; Classic moves it like a controller stick.",
+     "TOTK_MOUSE_MODE", "-", B(NULL, NULL), "-:Direct|classic:Classic", 0, 0, 0, NULL, NULL, NULL, "Game > Mouse > Mouse camera mode"},
     {OV_MSENS, UIT_OV_TAB_GAME, UIT_OVS_FLOAT, "Mouse sensitivity", "How far the camera turns when you move the mouse (1 = standard).",
      "TOTK_MOUSE_SENS", "1", B(NULL, NULL), NULL, 0.1, 5, 0.1, "x", NULL, NULL, "Game > Mouse > Mouse sensitivity"},
     {OV_MAIMSENS, UIT_OV_TAB_GAME, UIT_OVS_FLOAT, "Bow aiming sensitivity", "The mouse speed while you draw a bow, compared with the camera's.",
@@ -132,6 +167,15 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "TOTK_OVERLAY_FRAMEGRAPH", "off", B("1", "-"), NULL, 0, 0, 0, NULL, NULL, NULL, "Game > In-game overlay > Frame-time graph"},
     {OV_SAVE, UIT_OV_TAB_OVERLAY, UIT_OVS_BOOL, "Save changes to the settings file", "Off: changes last for this session only (turning it on saves them).",
      NULL, "on", B("on", "off"), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
+    // [UIT 0493] settings profiles: the live settings of every tab kept in one of three files beside the settings file
+    {OV_PROF, UIT_OV_TAB_OVERLAY, UIT_OVS_CHOICE, "Settings profile", "Which of three saved sets of settings Save and Load below use.",
+     NULL, "1", B(NULL, NULL), "1:Profile 1|2:Profile 2|3:Profile 3", 0, 0, 0, NULL, NULL, NULL, NULL},
+    {OV_PROF_SAVE, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Save settings to the profile",
+     "Keeps the settings this overlay changes live (every tab; not the buttons) in the chosen profile.",
+     NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
+    {OV_PROF_LOAD, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Load settings from the profile",
+     "Puts back the settings kept in the chosen profile, at once (and saves them, when saving is on).",
+     NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     {OV_MARK, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Mark in log", "Writes a numbered mark to the log, as F7 does (for bug reports).",
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     // [UIT 0157] what every draw of the next frame read, for a bug report of misplaced ground (as Shift+F7)
@@ -140,7 +184,7 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     // [UIT 0302] a timed frame-time recording: benchmarks\<date>-<time>.txt (summary) and .csv (every frame)
     {OV_BENCHLEN, UIT_OV_TAB_OVERLAY, UIT_OVS_INT, "Benchmark length", "How long a benchmark records.",
-     "TOTK_BENCH_SECONDS", "60", B(NULL, NULL), NULL, 10, 300, 10, "s", NULL, NULL, "Game > In-game overlay > Benchmark length"},
+     "TOTK_BENCH_SECONDS", "60", B(NULL, NULL), NULL, 10, 300, 10, "s", NULL, NULL, "Game > Benchmark > Benchmark length"},
     {OV_BENCH, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Start benchmark",
      "Records frame times, then saves a report in the benchmarks folder (Shift+F8 too).",
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
@@ -168,8 +212,37 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
 };
 #undef B
-static const char *const kTabNames[UIT_OV_TABS] = {"Display", "Performance", "Game", "Controls", "Amiibo", "Cheats",
-                                                             "Overlay"};
+static const char *const kTabNames[UIT_OV_TABS] = {"Display", "Colour", "Performance", "Game", "Controls", "Amiibo",
+                                                             "Cheats", "Overlay & tools"};
+
+// [UIT 0540] the rows of each tab in the order they are shown, grouped under headings; the launcher's order inside a group
+const UitOvPlace kUitOvOrder[OV_COUNT] = {
+    {OV_FSR, "Upscaling"}, {OV_DLSS, "Upscaling"}, {OV_SHARP, "Upscaling"}, {OV_DLSS_SHARP, "Upscaling"},
+    {OV_FOV, "View"},
+    {OV_FULLSCREEN, "Window"}, {OV_WINSIZE, "Window"}, {OV_PRESENT, "Window"}, {OV_TRIPLE, "Window"},
+    {OV_COLOR, "Colour"}, {OV_COLOR_B, "Colour"}, {OV_COLOR_C, "Colour"}, {OV_COLOR_S, "Colour"}, {OV_COLOR_G, "Colour"},
+    {OV_COLOR_W, "Colour"},
+    {OV_HDR, "HDR"}, {OV_HDR_PEAK, "HDR"}, {OV_HDR_GAME, "HDR"}, {OV_HDR_UI, "HDR"}, {OV_HDR_HUE, "HDR"},
+    {OV_FPS, "Frame rate"}, {OV_MAXIV, "Frame rate"}, {OV_BGFPS, "Frame rate"}, {OV_HOLD, "Frame rate"},
+    {OV_TEXBUD, "Textures"}, {OV_TEXGRACE, "Textures"},
+    {OV_VOLUME, "Sound"},
+    {OV_RUMBLE, "Controller"}, {OV_GYRO, "Controller"}, {OV_LSDZ, "Controller"}, {OV_RSDZ, "Controller"},
+    {OV_GYRODZ, "Controller"}, {OV_STICKOUT, "Controller"}, {OV_TRIGPT, "Controller"},
+    {OV_MOUSE, "Mouse"}, {OV_MMODE, "Mouse"}, {OV_MSENS, "Mouse"}, {OV_MAIMSENS, "Mouse"}, {OV_MINVERT, "Mouse"},
+    {OV_RESTART, "Game"}, {OV_QUIT, "Game"},
+    {OV_CHEAT_DUR, "Cheats"}, {OV_CHEAT_STAMINA, "Cheats"}, {OV_CHEAT_ARROWS, "Cheats"}, {OV_CHEAT_AMIIBO, "Cheats"},
+    {OV_OPENPAD, "This menu"}, {OV_OPENPAD_PICK, "This menu"}, {OV_SAVE, "This menu"},
+    {OV_SHOWFPS, "While you play"}, {OV_FTGRAPH, "While you play"},
+    {OV_PROF, "Settings profiles"}, {OV_PROF_SAVE, "Settings profiles"}, {OV_PROF_LOAD, "Settings profiles"},
+    {OV_SHOT, "Screenshots"}, {OV_SHOTKEY, "Screenshots"}, {OV_SHOTPAD, "Screenshots"},
+    {OV_BENCH, "Benchmark"}, {OV_BENCHLEN, "Benchmark"},
+    {OV_MARK, "Diagnostics"}, {OV_CAPTURE, "Diagnostics"},
+    {OV_KEYS, "Keys"},
+};
+static const char *row_section(int id) {
+    for (int k = 0; k < OV_COUNT; k++) if (kUitOvOrder[k].id == id) return kUitOvOrder[k].section;
+    return "";
+}
 
 int uit_ov_choice_count(const UitOvSetting *s) {
     if (!s->choices) return 0;
@@ -532,6 +605,7 @@ float uit_ov_text_width(const UitOvAtlas *a, int font, const char *t) {
 
 // ======================================================================== the overlay
 static const UitOvSetting *S(int id) { return &kUitOvSettings[id]; }
+static const char *cfg_path(UitOv *o);   // [UIT 0493] below
 
 static int openpad_index(const UitOv *o);
 static int spec_default(const char *s);   // [UIT 0455]
@@ -539,6 +613,7 @@ static void trial_check(UitOv *o, uint64_t now);
 static double get(UitOv *o, int id) {
     if (id == OV_OPENPAD) return openpad_index(o);   // [UIT 0455] -1: the buttons you chose yourself
     if (id == OV_SAVE) return o->save;
+    if (id == OV_PROF) return o->prof;   // [UIT 0493]
     if (id == OV_SHOWFPS) return o->show_fps;
     if (id == OV_FTGRAPH) return o->show_graph;
     return o->h && o->h->get ? o->h->get(id) : 0;
@@ -546,6 +621,7 @@ static double get(UitOv *o, int id) {
 
 static const char *why(UitOv *o, int id) {
     if (id == OV_SAVE || id == OV_SHOWFPS || id == OV_FTGRAPH || id == OV_KEYS || id == OV_RESTART || id == OV_QUIT) return NULL;
+    if (id == OV_PROF || id == OV_PROF_SAVE || id == OV_PROF_LOAD) return cfg_path(o) ? NULL : "No settings file was loaded";   // [UIT 0493]
     if (id == OV_OPENPAD || id == OV_OPENPAD_PICK) return o->h && o->h->pad_spec ? NULL : "Not available here";   // [UIT 0455]
     return o->h && o->h->why ? o->h->why(id) : NULL;
 }
@@ -573,8 +649,10 @@ static void rows_for_tab(UitOv *o) {
         if (o->sel[o->tab] >= UIT_OV_AM_ROWS(o)) o->sel[o->tab] = UIT_OV_AM_ROWS(o) - 1;
         return;
     }
-    for (int i = 0; i < OV_COUNT; i++)
+    for (int k = 0; k < OV_COUNT; k++) {   // [UIT 0540] in kUitOvOrder's order
+        int i = kUitOvOrder[k].id;
         if (S(i)->tab == o->tab && shown(o, i)) o->rows[o->nrows++] = i;
+    }
     if (o->sel[o->tab] >= o->nrows) o->sel[o->tab] = o->nrows ? o->nrows - 1 : 0;
 }
 
@@ -664,7 +742,7 @@ int uit_ov_tick(UitOv *o, uint64_t now) {
 static void changed(UitOv *o, int id) {
     o->dirty = 1;
     if (id == OV_SAVE || id == OV_MARK || id == OV_CAPTURE || id == OV_BENCH || id == OV_SHOT || id == OV_KEYS || id == OV_DLSS ||
-        id == OV_RESTART || id == OV_QUIT || id == OV_OPENPAD_PICK) {
+        id == OV_RESTART || id == OV_QUIT || id == OV_OPENPAD_PICK || id == OV_PROF || id == OV_PROF_SAVE || id == OV_PROF_LOAD) {
         if (id == OV_DLSS) status(o, 0, "DLSS on / off lasts for this session (the launcher picks the upscaler)%s", NULL);
         return;
     }
@@ -690,10 +768,85 @@ static void set(UitOv *o, int id, double v) {
         } else status(o, 0, "Changes now last for this session only%s", NULL);
         return;
     }
+    if (id == OV_PROF) { o->prof = (int)llround(v) < 0 ? 0 : (int)llround(v) > 2 ? 2 : (int)llround(v); o->dirty = 1; return; }   // [UIT 0493]
     if (id == OV_SHOWFPS) o->show_fps = v >= 0.5;
     else if (id == OV_FTGRAPH) o->show_graph = v >= 0.5;
     else if (o->h && o->h->set) o->h->set(id, v);
     changed(o, id);
+}
+
+// ======================================================================== [UIT 0493] settings profiles
+// Three files beside the settings file (ultrainstincttears-profile-1.txt ..), one "KEY=value" line per setting the
+// overlay changes live and shows here, the value as the overlay holds it (a bool 0/1, a choice's index, a number). The
+// buttons, the overlay's own buttons and the next-start rows (HDR output) are not kept. Loading sets each through the
+// same path as a change in the menu (live, and saved to the settings file when saving is on); a setting that cannot
+// change now (greyed, or not in this build) is left and counted.
+static int prof_kept(UitOv *o, int id) {
+    const UitOvSetting *s = S(id);
+    if (!s->key || s->kind == UIT_OVS_ACTION || s->kind == UIT_OVS_INFO || id == OV_HDR || id == OV_OPENPAD) return 0;
+    return shown(o, id);
+}
+int uit_ov_profile_path(const char *cfg, int prof, char *out, size_t n) {
+    if (!cfg || !*cfg || prof < 0 || prof > 2) return 0;
+    size_t d = strlen(cfg);
+    while (d && cfg[d - 1] != '/' && cfg[d - 1] != '\\') d--;
+    int w = snprintf(out, n, "%.*sultrainstincttears-profile-%d.txt", (int)d, cfg, prof + 1);
+    return w > 0 && (size_t)w < n;
+}
+int uit_ov_profile_save(UitOv *o) {
+    char path[1024], tmp[1040];
+    if (!uit_ov_profile_path(cfg_path(o), o->prof, path, sizeof path)) { status(o, 1, "No settings file was loaded: no profile%s", NULL); return 0; }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { status(o, 1, "Profile not saved: cannot write it%s", NULL); return 0; }
+    fprintf(f, "# Ultra Instinct Tears settings profile %d (in-game overlay > Overlay > Settings profile)\n", o->prof + 1);
+    int n = 0;
+    for (int id = 0; id < OV_COUNT; id++)
+        if (prof_kept(o, id)) { fprintf(f, "%s=%.17g\n", S(id)->key, get(o, id)); n++; }
+    int ok = fclose(f) == 0;
+#ifdef _WIN32
+    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    ok = ok && rename(tmp, path) == 0;
+#endif
+    if (!ok) { remove(tmp); status(o, 1, "Profile not saved: cannot write it%s", NULL); return 0; }
+    char m[96];
+    snprintf(m, sizeof m, "Profile %d: %d settings kept%%s", o->prof + 1, n);
+    status(o, 0, m, NULL);
+    return n;
+}
+int uit_ov_profile_load(UitOv *o) {
+    char path[1024], line[256];
+    if (!uit_ov_profile_path(cfg_path(o), o->prof, path, sizeof path)) { status(o, 1, "No settings file was loaded: no profile%s", NULL); return -1; }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        char m[96];
+        snprintf(m, sizeof m, "Profile %d is empty: Save keeps the settings in it%%s", o->prof + 1);
+        status(o, 1, m, NULL);
+        return -1;
+    }
+    int changed_n = 0, left = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq) continue;
+        *eq = 0;
+        for (int id = 0; id < OV_COUNT; id++) {
+            if (!prof_kept(o, id) || strcmp(S(id)->key, line)) continue;
+            double v = atof(eq + 1);
+            if (fabs(get(o, id) - v) <= 1e-9) break;
+            if (why(o, id)) { left++; break; }
+            set(o, id, v);
+            changed_n++;
+            break;
+        }
+    }
+    fclose(f);
+    char m[128];
+    if (left) snprintf(m, sizeof m, "Profile %d: %d settings changed, %d cannot change now%%s", o->prof + 1, changed_n, left);
+    else snprintf(m, sizeof m, "Profile %d: %d settings changed%%s", o->prof + 1, changed_n);
+    status(o, 0, m, NULL);
+    o->dirty = 1;
+    return changed_n;
 }
 
 static int choice_ok(UitOv *o, int id, int i) {
@@ -981,6 +1134,10 @@ static void step(UitOv *o, int id, int dir, int fast) {
     case UIT_OVS_ACTION:
         if (id == OV_OPENPAD_PICK) {   // [UIT 0455]
             if (dir == 0) pcap_start(o);
+            break;
+        }
+        if (id == OV_PROF_SAVE || id == OV_PROF_LOAD) {   // [UIT 0493]
+            if (dir == 0) { if (id == OV_PROF_SAVE) uit_ov_profile_save(o); else uit_ov_profile_load(o); }
             break;
         }
         if (id == OV_RESTART || id == OV_QUIT) {   // [UIT 0292] ask first: Cancel is focused
@@ -2002,9 +2159,13 @@ static void hud(UitOv *o, Dl *d, const UitOvFrame *f) {
         else snprintf(b, sizeof b, "-- FPS");
         float pad = 10 * s, w = uit_ov_text_width(d->a, UIT_OVF_SEMI, b), h = text_h(d, UIT_OVF_SEMI);
         float x = 16 * s, y = 16 * s;
-        rect(d, x, y, x + w + pad * 2, y + h + pad, fade(P_BG, 0.78f), 8 * s);
+        float h2 = f->stall && f->stall[0] ? text_h(d, UIT_OVF_SMALL) + 3 * s : 0;   // [UIT 0486]
+        float w2 = h2 > 0 ? uit_ov_text_width(d->a, UIT_OVF_SMALL, f->stall) : 0;
+        if (w2 > w) w = w2;
+        rect(d, x, y, x + w + pad * 2, y + h + h2 + pad, fade(P_BG, 0.78f), 8 * s);
         text(d, UIT_OVF_SEMI, x + pad, y + pad * 0.5f, C_TEXT, b, 0);
-        hy = y + h + pad + 6 * s;
+        if (h2 > 0) text(d, UIT_OVF_SMALL, x + pad, y + pad * 0.5f + h + 3 * s, C_BODY, f->stall, 0);
+        hy = y + h + h2 + pad + 6 * s;
     }
     if (o->show_graph && !o->open) frame_graph(d, f, 16 * s, hy);
     if (f->bench && f->bench[0]) {   // [UIT 0302] top right: "Benchmarking 42 s", then the result for a few seconds
@@ -2079,6 +2240,7 @@ static void control(UitOv *o, Dl *d, int id, float x0, float x1, float cy, int o
         outline(d, x, y, x + w, y + h, on_row ? C_TEAL : P_LINE, 8 * sc, 1.5f * sc);
         text_c(d, UIT_OVF_SEMI, x + w * 0.5f, cy - bh * 0.5f, on_row ? C_TEXT : C_BODY,
                id == OV_SHOT ? "Take" : id == OV_CAPTURE ? "Capture" : id == OV_BENCH ? (o->bench_on ? "Stop" : "Start") :
+               id == OV_PROF_SAVE ? "Save" : id == OV_PROF_LOAD ? "Load" :
                id == OV_RESTART ? "Restart\xe2\x80\xa6" : id == OV_QUIT ? "Quit\xe2\x80\xa6" :
                id == OV_OPENPAD_PICK ? (o->pcap ? "Waiting\xe2\x80\xa6" : "Choose\xe2\x80\xa6") : "Mark", 0);
         break;
@@ -2426,7 +2588,7 @@ static void kb_draw(UitOv *o, Dl *d, const UitOvFrame *f) {
     }
     y += 16 * s - gap;
     // the hints
-    {   // [UIT 0270] the confirm button (type) and the back one (delete) follow Game > Controller > Confirm button
+    {   // [UIT 0270] the confirm button (type) and the back one (delete) follow Game > Controller > Confirm button (menus)
         char kh[160];
         int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
         snprintf(kh, sizeof kh, "%s type \xc2\xb7 %s delete \xc2\xb7 %s space \xc2\xb7 %s symbols \xc2\xb7 L3 shift \xc2\xb7 L / R move \xc2\xb7 + OK \xc2\xb7 \xe2\x80\x93 cancel",
@@ -2558,20 +2720,58 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     // rows
     for (int i = 0; i < OV_COUNT; i++) o->rowbox[i] = (UitOvBox){0};
     float cw = 340 * s;
-    int *rs = &o->rscroll[o->tab], vis = most;   // [UIT 0321] keep the selected row in sight
-    if (o->sel[o->tab] < *rs) *rs = o->sel[o->tab];
-    if (o->sel[o->tab] >= *rs + vis) *rs = o->sel[o->tab] - vis + 1;
-    if (*rs > o->nrows - vis) *rs = o->nrows - vis;
-    if (*rs < 0) *rs = 0;
-    for (int r = *rs; r < o->nrows && r < *rs + vis; r++) {
+    // [UIT 0540] rows under small headings: the first row shown always has its section's heading above it (where in the
+    // tab you are), and so does every row that starts a new section. The list keeps the panel's height; headings take
+    // room from rows, so as many whole rows are shown as fit.
+    float area = rowh * (float)most, headh = 30 * s;
+    int *rs = &o->rscroll[o->tab], vis = 0, sel = o->sel[o->tab];
+    #define OV_STARTS(r) ((r) == *rs || strcmp(row_section(o->rows[r]), row_section(o->rows[(r) - 1])) != 0)
+    if (sel < *rs) *rs = sel;
+    for (;;) {   // scroll down until the selected row fits
+        float hy = 0;
+        int last = *rs - 1;
+        for (int r = *rs; r < o->nrows; r++) {
+            float h = rowh + (OV_STARTS(r) ? headh : 0);
+            if (hy + h > area + 0.5f) break;
+            hy += h;
+            last = r;
+        }
+        if (sel <= last || *rs >= sel) break;
+        (*rs)++;
+    }
+    for (;;) {   // and up while the rows below leave room at the end (no empty space under the last row)
+        if (*rs == 0) break;
+        float hy = 0;
+        int r0 = *rs - 1, keep = *rs;
+        *rs = r0;
+        for (int r = r0; r < o->nrows; r++) hy += rowh + (OV_STARTS(r) ? headh : 0);
+        if (hy > area + 0.5f || sel < *rs) { *rs = keep; break; }
+    }
+    float ry = y;
+    for (int r = *rs; r < o->nrows; r++) {
         int id = o->rows[r], on = r == o->sel[o->tab];
+        float need = rowh + (OV_STARTS(r) ? headh : 0);
+        if (ry - y + need > area + 0.5f) break;
+        if (OV_STARTS(r)) {   // the heading: small capitals in the faint colour, as the launcher's group headings
+            char up[48];
+            const char *sn = row_section(id);
+            size_t k = 0;
+            for (; sn[k] && k + 1 < sizeof up; k++) up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k];
+            up[k] = 0;
+            if (r != *rs) rect(d, x0 + pad, ry + 5 * s, x1 - pad, ry + 5 * s + 1, P_LINE, 0);   // [UIT 0540] a divider above each section but the first shown
+            text(d, UIT_OVF_SMALL, x0 + pad, ry + headh - text_h(d, UIT_OVF_SMALL) - 6 * s, C_DIM, up, 0);
+            ry += headh;
+        }
+        vis++;
         const UitOvSetting *st = S(id);
         const char *w = why(o, id);
-        float ry = y + rowh * (float)(r - *rs), rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
+        float rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
         o->rowbox[id] = (UitOvBox){rx0, ry, rx1, ry + rowh};
         if (on) {
+            // [UIT 0540] the focused row: a lifted panel with a teal wash and a full-height bar, readable from across a room
             rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, P_FOCUS, 10 * s);
-            rect(d, rx0, ry + 14 * s, rx0 + 3 * s, ry + rowh - 14 * s, C_TEAL, 1.5f * s);
+            rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, C_TEAL_SOFT, 10 * s);
+            rect(d, rx0, ry + 2 * s, rx0 + 5 * s, ry + rowh - 2 * s, C_TEAL, 2.5f * s);
         }
         float lx = rx0 + pad * 0.5f + 8 * s, nh = text_h(d, UIT_OVF_SEMI), hh = text_h(d, UIT_OVF_SMALL);
         float ty = ry + (rowh - nh - hh - 5 * s) * 0.5f;
@@ -2590,9 +2790,12 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
         if (w) text(d, UIT_OVF_SMALL, lx, ty + nh + 5 * s, C_GOLD, w, maxw);
         else if (ht) text(d, UIT_OVF_SMALL, lx, ty + nh + 5 * s, on ? C_DIM : C_FAINT, ht, maxw);
         if (st->kind != UIT_OVS_INFO) control(o, d, id, rx1 - 16 * s - cw, rx1 - 16 * s, ry + rowh * 0.5f, on, w != NULL);
+        ry += rowh;
     }
+    #undef OV_STARTS
+    o->rvis = vis ? vis : 1;
     if (o->nrows > vis && o->tab != UIT_OV_TAB_AMIIBO && o->tab != UIT_OV_TAB_CONTROLS) {   // [UIT 0321] the scroll bar
-        float tx = x1 - pad * 0.5f + 6 * s, th = rowh * (float)vis, k = th / (float)o->nrows;
+        float tx = x1 - pad * 0.5f + 6 * s, th = area, k = th / (float)o->nrows;
         rect(d, tx, y, tx + 4 * s, y + th, P_LINE, 2 * s);
         rect(d, tx, y + k * (float)*rs, tx + 4 * s, y + k * (float)(*rs + vis), C_DIM, 2 * s);
     }
@@ -2605,9 +2808,11 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     float fy = y1 - foot;
     rect(d, x0 + pad, fy, x1 - pad, fy + 1, P_LINE, 0);
     float ly = fy + (foot - text_h(d, UIT_OVF_SMALL)) * 0.5f;
-    // [UIT 0270] the controller's confirm / back / reset buttons as Game > Controller > Confirm button sets them
+    // [UIT 0270] the controller's confirm / back / reset buttons as Game > Controller > Confirm button (menus) sets them
     int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
     const char *fa = uit_ov_face_label(fam, okp), *fb = uit_ov_face_label(fam, 1 - okp), *fx = uit_ov_face_label(fam, 2);
+    // [UIT 0540] the tab buttons by the pad's own names (Xbox LB / RB, PlayStation L1 / R1, Switch L / R)
+    const char *tabk = fam == UIT_PADFAM_PS ? "L1 / R1" : fam == UIT_PADFAM_NINTENDO ? "L / R" : "LB / RB";
     char keys[200];
     if (o->tab == UIT_OV_TAB_AMIIBO)
         snprintf(keys, sizeof keys, "Enter / %s  scan  \xc2\xb7  Del / %s  read the folder again  \xc2\xb7  Esc / %s  close", fa, fx, fb);
@@ -2617,7 +2822,8 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     else if (o->tab == UIT_OV_TAB_CONTROLS) snprintf(keys, sizeof keys, "Esc / %s  cancel  \xc2\xb7  Delete / %s  unbind", fb, fx);
     else if (o->pcap) snprintf(keys, sizeof keys, "Esc  cancel");   // [UIT 0455]
     else
-        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  Esc / %s  close", fa, fb);
+        // [UIT 0540] the tab keys too: with eight tabs the hint beside them no longer fits at most sizes
+        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  %s  tabs  \xc2\xb7  Esc / %s  close", fa, tabk, fb);
     float hw = text(d, UIT_OVF_SMALL, x0 + pad, ly, o->cap || o->pcap ? C_GOLD : C_FAINT, keys, 0);
     if (o->status[0] && f->now_ms - o->status_ms > 5000) o->status[0] = 0;   // a message shows for 5 s
     // [UIT 0455] while the menu waits for chosen buttons, or a new combo waits to be used, the footer says so (no timeout)

@@ -6,6 +6,16 @@ and saves them to `ultrainstincttears.cfg` in the launcher's format, so the laun
 Launcher: **Game > In-game overlay > In-game overlay: on** (default). The same group has the key, the controller
 combo, the hold time and the frame rate counter. The About tab's "In game" keys line shows the overlay key and combo.
 
+## Layout (UIT 0540)
+
+Eight tabs, in the order a player usually looks for things: **Display** (Upscaling, View, Window), **Colour**
+(Colour, HDR), **Performance** (Frame rate, Textures), **Game** (Sound, Controller, Mouse, Game), **Controls**,
+**Amiibo**, **Cheats** and **Overlay & tools** (This menu, While you play, Settings profiles, Screenshots, Benchmark,
+Diagnostics, Keys). Inside a tab the rows sit under small headings in the order of `kUitOvOrder`
+(`src/host/uit_overlay.c`), the same order as the launcher's groups; the first row shown always has its heading above
+it, so a scrolled list still says where you are. Only the placement changed: every row keeps its setting, its saved
+key and what it does. The footer names the tab buttons (LB / RB) as well.
+
 ## Opening and using it
 
 | | Keyboard and mouse | Controller |
@@ -29,10 +39,9 @@ you bound the same key to a Switch button under Game > Keyboard keys, the overla
 
 ## Controls tab (UIT 0174): controller buttons and keyboard keys
 
-Tabs: Display, Performance, Game, **Controls**, Amiibo, Cheats, Overlay. One row per Switch button (A ... D-pad Right, with what it does
+Tabs: Display, Colour, Performance, Game, **Controls**, Amiibo, Cheats, Overlay & tools. One row per Switch button (A ... D-pad Right, with what it does
 in the game), a **Controller** column (named like the connected pad: Xbox, PlayStation or Nintendo labels) and a
-**Keyboard** column. The same 32 settings as **Game > Controller buttons > (button)** and **Game > Keyboard keys >
-(button)** in the launcher, saved to the same `TOTK_PAD_*` / `TOTK_KEY_*` lines (removed for the default, `none` when
+**Keyboard** column. The same 32 settings as **Game > Controller buttons** and **Game > Keyboard keys** in the launcher, saved to the same `TOTK_PAD_*` / `TOTK_KEY_*` lines (removed for the default, `none` when
 unbound), and in effect at once.
 
 - Pick a cell (D-pad / arrows, Left / Right for the column, or hover it), then A / Enter / click: "Press a button..." or
@@ -84,7 +93,7 @@ use is an Xbox one; XInput is not loaded before that, and without it the Guide b
 
 ### Changing the buttons from the overlay (UIT 0455)
 
-Overlay tab, first two rows. **Buttons that open this menu** steps through the launcher's list (L3 + R3, Guide / PS /
+Overlay & tools tab, first two rows. **Buttons that open this menu** steps through the launcher's list (L3 + R3, Guide / PS /
 Home, L3 + R3 or Guide, Minus + Plus, Share / Capture, touchpad, keyboard only); **Choose the buttons yourself** waits
 for a press (8 s, Esc / a click / the right button cancels): hold two to four buttons together, then let go. A lone
 button is refused unless it is Guide, Share or the touchpad; A / B / X / Y and the D-pad (they move around the menu)
@@ -217,19 +226,22 @@ atomic store picked up by the reading thread, never `setenv`).
 
 | Overlay tab | Setting | cfg key | Launcher path | Why it is live |
 |---|---|---|---|---|
-| Display | AMD FSR 1 | TOTK_UPSCALER | Graphics > Image quality > Upscaler: AMD FSR 1 | present_fsr.c reads it per present (F8 already did this) |
-| Display | NVIDIA DLSS (session only) | - | Graphics > Image quality > Upscaler: NVIDIA DLSS | F10's toggle; the upscaler choice itself is read at start, so it is not saved |
-| Display | Sharpening | TOTK_FSR_SHARPNESS | Graphics > Image quality > Sharpening | constants rebuilt per present (F9) |
+| Display | AMD FSR 1 | TOTK_UPSCALER | Graphics > Upscaling > Upscaler: AMD FSR 1 | present_fsr.c reads it per present (F8 already did this) |
+| Display | NVIDIA DLSS (session only) | - | Graphics > Upscaling > Upscaler: NVIDIA DLSS | F10's toggle; the upscaler choice itself is read at start, so it is not saved |
+| Display | Sharpening | TOTK_FSR_SHARPNESS | Graphics > Upscaling > Sharpening | constants rebuilt per present (F9) |
 | Display | Fullscreen | TOTK_FULLSCREEN | Graphics > Display > Start in fullscreen | SDL window state (F11) |
 | Display | Window size (windowed only) | TOTK_WINDOW_SIZE | Graphics > Display > Window size | SDL_SetWindowSize; the swapchain follows the resize |
 | Display | Present mode | TOTK_PRESENT_MODE | Graphics > More display settings > Present mode | swapchain rebuilt before the next present |
 | Display | Triple buffering | TOTK_TRIPLE_BUFFER | Graphics > More display settings > Triple buffering | swapchain rebuilt before the next present |
+| Colour | Colour profile, Brightness, Contrast, Saturation, Gamma, Warmth (new, 0488; own tab since 0540) | TOTK_COLOR_* | Graphics > Colour | constants rebuilt per present (present_color.c); the five values only with Custom |
+| Colour | HDR output (test) (new, 0492) | TOTK_HDR | Graphics > HDR > HDR output (test) | saved; takes effect after a restart |
+| Colour | Peak brightness, Game brightness (paper white), HUD and menu brightness, Highlight hue correction (new, 0492) | TOTK_HDR_* | Graphics > HDR | constants rebuilt per present (present_hdr.c) |
 | Performance | Frame rate target (60 <-> 120) | TOTK_FPS | Performance > Frame rate > Frame rate target | fixed frame step and present clock follow; only when the run started at 60 or 120 |
 | Performance | Frame pacing hold | TOTK_INTERVAL_HOLD | Performance > Frame rate > Frame pacing hold | read at each interval decision |
 | Performance | Lowest frame rate step | TOTK_MAX_INTERVAL | Performance > Frame rate > Lowest frame rate step | read at each interval decision |
 | Performance | Frame rate in the background (new, 0303) | TOTK_BG_FPS | Performance > Frame rate > Frame rate in the background | read per present; only applies while the window is not in front |
-| Performance | Texture upload budget | TOTK_TEX_BUDGET_MB | Performance > Stutter > Textures > Texture upload budget | relaxed atomic per frame (only with Texture streaming on) |
-| Performance | Wait for nearly-ready textures | TOTK_TEX_GRACE_MS | Performance > Stutter > More texture settings > Wait for nearly-ready textures | relaxed atomic per frame (same) |
+| Performance | Texture upload budget | TOTK_TEX_BUDGET_MB | Performance > Textures > Texture upload budget | relaxed atomic per frame (only with Texture streaming on) |
+| Performance | Wait for nearly-ready textures | TOTK_TEX_GRACE_MS | Performance > More texture settings > Wait for nearly-ready textures | relaxed atomic per frame (same) |
 | Game | Volume (new) | TOTK_VOLUME | Game > Sound > Volume | gain at the audio device pull |
 | Game | Controller vibration | TOTK_RUMBLE | Game > Controller > Controller vibration | hid_feedback.c flag; on again only if it was on at start |
 | Game | Motion controls (gyro) | TOTK_GYRO | Game > Controller > Motion controls (gyro) | same |
@@ -238,33 +250,33 @@ atomic store picked up by the reading thread, never `setenv`).
 | Game | Stick outer deadzone (new, 0290) | TOTK_STICK_OUTER | Game > More controller settings > Stick outer deadzone | same |
 | Game | Trigger press point (new, 0291) | TOTK_TRIGGER_POINT | Game > More controller settings > Trigger press point | same; the overlay's controller combo uses it too |
 | Game | Mouse camera (new, 0451) | TOTK_MOUSE | Game > Mouse > Mouse camera | window thread: lets the mouse go / takes it (relative mode) and the game's next read stops / starts the mouse stick |
-| Game | Mouse sensitivity, Bow aiming sensitivity, Invert up and down (new, 0451) | TOTK_MOUSE_SENS, TOTK_MOUSE_AIM_SENS, TOTK_MOUSE_INVERT_Y | Game > Mouse > ... | the stick value of the game's next frame (overrides_input.c, under its lock); [UIT 0454] with the bow drawn, the next mouse movement's angle for the motion sensor |
+| Game | Mouse sensitivity, Bow aiming sensitivity, Invert up and down (new, 0451) | TOTK_MOUSE_SENS, TOTK_MOUSE_AIM_SENS, TOTK_MOUSE_INVERT_Y | Game > Mouse | the stick value of the game's next frame (overrides_input.c, under its lock); [UIT 0454] with the bow drawn, the next mouse movement's angle for the motion sensor |
 | Amiibo | Amiibo folder | TOTK_AMIIBO_DIR | Game > Amiibo > Amiibo folder | read each time the tab is shown |
 | Cheats | Infinite item durability, Limitless amiibo scanning, Infinite stamina, Infinite arrows | TOTK_CHEAT_* | Game > Cheats | relaxed atomic at the patched site |
-| Overlay | Buttons that open this menu (new, 0455) | TOTK_OVERLAY_PAD | Game > In-game overlay > Overlay controller combo | the window thread's own copy, changed live; saved once the new buttons were used (a trial first) |
-| Overlay | Choose the buttons yourself (new, 0455) | TOTK_OVERLAY_PAD | same | an action: hold two to four buttons, let go; the same trial |
-| Overlay | Frame rate counter | TOTK_OVERLAY_FPS | Game > In-game overlay > Frame rate counter | the overlay's own |
-| Overlay | Frame-time graph (new, 0301) | TOTK_OVERLAY_FRAMEGRAPH | Game > In-game overlay > Frame-time graph | the overlay's own |
-| Overlay | Benchmark length (new, 0302) | TOTK_BENCH_SECONDS | Game > In-game overlay > Benchmark length | read when a benchmark starts |
-| Overlay | Start benchmark (new, 0302) | - | - | as Shift+F8; Stop while one runs |
-| Overlay | Save changes to the settings file | - | - | off = this session only |
-| Overlay | Mark in log | - | - | as F7 |
-| Overlay | Capture a frame for diagnosis (new, 0157) | - | - | as Shift+F7: what every draw of the next frame read, to `diag\frame-capture-*.txt` |
-| Overlay | Take a screenshot (new, 0346) | - | - | as F12: the next frame, without the overlay, as a PNG in Pictures\Ultra Instinct Tears |
-| Overlay | Screenshot key (new, 0346) | TOTK_SCREENSHOT_KEY | Game > Screenshots > Screenshot key | the window thread's own copy, changed live; None turns the key off |
-| Overlay | Screenshot controller combo (new, 0346) | TOTK_SCREENSHOT_PAD | Game > Screenshots > Screenshot controller combo | same, checked per controller poll; never the Capture / Share button |
+| Overlay & tools | Buttons that open this menu (new, 0455) | TOTK_OVERLAY_PAD | Game > In-game overlay > Overlay controller combo | the window thread's own copy, changed live; saved once the new buttons were used (a trial first) |
+| Overlay & tools | Choose the buttons yourself (new, 0455) | TOTK_OVERLAY_PAD | same | an action: hold two to four buttons, let go; the same trial |
+| Overlay & tools | Frame rate counter | TOTK_OVERLAY_FPS | Game > In-game overlay > Frame rate counter | the overlay's own |
+| Overlay & tools | Frame-time graph (new, 0301) | TOTK_OVERLAY_FRAMEGRAPH | Game > In-game overlay > Frame-time graph | the overlay's own |
+| Overlay & tools | Benchmark length (new, 0302) | TOTK_BENCH_SECONDS | Game > Benchmark > Benchmark length | read when a benchmark starts |
+| Overlay & tools | Start benchmark (new, 0302) | - | - | as Shift+F8; Stop while one runs |
+| Overlay & tools | Save changes to the settings file | - | - | off = this session only |
+| Overlay & tools | Mark in log | - | - | as F7 |
+| Overlay & tools | Capture a frame for diagnosis (new, 0157) | - | - | as Shift+F7: what every draw of the next frame read, to `diag\frame-capture-*.txt` |
+| Overlay & tools | Take a screenshot (new, 0346) | - | - | as F12: the next frame, without the overlay, as a PNG in Pictures\Ultra Instinct Tears |
+| Overlay & tools | Screenshot key (new, 0346) | TOTK_SCREENSHOT_KEY | Game > Screenshots > Screenshot key | the window thread's own copy, changed live; None turns the key off |
+| Overlay & tools | Screenshot controller combo (new, 0346) | TOTK_SCREENSHOT_PAD | Game > Screenshots > Screenshot controller combo | same, checked per controller poll; never the Capture / Share button |
 | Game | Restart game (new, 0292; on the Game tab since 0386) | - | - | asks first; ends the game as closing the window does, then starts it again the same way (see below) |
 | Game | Quit game (new, 0292; on the Game tab since 0386) | - | - | asks first; ends the game as closing the window does |
 
 ## Quit game and Restart game (UIT 0292-0295)
 
-The Game tab's last two rows (the Overlay tab's until UIT 0386). **Quit…** / **Restart…** asks first, over the panel:
+The Game tab's last two rows (the Overlay tab's until UIT 0386, now Overlay & tools). **Quit…** / **Restart…** asks first, over the panel:
 
 - Quit: "Quit to desktop? Progress since your last save will be lost." [Cancel] [Quit]
 - Restart: "Restart the game? Progress since your last save will be lost." [Cancel] [Restart]
 
 Cancel is focused, so pressing confirm twice by mistake cancels. Controller: D-pad / stick Left / Right (or Up / Down,
-LB / RB) choose, the confirm button presses, the back button cancels (both follow Game > Controller > Confirm button
+LB / RB) choose, the confirm button presses, the back button cancels (both follow Game > Controller > Confirm button (menus)
 (menus), `TOTK_UI_CONFIRM`); a held confirm button does not press again. Keyboard: Left / Right (A / D, Tab), Enter /
 Space press, Esc / Backspace cancel. Mouse: hover, click a button; a click outside the dialog or a right click cancels;
 the wheel does nothing. Closing the overlay (F1, the combo) cancels. While it is up nothing else in the panel moves.
@@ -295,24 +307,24 @@ that uses it, so changing it in game would show a value the game is not using. T
 
 | Setting (launcher path) | Why not |
 |---|---|
-| Graphics > Image quality > Upscaler (choosing DLSS vs FSR), DLSS mode, DLSS model, Scene resolution | render targets and the DLSS feature are created at start |
-| Graphics > Resolution and shape (output resolution, aspect, HUD placement) | patched into the game's setup at start |
+| Graphics > Upscaling > Upscaler (choosing DLSS vs FSR), DLSS mode, DLSS model, Scene resolution | render targets and the DLSS feature are created at start |
+| Graphics > View and aspect ratio (output resolution, aspect, HUD placement) | patched into the game's setup at start |
 | Graphics > Detail and pop-in, texture filtering, game FXAA, display fixes, console mode, dynamic resolution | game patches / pipeline state chosen at start |
 | Performance > Frame rate target 30 <-> 60/120 | the 60 FPS game patches are applied once at start |
 | Performance > High frame rate fixes, CPU, Shaders, Textures (streaming on/off, threads, prefetch), Video memory, Texture cache, Memory copies, Loading, Saving | threads, pools, caches and code paths set up at start |
 | Game > Language, gyro axis mapping | read at start / when a controller attaches (controller buttons and keyboard keys: the Controls tab) |
 | Game > Sound > Mute all sound, audio buffer, clean sound stops; Videos | the audio device and the movie player are set up at start |
 | Mods, Advanced (troubleshooting, compatibility, developer) | read at start; changing them mid-run is unsafe or meaningless |
-| The overlay's own key and hold time | read when the window opens; change them in the launcher (the controller buttons that open it: the Overlay tab, below) |
+| The overlay's own key and hold time | read when the window opens; change them in the launcher (the controller buttons that open it: the Overlay & tools tab, below) |
 
 ## Frame-time graph, benchmark and background frame rate (UIT 0301-0303)
 
-**Frame-time graph** (Overlay tab, or Game > In-game overlay > Frame-time graph). A small graph under the FPS
+**Frame-time graph** (Overlay & tools tab, or Game > In-game overlay > Frame-time graph). A small graph under the FPS
 counter with the last 3 seconds of frame times. The line marks 16.7 ms (60 FPS); bars above it are gold, bars over
 33.3 ms (the stutters you feel) are red.
 
-**Benchmark** (Overlay tab > Start benchmark, or Shift+F8 while playing; the same again stops it early). It records
-every frame for Game > In-game overlay > Benchmark length (10-300 s, default 60). While it runs a small
+**Benchmark** (Overlay & tools tab, Start benchmark, or Shift+F8 while playing; the same again stops it early). It records
+every frame for Game > Benchmark > Benchmark length (10-300 s, default 60). While it runs a small
 "Benchmarking N s" line sits in the top right corner; at the end the result shows there for a few seconds (average FPS, 1%
 and 0.1% lows, and where it was saved). The report goes to `benchmarks\<date>-<time>.txt` next to `UltraInstinctTears.exe`: average, 1%
 and 0.1% lows, min / max, percentiles, frames over 16.7 and 33.3 ms, the build, the GPU and the settings in effect.
@@ -334,7 +346,7 @@ The game does not read controllers while it is in the background, so input meant
 ## Screenshots (UIT 0346)
 
 F12 (Game > Screenshots > Screenshot key), the controller combo if you set one (Game > Screenshots > Screenshot
-controller combo, none by default), or **Take a screenshot** on the Overlay tab saves the next presented frame at the
+controller combo, none by default), or **Take a screenshot** on the Overlay & tools tab saves the next presented frame at the
 window's full size as `Pictures\Ultra Instinct Tears\UIT-<date>-<time>.png`. It's the picture you see, without the
 letterbox bars and without the overlay. The image is copied out after the frame is drawn and encoded and written on
 its own thread, one file at a time, so the game never waits on the disk. A short note in the corner says where it

@@ -96,6 +96,8 @@ def runin(r, *a, wrap=None):
     return subprocess.run(cmd, capture_output=True, text=True, cwd=t)
 def lastlog(r):
     return sorted((r / 'logs').glob('update-*.log'))[-1].read_text()
+def alllogs(r):   # a handoff: the parent updater and the package's updater can each open logs/update-<second>.log; across a second boundary they are two files
+    return ''.join(p.read_text(errors='replace') for p in sorted((r / 'logs').glob('update-*.log')))
 # 1. the progress file is locked for the whole install (os.replace onto it always raises PermissionError, like
 #    "[WinError 5] Access is denied" while a reader holds it without FILE_SHARE_DELETE): the update still completes
 LOCK = ("import os,sys,runpy\nreal=os.replace\ncount=[0]\n"
@@ -390,7 +392,7 @@ check((r5b / 'UltraInstinctTears.exe').read_text() == 'old exe' and (r5b / 'src/
 newer = dict(p2, **{'tools/update.py': (HERE / 'tools/update.py').read_text() + '\n# a newer updater\n'}); pkg(dl / 'UltraInstinctTears-src-p11.zip', newer)
 r6 = fresh('handoff-light'); prog1.unlink(missing_ok=True)
 r = runin(r6, 'install', str(dl / 'UltraInstinctTears-src-p11.zip'), '--progress', str(prog1), '--light')
-check(r.returncode == 0 and 'handed over' in lastlog(r6) and not kept(r6), 'handoff without a backup: the newer updater keeps no backup')
+check(r.returncode == 0 and 'handed over' in alllogs(r6) and not kept(r6), 'handoff without a backup: the newer updater keeps no backup')
 r6b = fresh('handoff-full'); prog1.unlink(missing_ok=True)
 r = runin(r6b, 'install', str(dl / 'UltraInstinctTears-src-p11.zip'), '--progress', str(prog1))
 check(r.returncode == 0 and len(kept(r6b)) == 1 and 'Backing up your game' in plan_of(prog1), 'handoff with a backup: the newer updater makes it')
@@ -398,7 +400,7 @@ older = (HERE / 'tools/update.py').read_text().replace('--backup', '--bkp')   # 
 pkg(dl / 'UltraInstinctTears-src-p12.zip', dict(p2, **{'tools/update.py': older + '\n# older\n'}))
 r7 = fresh('handoff-old'); prog1.unlink(missing_ok=True)
 r = runin(r7, 'install', str(dl / 'UltraInstinctTears-src-p12.zip'), '--progress', str(prog1))
-check(r.returncode == 0 and 'handed over' in lastlog(r7) and json.loads(prog1.read_text())['state'] == 'done',
+check(r.returncode == 0 and 'handed over' in alllogs(r7) and json.loads(prog1.read_text())['state'] == 'done',
       'handoff to an updater without --backup: the option is not passed on, the update still installs')
 shutil.rmtree(t)
 print('all ok' if ok else 'FAILURES'); sys.exit(0 if ok else 1)

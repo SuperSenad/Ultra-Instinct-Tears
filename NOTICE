@@ -1,0 +1,41 @@
+Ultra Instinct Tears: third-party code
+======================================
+
+This project is licensed as described in LICENSE. Parts of it come from the projects below, under their own
+licenses, whose notices are kept with the code.
+
+totk-pc-recomp (MIT License, Copyright (c) 2026 Valiantsin Dzerakh)
+  https://github.com/valentderah/totk-pc-recomp, commit 889da4e
+  - tools/lifter/jt_symbolic.py: the static jump-table resolver (from recomp/jumptables.py), adapted.
+  - tools/lifter/vlocals.py and the RT_VLOCALS part of src/runtime/simd.h: V registers in C locals (from
+    recomp/vlocals.py and runtime/simd.h), adapted.
+  - src/gfx/vkb_ubov.h and its use in src/gfx/backend_vk.c and vkb_draw.c: uniform updates inside a render pass
+    kept as overlays and copied at the next pass end (after runtime/vk_exec_draw.c TOTK_UB_OVERLAY and
+    TOTK_UB_OVERLAY_OUT, and the flush in runtime/vk_exec.c), written anew for several recording threads.
+  - Ideas without copied code: the callee-saved registers kept across calls (UIT 0512) and dynamic resolution on
+    by default (UIT 0514).
+  Full license text: tools/lifter/LICENSE-totk-pc-recomp
+
+hactool (ISC License, Copyright (c) 2018 SciresM) and what it bundles
+  https://github.com/SciresM/hactool, commit 1d64a83, in third_party/hactool; built by tools/build_hactool.py and run by
+  tools/game_package.py (the installer's route from the player's own base game NSP/XCI, update NSP and prod.keys).
+  - mbed TLS 2.6.1 (Apache-2.0), cJSON (MIT), LZ4 (BSD 2-Clause) and ConvertUTF (Unicode, Inc. notice) come with it.
+  - tools/hactool/*.patch: from totk-pc-recomp (MIT, Copyright (c) 2026 Valiantsin Dzerakh) and, through it, MacNativeGames
+    (MIT, Copyright (c) 2026 MacNativeGames contributors).
+  Full license texts: third_party/licenses/hactool.txt, third_party/hactool/LICENSE, third_party/hactool/mbedtls/apache-2.0.txt
+
+tools/game_package.py and tools/build_hactool.py (UIT 0531): adapted from totk-pc-recomp (MIT, Copyright (c) 2026
+  Valiantsin Dzerakh: tools/extract.py merge_update_romfs, installer/steps.py key and input checks, tools/build_hactool.py)
+  and MacNativeGames (MIT, Copyright (c) 2026 MacNativeGames contributors: games/totk/scripts/extract_exefs.py and
+  extract_update_romfs.py at b75be8c: package tables, tickets, NCA header fields, hactool_prod_keys, copy_range).
+  Full license texts: third_party/licenses/valentderah-totk-recomp.txt, third_party/licenses/MacNativeGames.txt
+
+LAS Recomp (MIT License, Copyright (c) 2026 Peiikai)
+  - The lifter in tools/lifter is derived from it.
+  Full license text: tools/lifter/LICENSE-LASRecomp
+
+The save editor's notices are in NOTICE-savegame-editor.md.
+
+RecompLauncher's recomplauncher.json schema (GPL-3.0, https://github.com/elripalda/RecompLauncher, docs/recomplauncher.schema.json at
+  commit e27905f): tools/recomplauncher.schema.json is that file, unchanged. tools/check_recomplauncher.py checks recomplauncher.json
+  against it. Its docs (docs/DEVELOPERS.md, docs/ADD-SUPPORT.md) describe the format; no code of RecompLauncher is used.

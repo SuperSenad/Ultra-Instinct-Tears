@@ -40,7 +40,15 @@ int main(int argc, char **argv) {
 
     LiftFeatures none = parse_lift_features("");                 // a build lifted before 0070
     CHECK(!none.known);
-    CHECK(has(lift_unavailable(*q, none), "run tools/setup.py again"));
+    CHECK(has(lift_unavailable(*q, none), "About > Rebuild the game") && !has(lift_unavailable(*q, none), "setup.py"));
+    {   // [UIT 0466] the scan's own note, as the launcher shows it: the launcher's path, no "(s)"
+        LiftFeatures g = parse_lift_features("build=x\nshadow=0\nshadow_note=1 strict and 2 looser candidate(s); none confirmed "
+                                             "(play about a minute outdoors, close the game, run tools/setup.py again)\n");
+        mini::string t = lift_unavailable(*sh, g);
+        CHECK(has(t, "2 looser candidates;") && has(t, "then use About > Rebuild the game") && !has(t, "(s)") && !has(t, "setup.py"));
+        LiftFeatures g1 = parse_lift_features("build=x\nshadow=0\nshadow_note=0 strict and 1 looser candidate(s)\n");
+        CHECK(has(lift_unavailable(*sh, g1), "1 looser candidate") && !has(lift_unavailable(*sh, g1), "candidates"));
+    }
     CHECK(lift_unavailable(*fx, none).empty());
 
     LiftFeatures f = parse_lift_features("# scan\r\nbuild=277178b7dba1b6d4\r\nquality=1\r\nfxaa=0\r\n"
@@ -50,7 +58,7 @@ int main(int argc, char **argv) {
     CHECK(lift_unavailable(*q, f).empty());
     CHECK(has(lift_unavailable(*l, f), "build id differs"));
     mini::string s = lift_unavailable(*sh, f);
-    CHECK(has(s, "3 possible places") && has(s, "Advanced > Troubleshooting > Shadow-size check"));
+    CHECK(has(s, "3 possible places") && has(s, "shadow-size check runs by itself"));
 
     LiftFeatures g = parse_lift_features("build=x\nshadow=0\nshadow_probes=0\n");
     CHECK(has(lift_unavailable(*sh, g), "the game code was not found"));

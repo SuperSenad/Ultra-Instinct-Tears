@@ -34,9 +34,13 @@
 #include "host.h"
 #include "overlay_share.h"
 #include "uit_live.h"
+#include "mouse_direct.h"   // [UIT 0510]
 #include "uit_overlay.h"
 #include "../vk/dlss.h"
+#include "uit_fov.h"   // [UIT 0482]
 #include "../vk/present.h"
+#include "../vk/present_color.h"   // [UIT 0488]
+#include "../vk/present_hdr.h"   // [UIT 0492]
 #include "../gfx/vkb_capture.h"   // [UIT 0157] Overlay > Capture a frame for diagnosis
 #include "../gfx/uit_frametime.h"   // [UIT 0301] the graph, [UIT 0303] the background cap
 #include "bench_live.h"   // [UIT 0302]
@@ -83,6 +87,13 @@ static int win_size_choice(int i, int *w, int *h) {
     return sscanf(v, "%dx%d", w, h) == 2;
 }
 
+// [UIT 0492] Graphics > HDR > HDR output (test): the next start's choice (-1 until read: this run's)
+static _Atomic int g_hdr_next = -1;
+static int hdr_next(void) {
+    int v = atomic_load(&g_hdr_next);
+    return v < 0 ? uit_hdr_wanted() : v;
+}
+
 static double hk_get(int id) {
     int b, started, a;
     double g;
@@ -90,6 +101,18 @@ static double hk_get(int id) {
     case OV_FSR: return vkp_fsr_wanted();
     case OV_DLSS: return dlss_active();
     case OV_SHARP: return vkp_fsr_sharpness();
+    case OV_DLSS_SHARP: return vkb_dl_sharpness();
+    case OV_COLOR: return vkp_color_preset();   // the choices are in UIT_COLOR_PRESETS' order
+    case OV_HDR: return hdr_next();   // [UIT 0492] what the next start uses
+    case OV_HDR_PEAK: case OV_HDR_GAME: case OV_HDR_UI: case OV_HDR_HUE: return uit_hdr_value(id - OV_HDR_PEAK);
+    case OV_COLOR_B: case OV_COLOR_C: case OV_COLOR_S: case OV_COLOR_G: case OV_COLOR_W: return vkp_color_value(id - OV_COLOR_B);
+    case OV_FOV: {   // the choice whose percent is in use (the game's own for any other)
+        char v[16];
+        int pct = uit_fov_get();
+        for (int i = 0; uit_ov_choice(&kUitOvSettings[OV_FOV], i, v, sizeof v, NULL, 0); i++)
+            if (uit_fov_parse(v) == pct) return i;
+        return 0;
+    }
     case OV_FULLSCREEN: return is_fullscreen();
     case OV_WINSIZE: {
         int w = 0, h = 0, cw, ch;
@@ -125,6 +148,7 @@ static double hk_get(int id) {
     case OV_STICKOUT: return uit_stick_deadzone(2);
     case OV_TRIGPT: return uit_trigger_point();
     case OV_MOUSE: return uit_mouse_on();   // [UIT 0451]
+    case OV_MMODE: return uit_mouse_direct() ? 0 : 1;   // [UIT 0510]
     case OV_MSENS: return uit_mouse_sens();
     case OV_MAIMSENS: g = uit_mouse_aim_sens(); return g > 0 ? g : kUitOvSettings[OV_MAIMSENS].min - 1;
     case OV_MINVERT: return uit_mouse_invert();
@@ -144,6 +168,16 @@ static void hk_set(int id, double v) {
     case OV_FSR: vkp_fsr_set(on); break;
     case OV_DLSS: if (dlss_active() != on) dlss_toggle(); break;
     case OV_SHARP: vkp_fsr_set_sharpness((float)v); break;
+    case OV_DLSS_SHARP: vkb_dl_set_sharpness((float)v); break;
+    case OV_COLOR: vkp_color_set_preset(i); break;
+    case OV_COLOR_B: case OV_COLOR_C: case OV_COLOR_S: case OV_COLOR_G: case OV_COLOR_W: vkp_color_set_value(id - OV_COLOR_B, v); break;
+    case OV_HDR: atomic_store(&g_hdr_next, on); break;   // saved to the settings file; on at the next start
+    case OV_HDR_PEAK: case OV_HDR_GAME: case OV_HDR_UI: case OV_HDR_HUE: uit_hdr_set_value(id - OV_HDR_PEAK, v); break;
+    case OV_FOV: {
+        char c[16];
+        if (uit_ov_choice(&kUitOvSettings[OV_FOV], i, c, sizeof c, NULL, 0)) uit_fov_set(uit_fov_parse(c));
+        break;
+    }
     case OV_FULLSCREEN: if (is_fullscreen() != on && fullscreen_cb) fullscreen_cb(); break;
     case OV_WINSIZE: {
         int w, h;
@@ -171,6 +205,7 @@ static void hk_set(int id, double v) {
     case OV_STICKOUT: uit_set_stick_deadzone(2, i); break;
     case OV_TRIGPT: uit_set_trigger_point(i); break;
     case OV_MOUSE: uit_set_mouse_on(on); break;   // [UIT 0451]
+    case OV_MMODE: uit_set_mouse_direct(i == 0); break;   // [UIT 0510]
     case OV_MSENS: uit_set_mouse_sens(v); break;
     case OV_MAIMSENS: uit_set_mouse_aim_sens(v < kUitOvSettings[OV_MAIMSENS].min ? -1 : v); break;
     case OV_MINVERT: uit_set_mouse_invert(on); break;
@@ -190,14 +225,18 @@ static void hk_set(int id, double v) {
 
 // NULL: the setting can change now; otherwise why not (shown in gold under its name)
 static const char *hk_why(int id) {
+    if (id >= OV_HDR_PEAK && id <= OV_HDR_HUE && !uit_hdr_on())   // [UIT 0492]
+        return uit_hdr_wanted() ? "Applies on a display with HDR turned on (this one reports none)" : "Applies after a restart with HDR output on";
     int b, started;
     double g;
     switch (id) {
     case OV_SHARP: return vkp_fsr_wanted() ? NULL : "Applies with AMD FSR 1 on";
+    case OV_DLSS_SHARP: return dlss_active() ? NULL : "Applies with NVIDIA DLSS on";
+    case OV_FOV: return uit_fov_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     case OV_WINSIZE: return is_fullscreen() ? "Leave fullscreen to change the window size" : NULL;
     case OV_FPS: return totk_fps_start() > 30 ? NULL : "This run started at 30 FPS: pick 60 or 120 in the launcher (Performance > Frame rate)";
     case OV_HOLD: case OV_MAXIV: return totk_fps_start() > 30 ? NULL : "Applies at 60 or 120 FPS";
-    case OV_TEXBUD: case OV_TEXGRACE: return vkb_tex_live(&b, &g) ? NULL : "Texture streaming was off at start (Performance > Stutter > Textures > Texture streaming)";
+    case OV_TEXBUD: case OV_TEXGRACE: return vkb_tex_live(&b, &g) ? NULL : "Texture streaming was off at start (Performance > Textures > Texture streaming)";
     case OV_RUMBLE: runtime_hid_feedback_on("rumble", &started);
         return started ? NULL : "Off when the game started: turn it on in the launcher (Game > Controller)";
     case OV_GYRO: runtime_hid_feedback_on("gyro", &started);
@@ -205,6 +244,9 @@ static const char *hk_why(int id) {
     case OV_GYRODZ: runtime_hid_feedback_on("gyro", &started);
         return started && runtime_hid_feedback_on("gyro", NULL) ? NULL : "Applies with motion controls on";
     case OV_MSENS: case OV_MAIMSENS: case OV_MINVERT: return uit_mouse_on() ? NULL : "Applies with the mouse camera on";   // [UIT 0451]
+    case OV_MMODE:   // [UIT 0510]
+        return !uit_mouse_on() ? "Applies with the mouse camera on"
+             : uit_md_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     case OV_CHEAT_DUR: return uit_cheat_durability_available() ? NULL : "Not in this build: the game code it patches was not found";
     case OV_CHEAT_AMIIBO: return uit_cheat_amiibo_available() ? NULL : "Not in this build: the game code it patches was not found";
     case OV_CHEAT_STAMINA: return uit_cheat_stamina_available() ? NULL : "Not in this build: the game code it patches was not found";
@@ -213,9 +255,20 @@ static const char *hk_why(int id) {
     }
 }
 
-static int hk_shown(int id) { return id != OV_DLSS || dlss_available(); }
+static int hk_shown(int id) {
+    if (id >= OV_HDR_PEAK && id <= OV_HDR_HUE) return uit_hdr_wanted() || hdr_next();   // [UIT 0492] with HDR output asked for
+    if (id >= OV_COLOR_B && id <= OV_COLOR_W) return vkp_color_preset() == UIT_COLOR_CUSTOM;   // [UIT 0488] Custom's values
+    return (id != OV_DLSS && id != OV_DLSS_SHARP) || dlss_available();
+}
 
 static const char *hk_text(int id, double v, char *buf, size_t n) {
+    if (id == OV_HDR) {   // [UIT 0492] the setting is the next start's; say what this run does
+        int next = v >= 0.5;
+        if (next != uit_hdr_wanted()) snprintf(buf, n, "%s (after a restart)", next ? "On" : "Off");
+        else if (next && !uit_hdr_on()) snprintf(buf, n, "On (no HDR display: SDR)");
+        else snprintf(buf, n, "%s", next ? "On" : "Off");
+        return buf;
+    }
     if (id == OV_PRESENT && (int)v == 0) { snprintf(buf, n, "Automatic (now %s)", vkp_present_mode_name()); return buf; }
     if (id == OV_WINSIZE && is_fullscreen()) { snprintf(buf, n, "Fullscreen"); return buf; }
     if (id == OV_WINSIZE && v < 0) {
@@ -768,7 +821,7 @@ void uit_overlay_init(SDL_Window *w, void (*fullscreen)(void), void (*mark)(void
     ov.shot_combo = uit_shot_pad();   // [UIT 0346]
     if (uit_shot_key() && uit_shot_key() == (int)hotkey)
         fprintf(stderr, "[overlay] the screenshot key is the overlay key too (%s): it opens the overlay\n", hotkey_name);
-    // [UIT 0270] Game > Controller > Confirm button: game = the right face button confirms in the overlay too
+    // [UIT 0270] Game > Controller > Confirm button (menus): game = the right face button confirms in the overlay too
     e = getenv("TOTK_UI_CONFIRM");
     ov.confirm_game = e && !strcmp(e, "game");
     uit_ov_set_binds(&ov, uit_input_binds());   // window_sdl.c's input_map_init ran first
@@ -947,7 +1000,7 @@ uint32_t uit_overlay_pad(SDL_Gamepad *pad) {
             if (phys & 1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN || (ly > 20000 && ay > ax)) nav |= OVNAV_DOWN;
             if (phys & 1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT || (lx < -20000 && ax >= ay)) nav |= OVNAV_LEFT;
             if (phys & 1u << SDL_GAMEPAD_BUTTON_DPAD_RIGHT || (lx > 20000 && ax >= ay)) nav |= OVNAV_RIGHT;
-            // [UIT 0270] by position, as Game > Controller > Confirm button (TOTK_UI_CONFIRM) says (the launcher's own)
+            // [UIT 0270] by position, as Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM) says (the launcher's own)
             nav |= uit_ov_face_nav(phys, ov.confirm_game);
             if (phys & 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) nav |= OVNAV_TABL;
             if (phys & 1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) nav |= OVNAV_TABR;
@@ -992,14 +1045,24 @@ int uit_overlay_busy(void) { return enabled && (ov.open || ov.kb.active || ov.cs
 int uit_overlay_wait_ms(int idle_ms) { return uit_overlay_busy() ? 16 : idle_ms; }
 
 // ---------------------------------------------------------------- drawing
+/* [UIT 0486] Under the FPS counter, as totk-pc-recomp's overlay: the milliseconds per frame the game was held up by a
+   shader compile (on the drawing thread, or waiting for a background one) and the draws left out while their shader
+   compiled (Performance > Shaders > Asynchronous shaders), over the last half second. */
+extern uint64_t vkb_shader_load_ns;
+uint64_t vkb_shader_skipped_total(void);
+static char stall_text[96];
 static void fps_update(uint64_t now) {
-    static uint64_t t0, f0;
-    uint64_t f = vkp_frames();
-    if (!t0) { t0 = now; f0 = f; return; }
+    static uint64_t t0, f0, w0, s0;
+    uint64_t f = vkp_frames(), w = __atomic_load_n(&vkb_shader_load_ns, __ATOMIC_RELAXED), sk = vkb_shader_skipped_total();
+    if (!t0) { t0 = now; f0 = f; w0 = w; s0 = sk; return; }
     if (now - t0 < 500) return;
     fps = (double)(f - f0) * 1000.0 / (double)(now - t0);
+    double ms = f > f0 ? (double)(w - w0) / 1e6 / (double)(f - f0) : (double)(w - w0) / 1e6;
+    snprintf(stall_text, sizeof stall_text, "Shader waits %.2f ms/frame \xc2\xb7 %llu left out", ms, (unsigned long long)(sk - s0));
     t0 = now;
     f0 = f;
+    w0 = w;
+    s0 = sk;
 }
 
 // [UIT 0301] the frame-time graph: the game thread records only while it is on; the last ~3 s are copied 10 times a
@@ -1087,7 +1150,7 @@ void uit_overlay_frame(void) {
     }
     const char *padw = ov.combo || ov.combo2 ? uit_ov_pad_name(&ov) : "";   // [UIT 0455] follows the choice and the controller's kind
     UitOvFrame f = {(float)pw, (float)ph, now, fps, hotkey_name, padw ? padw : combo_name, graph_ms, graph_n, bench, bench2,
-                    uit_shot_key() ? SDL_GetScancodeName((SDL_Scancode)uit_shot_key()) : NULL};
+                    uit_shot_key() ? SDL_GetScancodeName((SDL_Scancode)uit_shot_key()) : NULL, stall_text[0] ? stall_text : NULL};
     int n = uit_ov_build(&ov, &atlas, &f, build_q, UIT_OV_MAX_QUADS);
     if (ov.kb.active) kb_ime_area();
     if (!n && !old) { hide(); return; }

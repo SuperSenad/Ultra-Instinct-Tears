@@ -15,14 +15,11 @@ def check(c, what):
     print(('ok   ' if c else 'FAIL ') + what)
     if not c: fails.append(what)
 
-ini = (HERE / 'launcher/settings.ini').read_text(errors='replace').replace('\r\n', '\n')
-for k in KEYS:
-    a = ini.index(f'[{k}]\n'); sec = ini[a:ini.index('\n\n', a)]
-    f = dict(l.split(' = ', 1) for l in sec.splitlines()[1:] if ' = ' in l)
-    check(f.get('default') == 'on' and f.get('on') == '1' and f.get('off') == '0' and f.get('rebuild') == 'yes', f'settings.ini {k}: default on, On 1, Off 0, rebuild')
-    check('stays off' not in sec and 'Full path: Performance > CPU+ > ' + f.get('name', '?') in sec, f'settings.ini {k}: text says on by default, full path')
-    if k == 'TOTK_LIFT_ABI_FLAGS':
-        check(f.get('needs') == 'TOTK_LIFT_REGCACHE_FLAGS=1', 'settings.ini: 0462 still needs Flags from the compared values')
+# [UIT 0513] the launcher no longer shows them: launcher/fixed-settings.ini gives both On for every install
+import uit_defaults  # noqa: E402
+fx = uit_defaults.fixed()
+for k in KEYS + ('TOTK_LIFT_REGCACHE_FLAGS',):
+    check(fx.get(k) == '1' and k not in uit_defaults.load(), f'fixed-settings.ini {k}: 1, and not in settings.ini')
 
 saved = {k: os.environ.pop(k, None) for k in KEYS}
 t = pathlib.Path(tempfile.mkdtemp(prefix='uit-0462-'))
@@ -33,7 +30,7 @@ try:
     o = setup.lift_options()
     check(all(o.get(k) == '1' for k in KEYS), f'new install: both on ({[o.get(k) for k in KEYS]})')
     for k in KEYS:
-        for text, want, what in (('TOTK_FPS=60\n', '1', 'never set'), (f'{k}=-\n', '1', '"-"'), (f'{k}=1\n', '1', 'On'), (f'{k}=0\n', '0', "the player's Off")):
+        for text, want, what in (('TOTK_FPS=60\n', '1', 'never set'), (f'{k}=-\n', '1', '"-"'), (f'{k}=1\n', '1', 'On'), (f'{k}=0\n', '1', "an older file's Off (ignored: fixed)")):
             cfg.write_text(text)
             got = setup.lift_options().get(k)
             check(got == want, f'{k}: settings file {what}: {got!r}')
@@ -41,7 +38,8 @@ try:
     os.environ['TOTK_LIFT_ABI_FLAGS'] = '0'
     check(setup.lift_options().get('TOTK_LIFT_ABI_FLAGS') == '0', "the environment's 0 wins over the default")
     del os.environ['TOTK_LIFT_ABI_FLAGS']
-    check(setup.lift_options().get('TOTK_LIFT_REGCACHE_FLAGS') is None, 'Flags from the compared values is not switched on by this')
+    # [UIT 0511] since test build 11 the register cache and its flags are on by default too (settings.ini)
+    check(setup.lift_options().get('TOTK_LIFT_REGCACHE_FLAGS') == '1', 'Flags from the compared values is on by default (UIT 0511)')
 finally:
     setup.ROOT = root
     for k, v in saved.items():

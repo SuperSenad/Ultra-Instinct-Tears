@@ -13,4 +13,5 @@ void vkp_fsr_sharpness_next(void);   // F9: 0, 0.25, 0.5, 1, 2 stops
 // SAMPLED) into dst's rectangle (dx, dy, dw, dh; dst in TRANSFER_DST_OPTIMAL) and leaves both layouts as they were.
 // The caller's submit must wait for src's write at the COMPUTE_SHADER stage too, and must wait for the submit's
 // fence before the next call (the work of one call is reused by the next). 0 = nothing recorded (no FSR: blit).
-int vkp_fsr_record(VkCommandBuffer cb, VkImage src, const int crop[4], VkImage dst, int dx, int dy, int dw, int dh);
+// [UIT 0488] src_fmt: src's format (the game frame's B8G8R8A8_UNORM, or the colour adjustment's R8G8B8A8_UNORM)
+int vkp_fsr_record(VkCommandBuffer cb, VkImage src, VkFormat src_fmt, const int crop[4], VkImage dst, int dx, int dy, int dw, int dh);

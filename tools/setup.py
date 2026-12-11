@@ -31,7 +31,8 @@ Speed (the game is CPU-bound; these change only how the C is compiled, nothing i
   --pgo-profile   step 1 of profile-guided optimization: builds a profiling UltraInstinctTears.exe (slower while it
                   counts). Play 10+ minutes the way you normally do (exploring, fights, Ultrahand, the sky, a cave);
                   the counts are saved to build\\pgo\\*.profraw every 30 s and when the game closes.
-  --pgo           step 2: merges build\\pgo\\*.profraw into build\\pgo\\uit.profdata and builds the fast exe with it
+  --pgo           step 3: merges build\\pgo\\*.profraw into build\\pgo\\uit.profdata and builds the fast exe with it
+                  (only sessions saved by the profiling build of the code built now; older ones go to build\\pgo\\older)
                   (later runs keep using it; --no-pgo goes back to a normal build). The two LLVM files PGO needs
                   (the profile runtime and llvm-profdata, MSYS2 CLANG64 23.1.3, pinned SHA-256) are downloaded once.
   --pgo-guide     prints where you are in the three PGO steps and what to do next (builds nothing)
@@ -63,6 +64,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import toolchain  # noqa: E402
 import public_tree  # noqa: E402
 import version  # noqa: E402
+import fsutil  # noqa: E402   [UIT 0496]
 import warm_shaders  # noqa: E402
 
 DATA = ROOT / 'data'
@@ -293,7 +295,7 @@ def fetch_pinned(name, size, digest, url, what):
         if part.stat().st_size != size or sha256(part) != digest:
             part.unlink(missing_ok=True)
             raise Fail(f'{name} from {url} does not have the expected SHA-256 {digest}')
-        part.replace(path)
+        fsutil.replace_retry(part, path)
     return path
 
 
@@ -308,7 +310,7 @@ def install_deps(home):
         say(f'Build tools are missing; downloading {name} once.')
         partial = archive.with_suffix(archive.suffix + '.part')
         download(url, partial)
-        partial.replace(archive)
+        fsutil.replace_retry(partial, archive)
     say(f'  installing tools in {home / "deps"}')
     try:
         with zipfile.ZipFile(archive) as zf:
@@ -388,7 +390,7 @@ def ensure_pgo_tools(home):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     with tf.extractfile(info) as src, open(dst.with_name(dst.name + '.part'), 'wb') as out:
                         shutil.copyfileobj(src, out)
-                    dst.with_name(dst.name + '.part').replace(dst)
+                    fsutil.replace_retry(dst.with_name(dst.name + '.part'), dst)
                     want.discard(info.name)
         if want:
             raise Fail(f'{name} did not contain {", ".join(sorted(want))}')
@@ -468,10 +470,74 @@ def resolve_speed(state, flags):
     return speed, notes
 
 
-def pgo_state(state, home=ROOT):
-    """[UIT 0149] (step, saved sessions) for the launcher: 'normal', 'profiling' or 'fast', as pgo_guide reads it."""
+def plural(n, one, many=None):
+    """'1 play session', '2 play sessions' (no '(s)')."""
+    return f'{n} {one if n == 1 else (many or one + "s")}'
+
+
+def pgo_code_key(state, home=ROOT):
+    """[UIT 0466] What the PGO counts are about: the translated game code (the lift stamp), the port's version and its
+    own C sources. Counts recorded with one key do not describe a build with another."""
+    v, commit = version.current()
+    src = [p for p in (home / 'src').rglob('*') if p.suffix in ('.c', '.h', '.cpp', '.inc') and p.is_file()] \
+        if (home / 'src').is_dir() else []
+    h = hashlib.sha256()
+    for p in sorted(src):
+        h.update(str(p.relative_to(home)).encode() + b'\0' + p.read_bytes())
+    return hashlib.sha256(f'{state.get("lift")}|{v}|{commit}|{h.hexdigest()}'.encode()).hexdigest()[:16]
+
+
+def pgo_note_build(state, key):
+    """[UIT 0466] After a compile that finished: the build's code key, and for a profiling build the key its play
+    sessions belong to and when it was made (sessions saved before that are from an earlier profiling build)."""
+    state['build-key'] = key
+    if SPEED.get('pgo') == 'gen' and (state.get('pgo-gen-key') != key or not state.get('pgo-gen-at')):
+        state['pgo-gen-key'], state['pgo-gen-at'] = key, time.time()
+
+
+def pgo_sessions(state, home=ROOT):
+    """[UIT 0466] build\\pgo\\*.profraw split into (current, stale): current ones were saved by the profiling build of
+    the code that is built now. Without a record (sessions from before this check), only a profiling build that is
+    installed now can have saved them, and only after its exe was made."""
     pgo = home / 'build/pgo'
-    raws = len(list(pgo.glob('*.profraw'))) if pgo.is_dir() else 0
+    raws = sorted(pgo.glob('*.profraw')) if pgo.is_dir() else []
+    gen_key, cur = state.get('pgo-gen-key'), state.get('build-key')
+    if gen_key:
+        since = float(state.get('pgo-gen-at') or 0) - 2
+        ok = (lambda r: r.stat().st_mtime >= since) if gen_key == cur else (lambda r: False)
+    else:
+        exe = home / GAME_EXE
+        mode = (state.get('speed') or {}).get('pgo', 'off')
+        since = exe.stat().st_mtime - 2 if exe.is_file() else None
+        ok = (lambda r: r.stat().st_mtime >= since) if mode == 'gen' and since is not None else (lambda r: False)
+    cur_l, stale = [], []
+    for r in raws:
+        try:
+            (cur_l if ok(r) else stale).append(r)
+        except OSError:
+            stale.append(r)
+    return cur_l, stale
+
+
+def pgo_set_aside(stale, home=ROOT):
+    """[UIT 0466] Stale sessions go to build\\pgo\\older\\ (kept, never merged); one that cannot be moved is just left
+    out. Returns how many were moved."""
+    moved = 0
+    for r in stale:
+        try:
+            dst = home / 'build/pgo/older'
+            dst.mkdir(parents=True, exist_ok=True)
+            os.replace(r, dst / r.name)
+            moved += 1
+        except OSError:
+            pass
+    return moved
+
+
+def pgo_state(state, home=ROOT):
+    """[UIT 0149] (step, saved sessions) for the launcher: 'normal', 'profiling' or 'fast', as pgo_guide reads it.
+    [UIT 0466] Only sessions of the current build count."""
+    raws = len(pgo_sessions(state, home)[0])
     mode = (state.get('speed') or {}).get('pgo', 'off')
     prof = state.get('pgo-profile')
     if mode == 'gen':
@@ -481,33 +547,42 @@ def pgo_state(state, home=ROOT):
     return 'normal', raws
 
 
-def pgo_guide(state, home=ROOT):
-    """[UIT] --pgo-guide: the three steps of profile-guided optimization in plain words, and which one is next."""
-    pgo = home / 'build/pgo'
-    raws = sorted(pgo.glob('*.profraw')) if pgo.is_dir() else []
+def pgo_guide(state, home=ROOT, commands=True):
+    """[UIT] --pgo-guide: the three steps of profile-guided optimization in plain words, and which one is next.
+    [UIT 0466] One paragraph per line (the launcher wraps them to its dialog; a terminal wraps them too), the steps named
+    as the launcher's buttons; commands=False (the launcher) leaves out the command lines."""
+    cur, stale = pgo_sessions(state, home)
     mode = (state.get('speed') or {}).get('pgo', 'off')
     prof = state.get('pgo-profile')
     have_prof = bool(prof) and (home / prof).is_file()
-    lines = ['Profile-guided optimization (PGO): the compiler learns from your own play which code paths are hot and',
-             'lays the game code out for them. Three steps, about 15-20 minutes of play plus two builds:',
-             '  1. Profiling build:   py -3 tools\\setup.py --pgo-profile',
-             '     (builds a slower exe that counts what runs; this compiles all of the game\'s C again)',
-             '  2. Play 10+ minutes the way you normally do: explore, a fight, Ultrahand, the sky, a cave, a town.',
-             '     Then close the game normally (the counts are saved every 30 s and at exit to build\\pgo\\).',
-             '  3. Fast build:        py -3 tools\\setup.py --pgo',
-             '     (merges the counts and builds the fast exe; later setup runs keep using it, --no-pgo goes back)',
-             'You can repeat step 2 more than once before step 3; every session adds its counts.',
+    lines = ['Faster game code (PGO) learns from your own play which parts of the game\'s code matter most, and builds '
+             'the game around them. It takes three steps:',
+             '1. Build the profiling version. It runs slower while it counts what the game does.',
+             '2. Play the way you normally do: explore, have a fight, use Ultrahand, visit the sky, a cave and a town. '
+             'Then close the game normally. You can play more than once; every session adds to the counts.',
+             '3. Build the fast version from your play. Later updates keep using it.',
              '']
+    old = ''
+    if stale and not cur:
+        old = ('Your saved play session is from an older build, so it will not be used.' if len(stale) == 1 else
+               f'Your {len(stale)} saved play sessions are from an older build, so they will not be used.')
     if mode == 'gen':
-        mb = sum(r.stat().st_size for r in raws) / 2**20
-        lines.append(f'Now: the PROFILING build is installed (slower). {len(raws)} session file(s) saved so far ({mb:.0f} MiB).')
-        lines.append('Next: ' + ('play (step 2), then run step 3.' if not raws else
-                                 'play more if you like, or run step 3: py -3 tools\\setup.py --pgo'))
+        lines.append('Now: the profiling version is installed, so the game runs slower than usual.'
+                     + (f' You have {plural(len(cur), "saved play session")}.' if cur else ''))
+        lines.append(('Next: play some more if you like, or go on to step 3.' if cur else
+                      (old + ' ' if old else '') + 'Next: play (step 2), then come back for step 3.'))
     elif mode == 'use' and have_prof:
-        lines.append(f'Now: the fast PGO build is in use ({prof}). Nothing to do; after big updates you can redo steps 1-3.')
+        lines.append('Now: the fast version is in use. Nothing to do. After a big update you can go through the steps again.')
+    elif cur:
+        lines.append(f'Now: the normal version is installed. You have {plural(len(cur), "saved play session")} from this '
+                     'build, so you can go straight to step 3.')
+    elif old:
+        lines.append(f'Now: the normal version is installed. {old} Start again with step 1.')
     else:
-        lines.append('Now: a normal build (no PGO).' + (f' {len(raws)} saved session file(s) are waiting: step 3 uses them.'
-                                                       if raws else ' Next: step 1.'))
+        lines.append('Now: the normal version is installed. Next: step 1.')
+    if commands:
+        lines += ['', 'From a command prompt in the game folder: step 1 is py -3 tools\\setup.py --pgo-profile, step 3 '
+                  'is py -3 tools\\setup.py --pgo, and py -3 tools\\setup.py --no-pgo goes back to the normal version.']
     return '\n'.join(lines)
 
 
@@ -533,8 +608,11 @@ def build_from_checkout(a):
     except Fail as e:
         say(f'\nERROR preparing the build folder: {e}')
         return 1
-    cmd = [str(home / 'deps/python/python.exe'), str(home / 'tools/setup.py'), '--in-place', '--cpus', str(a.cpus),
-           '--dump', str(choose_dump(home, a.dump))]
+    cmd = [str(home / 'deps/python/python.exe'), str(home / 'tools/setup.py'), '--in-place', '--cpus', str(a.cpus)]
+    if a.base:   # [UIT 0531] the game packages (main() made sure all three are given)
+        cmd += ['--base', str(a.base.resolve()), '--update', str(a.update.resolve()), '--keys', str(a.keys.resolve())]
+    else:
+        cmd += ['--dump', str(choose_dump(home, a.dump))]
     if a.only:
         cmd += ['--only', a.only]
     if a.warm_shaders:
@@ -590,7 +668,7 @@ def save_state(state):
         f.write(json.dumps(state, indent=1))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, STATE)
+    fsutil.replace_retry(tmp, STATE)
 
 
 # ---------------------------------------------------------------- steps
@@ -609,13 +687,15 @@ def step_check(dump, state):
     check_dlss()
     if packed(state) and all(ok_module(DATA / 'exefs' / n, h) for n, h in EXEFS.items()):
         return 'Tears of the Kingdom 1.4.3, already taken in (data\\exefs, data\\romfs)'
+    if GAME_PACKAGE:   # [UIT 0531] the base game, the update and the keys: taken out into the dump folder first
+        from_package(dump, state)
     if not dump.is_dir():
         raise Fail(f'{dump} does not exist: put your extracted game there (game\\exefs and game\\romfs), '
                    'or give its folder with --dump')
     for p in list(dump.iterdir()) + list((dump / 'exefs').glob('*') if (dump / 'exefs').is_dir() else []):
         if p.suffix.lower() in ENCRYPTED:
-            raise Fail(f'{p.name}: encrypted packages are not accepted. Give the extracted exefs and romfs folders '
-                       '(this project decrypts nothing and reads no keys)')
+            raise Fail(f'{p.name}: a game package in the game files folder. Give the extracted exefs and romfs '
+                       'folders, or the packages themselves with --base, --update and --keys (UIT 0531)')
     exefs, romfs = dump / 'exefs', dump / 'romfs'
     if not exefs.is_dir() or not romfs.is_dir():
         raise Fail(f'{dump} must hold the folders exefs and romfs (extracted, as plain files)')
@@ -631,6 +711,57 @@ def step_check(dump, state):
     return 'Tears of the Kingdom 1.4.3 (the code modules match)'
 
 
+# [UIT 0531] the game-package route (tools/game_package.py): (base, update, keys) given with --base, --update and --keys,
+# else None (the extracted-folders route, as before). PACKAGE_DIR is the folder the packages are taken out into; it is
+# the dump for the steps after the check and is removed by step_finish when every step has finished.
+GAME_PACKAGE = None
+PACKAGE_DIR = 'game-package'
+
+
+def hactool_program():
+    """deps\\hactool\\hactool.exe, built from third_party/hactool with the build's clang when missing or out of date
+    (UIT_HACTOOL names another one: the tests' stand-in)."""
+    if os.environ.get('UIT_HACTOOL'):
+        return pathlib.Path(os.environ['UIT_HACTOOL'])
+    import build_hactool
+    target = 'windows' if os.name == 'nt' else 'linux'
+    out = ROOT / 'deps' / 'hactool'
+    exe = out / build_hactool.exe_name(target)
+    stamp = out / 'source.txt'
+    want = tree_hash(sorted((ROOT / 'third_party' / 'hactool').rglob('*.[ch]')) + [ROOT / 'tools' / 'build_hactool.py'])
+    if exe.is_file() and stamp.is_file() and stamp.read_text().strip() == want:
+        return exe
+    if toolchain.CLANG64 is None:
+        raise Fail('clang is needed to build hactool (deps\\clang64 of the build tools)')
+    say('  building hactool (third_party\\hactool, a few seconds)')
+    cc = toolchain.CLANG64 / ('clang.exe' if os.name == 'nt' else 'clang')
+    try:
+        build_hactool.build(out, [str(cc)], [str(toolchain.CLANG64 / 'llvm-windres.exe')], target, log=lambda m: None)
+    except RuntimeError as e:
+        raise Fail(str(e)) from None
+    stamp.write_text(want + '\n')
+    return exe
+
+
+def from_package(dump, state):
+    """[UIT 0531] Check the player's base game, update and keys, check the free space, and take exefs\\ and romfs\\ out
+    into dump (PACKAGE_DIR). The player's files are only read; the keys are never logged or copied into this folder."""
+    import game_package as gp
+    base, update, keys = GAME_PACKAGE
+    say(f'  game packages: {base.name} and {update.name}, with the keys file {keys.name}')
+    try:
+        plan = gp.inspect(base, update, keys)
+        if gp.done_already(dump, plan, romfs=not packed(state)):
+            say('  the game files taken out of these packages earlier are still there: using them')
+            return
+        need, free = gp.check_space(plan, ROOT, packed=packed(state))
+        say(f'  free space: about {gp.gb(need)} needed, {gp.gb(free)} free')
+        gp.extract(plan, hactool_program(), dump, ROOT / 'logs', EXEFS['main'], say=say, romfs=not packed(state))
+    except gp.PackageError as e:
+        raise Fail(str(e)) from None
+    say('  the game files are taken out of the packages')
+
+
 def packed(state):
     out = DATA / 'romfs'
     return state.get('romfs') == ROMFS_CONTENT and (out / 'romfs.bin').is_file() and (out / 'runtime-index.bin').is_file()
@@ -638,6 +769,19 @@ def packed(state):
 
 def ok_module(path, want):
     return path.is_file() and sha256(path) == want
+
+
+def drop_package_romfs(dump):
+    """[UIT 0531] The RomFS files taken out of the player's packages (game-package\\romfs, 17 GB) are not needed once packed
+    into data\\romfs: they go once the code modules are taken in (step_lift), which is what keeps the space the install needs at about 36 GB. Only a folder with the
+    game_package marker, and only its romfs: the player's own extracted folders are never touched."""
+    try:
+        import game_package
+    except ImportError:   # (a test that copies setup.py alone)
+        return
+    if game_package.ours(dump) and (dump / 'romfs').is_dir():
+        shutil.rmtree(dump / 'romfs', ignore_errors=True)
+        say('  removed game-package\\romfs (packed into data\\romfs now); the exefs stays until the build is done')
 
 
 def step_romfs(dump, state, cpus):
@@ -657,33 +801,110 @@ LIFT_OPTIONS = ('TOTK_LIFT_REGCACHE', 'TOTK_LIFT_REGCACHE_FLAGS', 'TOTK_LIFT_FPC
                'TOTK_LIFT_ISOLATE_O0', 'TOTK_LIFT_RESTRICT',
                'TOTK_LIFT_RESTRICT_ALL', 'TOTK_LIFT_REGCACHE_CLEAN', 'TOTK_LIFT_OTHER_TABLES',
                'TOTK_ROWCACHE', 'TOTK_LIFT_SPLIT_HUGE', 'TOTK_LIFT_SPLIT_REGION',
-               'TOTK_LIFT_ABI_FLAGS', 'TOTK_LIFT_NO_ENTRY_CHECK')   # read when the code is translated, not by the game
+               'TOTK_LIFT_ABI_FLAGS', 'TOTK_LIFT_NO_ENTRY_CHECK',
+               'TOTK_LIFT_CALLEE_TRUST', 'TOTK_LIFT_JT_SYMBOLIC', 'TOTK_LIFT_VLOCALS',
+               'TOTK_LIFT_LOOP_ADDR', 'TOTK_LIFT_REGCACHE_WIDE')   # read when the code is translated, not by the game
 # [UIT 0447] lift options on unless the settings file (or the environment) says otherwise: the launcher's default for
 # them (settings.ini "default = on"; its Off is written as 0, so a player's Off is kept). TOTK_LIFT_SPLIT_HUGE: b8 at
 # Lookout Landing, 78.1 FPS / 8.7% of frames over 16.7 ms with it, 73.5 / 13.5% without.
 # [UIT 0462, 0463] TOTK_LIFT_ABI_FLAGS (only used with TOTK_LIFT_REGCACHE_FLAGS=1; else converted as before) and
 # TOTK_LIFT_NO_ENTRY_CHECK: on by default from test build 5.
-LIFT_DEFAULTS = {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}
+# [UIT 0511] Which of them are on when the settings file has no line for them comes from launcher/settings.ini itself
+# (tools/uit_defaults.py: a bool with "default = on" and "on = 1"), the same table the game applies at start, so a fresh
+# install and one whose settings file never had the line build with the launcher's defaults.
+try:
+    import uit_defaults  # noqa: E402
+except ImportError:   # (a test that copies setup.py alone)
+    uit_defaults = None
+
+
+def _implied(path=None):
+    if uit_defaults is None:
+        return {'TOTK_LIFT_SPLIT_HUGE': '1', 'TOTK_LIFT_ABI_FLAGS': '1', 'TOTK_LIFT_NO_ENTRY_CHECK': '1'}   # (no tools/uit_defaults.py)
+    return uit_defaults.implied(path) if path else uit_defaults.implied()
+
+
+def _fixed():
+    """[UIT 0513] launcher/fixed-settings.ini: {key: value} of the settings the launcher no longer shows ("-": none)"""
+    if uit_defaults is None:
+        return {}
+    try:
+        return uit_defaults.fixed()
+    except OSError:
+        return {}
+
+
+def lift_defaults():
+    d = _implied()
+    return {k: v for k, v in d.items() if k in LIFT_OPTIONS}
+
+
+def setting_or_default(key):
+    """[UIT 0511] A setup-time TOTK_* value: the environment, else ultrainstincttears.cfg, else its settings.ini
+    default (uit_defaults.implied), else None."""
+    fx = _fixed()
+    if key in fx:   # [UIT 0513] fixed: the environment, else the fixed value; a line in the settings file is ignored
+        v = os.environ.get(key, '').strip()
+        return v or (None if fx[key] == '-' else fx[key])
+    v = warm_shaders.setting(ROOT, key)
+    if v in (None, '', '-'):
+        v = _implied().get(key, v)
+    return v
 
 
 def lift_options():
     """The lift-time TOTK_LIFT_* values: from the environment, else from ultrainstincttears.cfg (the launcher writes
-    them there: Performance > CPU+). Only set ones are returned, so a build without any keeps its old stamp; [UIT 0447]
-    those of LIFT_DEFAULTS always (their default when not set)."""
+    them there: Performance > Expert tuning). Only set ones are returned, so a build without any keeps its old stamp; [UIT 0447]
+    those settings.ini gives an On default always (lift_defaults(), UIT 0511)."""
     cfg = ROOT / 'ultrainstincttears.cfg'
     found = {}
+    fixed = _fixed()
     if cfg.is_file():
         for line in cfg.read_text(errors='replace').splitlines():
             k, sep, v = line.strip().partition('=')
-            if sep and k.strip() in LIFT_OPTIONS:
+            if sep and k.strip() in LIFT_OPTIONS and k.strip() not in fixed:   # [UIT 0513] fixed: not from the file
                 found[k.strip()] = v.strip()
     for k in LIFT_OPTIONS:
         if os.environ.get(k) not in (None, ''):
             found[k] = os.environ[k].strip()
-    for k, v in LIFT_DEFAULTS.items():   # [UIT 0447] not set (or left at the default, "-"): the default
+    for k, v in lift_defaults().items():   # [UIT 0447, 0511] not set (or left at the default, "-"): the default
         if found.get(k, '') in ('', '-'):
             found[k] = v
     return found
+
+
+def exefs_patch_stamp(exefs):
+    """[UIT 0479] The mods' ExeFS code patches (.ips, .pchtxt; Mods tab) for this main: their list goes to
+    DATA/exefs-patches.txt and the translation applies it (TOTK_EXEFS_PATCHES, tools/lifter/nso.py). The list is part of
+    the lift's stamp, so turning such a mod on or off translates the game again; nothing when no mod has any."""
+    lst, st = DATA / 'exefs-patches.txt', DATA / 'exefs-patches-status.txt'
+    os.environ.pop('TOTK_EXEFS_PATCHES', None)
+    try:
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import mods
+        import exefs_patches as xp
+        sys.path.insert(0, str(ROOT / 'tools/lifter'))
+        from nso import Nso
+        md = mods.mods_dir(None)
+        off = (os.environ.get('TOTK_MODS') or mods.cfg_value('TOTK_MODS') or '').strip() == '0'   # Load mods: Off
+        if off or not (exefs / 'main').is_file() or not md or not pathlib.Path(md).is_dir():
+            return ''
+        main = Nso(str(exefs / 'main'), patches=False)
+        image, status = xp.gather(main.build_id, main.size, pathlib.Path(md), builtin=xp.builtin_sites())
+    except Exception as e:   # (a damaged mods folder must not stop the update)
+        say(f'  note: the mods\' code patches were not read ({e}); the game is built without them')
+        return ''
+    st.write_text(''.join('\t'.join(x) + '\n' for x in status))
+    for name, rel, what, why in status:
+        say(f'  code patch {name}/{rel}: ' + {'used': f'built in ({why})', 'other-version': f'left out: made for another game '
+            f'version (build {why})', 'bad': f'left out: {why}'}[what])
+    if not image:
+        return ''
+    text = xp.list_text(main.build_id, image)
+    if not lst.is_file() or lst.read_text() != text:
+        lst.write_text(text)
+    os.environ['TOTK_EXEFS_PATCHES'] = str(lst)
+    return '|exefs=' + hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def step_lift(dump, state, cpus):
@@ -693,11 +914,13 @@ def step_lift(dump, state, cpus):
         src = dump / 'exefs' / name
         if src.is_file() and (not (exefs / name).is_file() or (exefs / name).stat().st_size != src.stat().st_size):
             shutil.copyfile(src, exefs / name)
+    if packed(state) and all(ok_module(exefs / n, h) for n, h in EXEFS.items()):
+        drop_package_romfs(dump)   # [UIT 0531] the code modules are taken in and the RomFS is packed: its files can go
     # diag/lift-confirm.txt: the game found which shadow-size site is the real one (src/host/uit_lift.c); the code is
-    # lifted again so that site's patch goes in (Graphics > Detail and pop-in > Shadow resolution)
+    # lifted again so that site's patch goes in (Graphics > Detail and pop-in > Shadow resolution (experimental))
     confirm = ROOT / 'diag/lift-confirm.txt'
     stamp = tree_hash(sorted((ROOT / 'tools/lifter').glob('*.py')) + sorted((ROOT / 'tools/lifter').glob('*.txt')) +   # (*.txt: spin_waits_v143.txt, UIT 0077)
-                      [ROOT / 'tools/gen_game.py'] +
+                      [ROOT / 'tools/gen_game.py', ROOT / 'src/host/mouse_direct_sites.h'] +   # [UIT 0510] patches.py reads it
                       ([confirm] if confirm.is_file() else []))
     opts = lift_options()   # lift-time settings (UIT 0078): changing one lifts the code again
     if opts:
@@ -705,7 +928,8 @@ def step_lift(dump, state, cpus):
         os.environ.update(opts)
         say('  translation options: ' + ', '.join(f'{k}={v}' for k, v in sorted(opts.items())))
     os.environ['TOTK_LIFT_ROOT'] = str(ROOT)
-    # [UIT 0375] the split of the big functions (Performance > CPU+, TOTK_LIFT_SPLIT_HUGE) made this same translation
+    stamp += exefs_patch_stamp(exefs)
+    # [UIT 0375] the split of the big functions (Performance > Expert tuning, TOTK_LIFT_SPLIT_HUGE) made this same translation
     # fail to compile once: it stays off for it (lifted as without the option) until the lifter or an option changes
     split = os.environ.get('TOTK_LIFT_SPLIT_HUGE', '0') not in ('', '0')
     if split and state.get('split-failed') == stamp:
@@ -717,6 +941,12 @@ def step_lift(dump, state, cpus):
     state['lift-split'] = stamp if split else None
     if state.get('lift') == stamp and (DATA / 'generated/main').is_dir():
         return 'up to date'
+    # [UIT 0496] the files in data\\generated are rewritten module by module: a lift that stops half way leaves some of
+    # the new and some of the old. The record says "not done" from now until it is (before, the old stamp stayed and a
+    # build after a rolled-back update took the mix for the finished translation). The C files that come out the same
+    # are not rewritten (write_if_changed), so their objects are kept either way.
+    if state.pop('lift', None) is not None:
+        save_state(state)
     run([sys.executable, 'tools/gen_game.py', exefs, DATA / 'generated'], 'translating the code')
     state['lift'] = stamp
     return 'done'
@@ -860,24 +1090,28 @@ def pgo_merge(state):
     """build\\pgo\\*.profraw (the profiling build's counts, one file per game session) -> build\\pgo\\uit-<hash>.profdata.
     The name carries the content hash, so a new profile changes the compile commands and ninja rebuilds with it."""
     pgo = ROOT / 'build/pgo'
-    raws = sorted(pgo.glob('*.profraw'))
+    raws, stale = pgo_sessions(state, ROOT)   # [UIT 0466] sessions saved by an older build are set aside, never merged
+    if stale:
+        n = pgo_set_aside(stale, ROOT)
+        say(f'  PGO: {plural(len(stale), "play session")} from an older build left out'
+            + (f' (moved to build\\pgo\\older)' if n else ''))
     key = hashlib.sha256(repr([(r.name, r.stat().st_size, r.stat().st_mtime_ns) for r in raws]).encode()).hexdigest()
     old = state.get('pgo-profile')
     if old and (ROOT / old).is_file() and (state.get('pgo-key') == key or not raws):
         return old
     if not raws:
-        raise Fail('--pgo: no build\\pgo\\*.profraw yet: build with --pgo-profile first, play 10+ minutes, '
-                   'close the game, then run --pgo')
+        raise Fail('--pgo: there is no play session from this build yet' + (' (the saved ones are from an older build)' if stale else '')
+                   + ': build the profiling version first (--pgo-profile), play, close the game, then run --pgo again')
     prof = toolchain.CLANG64 / 'llvm-profdata.exe'
     if not prof.is_file():
         raise Fail(f'{prof} is missing: run setup.py --pgo from the Git checkout with Python 3.14+ (it downloads it)')
     mb = sum(r.stat().st_size for r in raws) / 2**20
-    say(f'  PGO: merging {len(raws)} profile file(s) ({mb:.0f} MiB)')
+    say(f'  PGO: merging {plural(len(raws), "play session")} ({mb:.0f} MiB)')
     part = pgo / 'uit.profdata.part'
     # --failure-mode=all: a damaged file is skipped with a warning (only all of them failing is an error)
     run([prof, 'merge', '--failure-mode=all', '-o', part] + raws, 'merging the PGO profile')
     out = pgo / f'uit-{sha256(part)[:12]}.profdata'
-    part.replace(out)
+    fsutil.replace_retry(part, out)
     for f in pgo.glob('uit-*.profdata'):
         if f != out:
             f.unlink(missing_ok=True)
@@ -898,9 +1132,9 @@ def step_compile(dump, state, cpus):
     elif SPEED['pgo'] == 'use':
         speed += ['--pgo', 'use', '--profile', pgo_merge(state)]
     cmd = [sys.executable, 'tools/build_game.py', '--generated', DATA / 'generated', '--target', 'ultratears', '--cpus', cpus] + no_dlss
-    # [UIT 0359] Performance > CPU+ > Try to optimize the unoptimized game files: those files at -O1 first, at most
+    # [UIT 0359] Try to optimize the unoptimized game files (TOTK_SETUP_O0_TRY, always on now): those files at -O1 first, at most
     # O0_TRY_SECONDS each, else -O0 as before (tools/cc_try.py, which remembers a file that took too long)
-    if warm_shaders.setting(ROOT, 'TOTK_SETUP_O0_TRY') in ('1', 'on'):
+    if setting_or_default('TOTK_SETUP_O0_TRY') in ('1', 'on'):   # [UIT 0511] on by default
         cmd += ['--o0-try', str(O0_TRY_SECONDS)]
         say(f'  trying the files that are normally unoptimized at -O1 (at most {O0_TRY_SECONDS // 60} minutes each)')
     rc = run_rc(cmd + speed)
@@ -930,11 +1164,20 @@ def step_compile(dump, state, cpus):
         fell_back = True
     elif rc:
         raise Fail(f'compiling failed (exit code {rc}); the lines above say why')
+    try:   # [UIT 0466] which code this build is, so play sessions of an older profiling build are told apart
+        pgo_note_build(state, pgo_code_key(state, ROOT))
+        if SPEED['pgo'] == 'gen':
+            stale = pgo_sessions(state, ROOT)[1]
+            if stale and pgo_set_aside(stale, ROOT):
+                say(f'  PGO: {plural(len(stale), "play session")} from an older build moved to build\\pgo\\older')
+    except Exception as e:   # noqa: BLE001 (never fails the build)
+        say(f'  note: could not note which build this is for PGO ({e})')
     # the settings launcher (tools/build_launcher.py): a few seconds; the game works without it, so a failure only warns
     # [UIT 0150] setup.py run from the launcher (About > Faster game code (PGO)): Windows lets the running launcher .exe be
     # renamed, not overwritten, so move it aside first (as tools/update.py does); a copy stays if the link fails
     exe = ROOT / 'UltraInstinctTearsLauncher.exe'
-    if os.name == 'nt' and exe.is_file():
+    rl_keep = os.environ.get('RECOMPLAUNCHER') == '1' and exe.is_file()   # [UIT 0540]
+    if os.name == 'nt' and exe.is_file() and not rl_keep:
         old = exe.with_name('UltraInstinctTearsLauncher.old.exe')
         try:
             old.unlink(missing_ok=True)
@@ -946,10 +1189,24 @@ def step_compile(dump, state, cpus):
                 shutil.copy2(old, exe)
         except OSError as e:
             say(f'  note: could not move the launcher aside ({e}); its rebuild may fail, the game is unaffected')
-    launcher = subprocess.run([sys.executable, 'tools/build_launcher.py', '-j', str(cpus)], cwd=ROOT).returncode == 0
+    if rl_keep:   # [UIT 0540] RecompLauncher starts this program (its setup step runs it): the shipped launcher stays as it is
+        say('  RecompLauncher: the launcher that came with the release is kept (not built again)')
+        launcher = True
+    else:
+        launcher = subprocess.run([sys.executable, 'tools/build_launcher.py', '-j', str(cpus)], cwd=ROOT).returncode == 0
     if not launcher:
         say('  WARNING: UltraInstinctTearsLauncher.exe did not build (the lines above say why); '
             'UltraInstinctTears.exe and ultrainstincttears.cfg work without it')
+    # [UIT 0533] the game's PDB must be the one of this link: the CPU profiler (Find the slowest code) names functions
+    # through it, and without it every name in its report is wrong (the nearest export's)
+    try:
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import pdb_check
+        why = pdb_check.check(ROOT / GAME_EXE, ROOT / 'build' / 'UltraInstinctTears.pdb')
+        say('  symbols: build\\UltraInstinctTears.pdb matches UltraInstinctTears.exe' if not why else
+            f'  WARNING: {why}: the CPU profiler cannot name the game\'s functions (the game itself is unaffected)')
+    except Exception as e:   # noqa: BLE001 (never fails the build)
+        say(f'  note: could not check the game\'s PDB ({e})')
     extra = ' + UltraInstinctTearsLauncher.exe' if launcher else ' (no launcher: see the warning above)'
     if SPEED['pgo'] == 'gen':
         extra += ('. PROFILING BUILD (slower): play 10+ minutes as usual, close the game, then run setup.py --pgo '
@@ -1020,6 +1277,18 @@ def step_finish(dump, state, cpus):
         lines += ['# Your settings (kept when tools/setup.py runs again):'] + own
     cfg.write_text('\n'.join(lines) + '\n')
     (ROOT / 'build/UltraTears.exe').unlink(missing_ok=True)   # where builds before 0.1.0 linked it (the old name)
+    # [UIT 0531] the folder the game packages were taken out into is ours (it carries game_package.MARK): it goes now.
+    # Only that folder: the player's NSP, XCI and keys are elsewhere (game_package.extract refuses them inside it).
+    try:
+        import game_package
+    except ImportError:   # (a test that copies setup.py alone)
+        game_package = None
+    if game_package and game_package.ours(dump) and packed(state):
+        if game_package.remove(dump):
+            say(f'  removed {dump.name}\\ (the game files taken out of your packages; the game reads data\\ now). '
+                'Your NSP, XCI and keys files are not touched.')
+        else:
+            say(f'  note: {dump} could not be removed completely; it is not needed any more and can be deleted')
     # Only the dump's own exefs\\ and romfs\\ can go, and only when the dump folder holds nothing of the build: a dump
     # given as the build folder itself (or a folder above it, or data\\) is never offered for deletion.
     if dump_is_separate(dump) and (dump / 'romfs').is_dir():
@@ -1051,7 +1320,7 @@ def dump_is_separate(dump):
 def rewarm(state, asked):
     """[UIT 0081] Make the shaders you have seen again after an update or a rebuild (tools/warm_shaders.py), so the
     first start afterwards does not wait for them. asked: --warm-shaders; else only when the game or its shaders
-    changed since the last warm-up and Performance > Stutter > Shaders+ > "Warm up shaders after an update" is on
+    changed since the last warm-up and Performance > More shader settings > Warm up shaders after an update is on
     ([UIT 0379] on by default: only TOTK_SETUP_REWARM=0 turns it off)."""
     now = warm_shaders.stamp(ROOT, GAME_EXE, state)
     stale = state.get('warm-stamp') != now
@@ -1061,7 +1330,7 @@ def rewarm(state, asked):
             return
         if warm_shaders.setting(ROOT, 'TOTK_SETUP_REWARM') in ('0', 'off'):
             say(f'  tip: the game or its shaders changed; tools/setup.py --warm-shaders makes your {n} shaders now '
-                'instead of at the next start (or turn on Performance > Stutter > Shaders+ > Warm up shaders after an update)')
+                'instead of at the next start (or turn on Performance > More shader settings > Warm up shaders after an update)')
             return
     say('[warm] making the shaders you have seen (the game opens its window and closes it when done)')
     if not (ROOT / GAME_EXE).is_file():
@@ -1071,7 +1340,7 @@ def rewarm(state, asked):
         say('  nothing to make yet: the list of shaders you have seen fills as you play')
         return
     if warm_shaders.setting(ROOT, 'TOTK_SHADER_PREWARM') == '0':
-        say('  shader warm-up is off (Performance > Stutter > Shaders > Shader warm-up): nothing to do')
+        say('  shader warm-up is off (Performance > Shaders > Shader warm-up): nothing to do')
         return
     t0 = time.time()
     ok, msg = warm_shaders.run([ROOT / GAME_EXE], ROOT, say, ROOT / 'build/warm-shaders.log')
@@ -1112,13 +1381,13 @@ def write_built_settings(root=None):
              '# compares your settings with it and offers About > Rebuild the game when one differs).']
     for k in rebuild_keys(root):
         v = warm_shaders.setting(root, k)
-        if v in (None, '', '-') and k in LIFT_DEFAULTS:   # [UIT 0447] the value it was built with, not "not set"
-            v = LIFT_DEFAULTS[k]
+        if v in (None, '', '-'):   # [UIT 0447, 0511] the value it was built with (its default), not "not set"
+            v = _implied(root / 'launcher' / 'settings.ini').get(k, v) if (root / 'launcher' / 'settings.ini').is_file() else v
         lines.append(f'{k}={"" if v in (None, "-") else v}')
     (root / 'data').mkdir(exist_ok=True)
     tmp = root / 'data' / (BUILT_SETTINGS + '.new')
     tmp.write_text('\n'.join(lines) + '\n')
-    os.replace(tmp, root / 'data' / BUILT_SETTINGS)
+    fsutil.replace_retry(tmp, root / 'data' / BUILT_SETTINGS)
 
 
 STEPS = [('check', step_check), ('romfs', step_romfs), ('lift', step_lift), ('compile', step_compile),
@@ -1136,6 +1405,10 @@ def main():
                     help='build folder when run from a Git checkout (default: dist here)')
     ap.add_argument('--dump', type=pathlib.Path,
                     help='the folder with exefs\\ and romfs\\ (default: game\\ here; remembered for later runs)')
+    ap.add_argument('--base', type=pathlib.Path, help='[UIT 0531] the base game 1.0.0 (NSP or XCI), with --update and '
+                    '--keys instead of extracted folders')
+    ap.add_argument('--update', type=pathlib.Path, help='[UIT 0531] the 1.4.3 update (NSP)')
+    ap.add_argument('--keys', type=pathlib.Path, help='[UIT 0531] the prod.keys dumped from your own Switch')
     ap.add_argument('--cpus', type=int, default=os.cpu_count() or 4,
                     help='logical CPUs the build may use (default: all; it runs at low priority)')
     ap.add_argument('--only', choices=[s for s, _ in STEPS], help='run one step only')
@@ -1161,6 +1434,11 @@ def main():
                          'the game opens its window and closes it when done')
     ap.add_argument('--in-place', action='store_true', help=argparse.SUPPRESS)
     a = ap.parse_args()
+    pkg = (a.base, a.update, a.keys)
+    if any(pkg) and not all(pkg):
+        ap.error('--base, --update and --keys go together (the base game, the 1.4.3 update and your prod.keys)')
+    if all(pkg) and a.dump:
+        ap.error('--dump (extracted folders) and --base/--update/--keys (game packages) are two routes: give one')
     if a.get_dlss and a.no_dlss:
         ap.error('--get-dlss and --no-dlss contradict each other')
     global DLSS_MODE
@@ -1171,7 +1449,7 @@ def main():
             st = json.loads((home / 'data/setup.json').read_text())
         except (OSError, ValueError):
             st = {}
-        say(pgo_guide(st, home))
+        say(pgo_guide(st, home, commands=not a.pgo_tsv))
         if a.pgo_tsv:
             say('pgo-state\t%s\t%d' % pgo_state(st, home))
         sys.exit(0)
@@ -1189,6 +1467,10 @@ def main():
     state = load_state()
     if a.dump:
         state['dump'] = str(a.dump.resolve())
+    if all(pkg):   # [UIT 0531] the packages are taken out into PACKAGE_DIR, which is the dump from here on
+        global GAME_PACKAGE
+        GAME_PACKAGE = tuple(p.resolve() for p in pkg)
+        state['dump'] = str((ROOT / PACKAGE_DIR).resolve())
     if not state.get('dump'):
         state['dump'] = str(ROOT / 'game')
     dump = pathlib.Path(state['dump'])

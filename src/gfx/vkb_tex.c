@@ -20,10 +20,13 @@
 #include "tex/bc7.h"
 #include "tex/nvn_deswizzle.h"
 #include "nvn/totk_vpool.h"
+#include "uit_tbud.h"   // [UIT 0526]
 #include "vkb_audit.h"
+#include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_lock.h"
 #include "uit_crit.h"   // [UIT 0232] uit_cp_on: the images lock statistics
 #include "vkb_imgwb.h"
+#include "vkb_steps.h"   // [UIT 0524]
 #include "vkb_mem.h"   // [UIT 0075]
 #include "vkb_aside.h"
 #include "vkb_pfor.h"
@@ -597,6 +600,7 @@ static void entry_drop(entry *e) {   // g_mu held: out of the indexes, destroyed
     }
     *e->all_pprev = e->all_next;
     if (e->all_next) e->all_next->all_pprev = e->all_pprev;
+    vkb_hdr_image_gone(&e->im);   // [UIT 0492]
     iwb_forget(&e->im);   // [UIT 0054] out of the copy-back lists
     bact_drop(&e->im);    // [UIT 0243]
     if (e->ix_all) vkb_ix_del(&g_ix_all, &e->ix_all);   // [UIT 0230]
@@ -620,7 +624,59 @@ void vkb_tex_image_stats(uint64_t *made, uint64_t *shared, uint64_t *taken_back)
     *made = g_images_made; *shared = g_images_shared; *taken_back = g_images_taken_back;
 }
 
+// [UIT 0524] Where image creation goes (development measurement; uit560 bench3 frame 68260 spent 9.0 ms on new images
+// with no split): create() timed in steps (vkb_steps.h). Per present, the images made and the steps summed; a present
+// whose new images took 4 ms or more logs "[UIT 0524] new images in present P: ..." when the next image after it is
+// made (first 64), an image of 1 ms or more logs its own line (first 48), and the per-frame line gives the window.
+enum { IC_PREP, IC_QUERY, IC_CREATE, IC_MEM_SHARED, IC_MEM_OWN, IC_N };
+static const char *const ic_name[IC_N] = {"format and layout", "format queries", "vkCreateImage", "memory in shared blocks",
+                                          "memory of their own"};
+static pthread_mutex_t g_ic_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_ic_ns[IC_N], g_ic_n[IC_N], g_ic_calls, g_ic_max_ns, g_ic_max_present;   // g_ic_mu
+static vkb_steps g_ic_cur;   // this present's (g_ic_mu)
+static uint64_t g_ic_cur_present, g_ic_cur_n, g_ic_cur_shared, g_ic_cur_own;
+static uint32_t g_ic_said_present, g_ic_said_one;
+static void ic_done(const vkb_steps *S, const tex_t *t, const vkb_image *im, int ok) {
+    uint64_t total = vkb_steps_total(S), present = vkb_frame();
+    char steps[384], last[512] = "";
+    int said_one = 0;
+    pthread_mutex_lock(&g_ic_mu);
+    if (present != g_ic_cur_present) {
+        if (g_ic_cur_n && vkb_steps_sum(&g_ic_cur) >= 4000000ull && g_ic_said_present < 64) {
+            g_ic_said_present++;
+            vkb_steps_fmt(&g_ic_cur, ic_name, IC_N, 0, steps, sizeof steps);
+            snprintf(last, sizeof last, "[UIT 0524] new images in present %llu: %llu, %.2f ms: %s; memory: %llu in shared blocks, %llu of their own",
+                     (unsigned long long)g_ic_cur_present, (unsigned long long)g_ic_cur_n, vkb_steps_sum(&g_ic_cur) / 1e6, steps,
+                     (unsigned long long)g_ic_cur_shared, (unsigned long long)g_ic_cur_own);
+        }
+        memset(&g_ic_cur, 0, sizeof g_ic_cur);
+        g_ic_cur_present = present; g_ic_cur_n = g_ic_cur_shared = g_ic_cur_own = 0;
+    }
+    for (int k = 0; k < IC_N; k++) { g_ic_ns[k] += S->ns[k]; g_ic_cur.ns[k] += S->ns[k]; }
+    if (S->ns[IC_MEM_SHARED]) { g_ic_n[IC_MEM_SHARED]++; g_ic_cur_shared++; }
+    if (S->ns[IC_MEM_OWN]) { g_ic_n[IC_MEM_OWN]++; g_ic_cur_own++; }
+    g_ic_calls++; g_ic_cur_n++;
+    if (total > g_ic_max_ns) { g_ic_max_ns = total; g_ic_max_present = present; }
+    if (total >= 1000000ull && g_ic_said_one < 48) { g_ic_said_one++; said_one = 1; }
+    pthread_mutex_unlock(&g_ic_mu);
+    if (last[0]) VLOG("%s", last);
+    if (said_one) {
+        vkb_steps_fmt(S, ic_name, IC_N, 0, steps, sizeof steps);
+        const nvn_texdesc *d = &t->d;
+        VLOG("[UIT 0524] new image for texture %llu: %.2f ms: %s; format %#x target %d %ux%ux%u, %u levels, %s; present %llu, %.2f s",
+             (unsigned long long)t->serial, total / 1e6, steps, d->format, d->target, d->width, d->height, d->depth, d->levels,
+             !ok ? "failed" : im->alloc ? "in a shared block" : "memory of its own", (unsigned long long)present, vkb_uptime_s());
+    }
+}
+static int create_in(vkb_image *im, const tex_t *t, vkb_steps *S);
 static int create(vkb_image *im, const tex_t *t) {
+    vkb_steps S;
+    vkb_steps_begin(&S, runtime_now_ns());
+    int ok = create_in(im, t, &S);
+    if (S.last != S.t0) ic_done(&S, t, im, ok);   // (formats with no image: nothing timed)
+    return ok;
+}
+static int create_in(vkb_image *im, const tex_t *t, vkb_steps *S) {
     const nvn_texdesc *d = &t->d;
     VkImageAspectFlags aspect;
     int astc;
@@ -636,7 +692,9 @@ static int create(vkb_image *im, const tex_t *t) {
     int ms = d->target == NVN_TEXTURE_TARGET_2D_MULTISAMPLE || d->target == NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkFormatFeatureFlags feat = 0;
+    vkb_steps_mark(S, IC_PREP, runtime_now_ns());
     { VkFormatProperties p; vk.vkGetPhysicalDeviceFormatProperties(vkc.gpu, f, &p); feat = p.optimalTilingFeatures; }
+    vkb_steps_mark(S, IC_QUERY, runtime_now_ns());
     if (aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
         if (feat & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     } else if (!astc) {
@@ -659,6 +717,7 @@ static int create(vkb_image *im, const tex_t *t) {
     // TOTK_VK_BC_TARGETS=0: as before. (Approach as in the MIT-licensed reference runtime/vk_texture.c block_views_ok.)
     static int bc_targets = -1;
     if (bc_targets < 0) { const char *e = getenv("TOTK_VK_BC_TARGETS"); bc_targets = !(e && e[0] == '0' && !e[1]); }
+    vkb_steps_mark(S, IC_PREP, runtime_now_ns());
     if (compressed && bc_targets && !ms) {
         VkImageFormatProperties q;
         VkImageUsageFlags bu = usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;   // flags: BLOCK_TEXEL_VIEW_COMPATIBLE, EXTENDED_USAGE (3D: 2D_ARRAY_COMPATIBLE)
@@ -666,13 +725,16 @@ static int create(vkb_image *im, const tex_t *t) {
             w <= q.maxExtent.width && h <= q.maxExtent.height && depth <= q.maxExtent.depth && levels <= q.maxMipLevels &&
             layers <= q.maxArrayLayers)
             usage = bu;
+        vkb_steps_mark(S, IC_QUERY, runtime_now_ns());
     }
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = flags, .imageType = type, .format = f,
         .extent = {w, h, depth}, .mipLevels = levels, .arrayLayers = layers,
         .samples = ms && d->samples > 1 ? (VkSampleCountFlagBits)d->samples : VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    vkb_steps_mark(S, IC_PREP, runtime_now_ns());
     VkResult r = vk.vkCreateImage(vkc.device, &ci, NULL, &im->img);
+    vkb_steps_mark(S, IC_CREATE, runtime_now_ns());
     if (r != VK_SUCCESS) {
         static int said;
         if (said++ < 16) VLOG("texture %llu (format %#x target %d %ux%ux%u, %u levels, %u layers): vkCreateImage %d",
@@ -681,7 +743,9 @@ static int create(vkb_image *im, const tex_t *t) {
     }
     // [UIT 0075] a place in a shared block (TOTK_VK_SUBALLOC), else one allocation per texture as before (vkb_mem.c);
     // [UIT 0130] render targets, depth and storage images always the latter unless TOTK_VK_SUBALLOC_TARGETS=1
-    if (!vkb_mem_image(im->img, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &im->mem, &im->alloc)) {   // [UIT 0130] usage
+    int memok = vkb_mem_image(im->img, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &im->mem, &im->alloc);   // [UIT 0130] usage
+    vkb_steps_mark(S, memok && im->alloc ? IC_MEM_SHARED : IC_MEM_OWN, runtime_now_ns());
+    if (!memok) {
         vk.vkDestroyImage(vkc.device, im->img, NULL);
         return 0;
     }
@@ -1655,6 +1719,42 @@ static void up_count(int r, uint64_t stamp, uint64_t bytes, uint64_t ns) {
 void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads) { *uploads = atomic_load(&g_up_first); *reuploads = atomic_load(&g_up_again); }
 uint64_t mtl_upload_bytes(void) { return atomic_load(&g_up_bytes); }
 uint64_t mtl_upload_ns_take(void) { uint64_t n = atomic_load(&g_up_ns); return n - atomic_exchange(&g_up_ns_taken, n); }
+// [UIT 0523] First uploads by path (the per-frame line, and one line each for the first 48 of 4 MiB or more that were
+// not streamed): uit554 bench2 had 24-52 MiB of first uploads in single frames while streaming queued none, and its
+// [slow upload] lines (32 at most) were "uncompressed / BCn". Streaming exists only on the ASTC path (stream_block).
+enum { FU_STREAMED, FU_ASTC_WHOLE, FU_VPOOL, FU_OTHER, FU_N };
+static _Atomic uint64_t g_fu_n[FU_N], g_fu_bytes[FU_N], g_fu_big_said;
+static pthread_mutex_t g_fu_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_fu_frame, g_fu_frame_bytes, g_fu_max, g_fu_max_frame;   // g_fu_mu: the most not streamed in one frame
+static __thread int t_fu_class = -1;
+// [UIT 0524] Where a first upload's time goes (development measurement): uit560 bench2 had 23.6-40.1 MiB virtual-pool
+// textures upload in one piece with no split. Each step of vkb_tex_upload / tex_upload is timed on the uploading thread
+// (vkb_steps.h; the steps add up to the call exactly) and the [UIT 0523] first-upload line is followed by
+// "[UIT 0524] first upload of texture N split: T ms: step a ms; ..." (steps of 0 left out). "deswizzle" writes its
+// output straight into upload memory unless host rows are used, so it includes those writes; "upload memory" is
+// vkb_ring_alloc (and any wait for ring space); "checks" is everything before the gather (aliases, stamps);
+// "copy commands" the layout barrier, checkpoints and vkCmdCopyBufferToImage; "other" the recording prologue and unlock.
+enum { US_LOCK, US_CHECK, US_GATHER, US_ALLOC, US_DESW, US_CONV, US_CMD, US_ASTC, US_FREE, US_OTHER, US_N };
+static const char *const us_name[US_N] = {"upload lock wait", "checks", "gather (virtual pool)", "upload memory", "deswizzle",
+                                          "conversion", "copy commands", "ASTC path", "free", "other"};
+static __thread vkb_steps t_us;
+static __thread int t_us_hostrows;
+static inline void us_mark(int step) { vkb_steps_mark(&t_us, step, runtime_now_ns()); }
+static __thread const char *t_fu_why;
+int vkb_fu_class(int astc, int gathered, int streamed) {   // (tools/tests/test_tex_fu.c)
+    return gathered ? FU_VPOOL : !astc ? FU_OTHER : streamed ? FU_STREAMED : FU_ASTC_WHOLE;
+}
+static void fu_note(int cls, uint64_t bytes) {
+    atomic_fetch_add_explicit(&g_fu_n[cls], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_fu_bytes[cls], bytes, memory_order_relaxed);
+    if (cls == FU_STREAMED) return;
+    uint64_t fr = vkb_frame();
+    pthread_mutex_lock(&g_fu_mu);
+    if (fr != g_fu_frame) { g_fu_frame = fr; g_fu_frame_bytes = 0; }
+    g_fu_frame_bytes += bytes;
+    if (g_fu_frame_bytes > g_fu_max) { g_fu_max = g_fu_frame_bytes; g_fu_max_frame = fr; }
+    pthread_mutex_unlock(&g_fu_mu);
+}
 // [UIT 0438] TOTK_VK_GPU_CPU_REWRITE (on; =0 as before): a GPU-drawn image whose latest drawing was copied back whole
 // into game memory, and which the game then wrote there, is taken from game memory again (uploaded before its next use;
 // GPU-drawn again from its next drawing on). TotK bakes its 260x260 grass maps on the GPU and then marks burnt grass in
@@ -1720,17 +1820,41 @@ int vkb_tex_upload(VkCommandBuffer cb, vkb_image *im) {
     if (!im->storage || im->gpu_written || (stamp && !vkb_tex_stale(im))) return 0;   // the common case: nothing to do
     uint64_t t0 = runtime_now_ns(), rb0 = vkb_ring_bytes_tl;
     int r;
+    vkb_steps_begin(&t_us, t0);   // [UIT 0524]
+    t_us_hostrows = 0;
     if (vkb_mt_recording()) {
         pthread_mutex_lock(&g_up_mu);
+        us_mark(US_LOCK);
         vkb_pro_begin();
+        us_mark(US_OTHER);
         r = tex_upload(vkb_cmd(), im);   // checks again: another thread may have uploaded it meanwhile
         vkb_pro_end();
         pthread_mutex_unlock(&g_up_mu);
     } else r = tex_upload(cb, im);
+    us_mark(US_OTHER);
+    if (t_us.ns[US_GATHER]) uit_lay_add_ns(LAY_VPOOL, t_us.ns[US_GATHER]);   // [UIT 0526] an emulation layer: gathered from a virtual pool
     vkb_step_add(PK_UPLOAD, t0);
     if (r && im->wb_ok) iwb_pos(im);   // [UIT 0449] its contents changed here too
     up_count(r, stamp, vkb_ring_bytes_tl - rb0, runtime_now_ns() - t0);
     uint64_t ms = (runtime_now_ns() - t0) / 1000000ull;
+    if (r && t_fu_class >= 0) {   // [UIT 0523] a first upload (tex_upload set the path)
+        nvn_texlayout L;
+        nvn_tex_layout(&im->d, &L);
+        fu_note(t_fu_class, L.size);
+        if (t_fu_class != FU_STREAMED && L.size >= (4u << 20) && atomic_fetch_add_explicit(&g_fu_big_said, 1, memory_order_relaxed) < 48) {
+            static const char *const nm[FU_N] = {"ASTC, streamed", "ASTC, whole", "virtual pool (gathered), whole", "not ASTC, whole"};
+            VLOG("[UIT 0523] first upload of texture %llu not streamed: %.1f MiB in %.1f ms, format %#x %ux%ux%u, %u levels, at %p; "
+                 "%s: %s; present %llu, %.2f s", (unsigned long long)im->serial, L.size / 1048576.0, (runtime_now_ns() - t0) / 1e6, im->d.format,
+                 im->width, im->height, im->depth > 1 ? im->depth : im->layers, im->levels, (const void *)im->storage, nm[t_fu_class],
+                 t_fu_why ? t_fu_why : "?", (unsigned long long)vkb_frame(), vkb_uptime_s());
+            char steps[512];
+            vkb_steps_fmt(&t_us, us_name, US_N, 0, steps, sizeof steps);
+            VLOG("[UIT 0524] first upload of texture %llu split: %.2f ms: %s; deswizzle wrote into %s; present %llu",
+                 (unsigned long long)im->serial, vkb_steps_total(&t_us) / 1e6, steps[0] ? steps : "nothing timed",
+                 t_us_hostrows ? "host rows (TOTK_TEX_HOSTROWS)" : "upload memory", (unsigned long long)vkb_frame());
+        }
+    }
+    t_fu_class = -1;
     if (r && ms >= 20) {   // 0008: which textures make long submissions (test4: 0.2-0.6 s of uploads with no ASTC)
         uint64_t n = __atomic_fetch_add(&g_t_slow, 1, __ATOMIC_RELAXED);
         if (n < 32) VLOG("[slow upload] texture %llu: %llu ms (format %#x %ux%ux%u, %u levels, %s%s)", (unsigned long long)im->serial,
@@ -1781,6 +1905,40 @@ void vkb_tex_stream_log(double f) {
         pthread_mutex_lock(&g_st_mu);
         g_s_full_max = 0;   // the longest per line
         pthread_mutex_unlock(&g_st_mu);
+    }
+    {   // [UIT 0524] image creation by step
+        static uint64_t pns[IC_N], pn[IC_N], pc;
+        vkb_steps d = {0};
+        pthread_mutex_lock(&g_ic_mu);
+        uint64_t c = g_ic_calls, ns[IC_N], n[IC_N], mx = g_ic_max_ns, mxp = g_ic_max_present;
+        memcpy(ns, g_ic_ns, sizeof ns); memcpy(n, g_ic_n, sizeof n);
+        g_ic_max_ns = 0;
+        pthread_mutex_unlock(&g_ic_mu);
+        if (c != pc) {
+            for (int k = 0; k < IC_N; k++) d.ns[k] = (uint64_t)((double)(ns[k] - pns[k]) / f);
+            char steps[384];
+            vkb_steps_fmt(&d, ic_name, IC_N, 1, steps, sizeof steps);
+            VLOG("per frame: [UIT 0524] new images %.2f, %.3f ms: %s; memory %.2f in shared blocks, %.2f of their own; "
+                 "the slowest since the last line %.2f ms (present %llu)", (double)(c - pc) / f, vkb_steps_sum(&d) / 1e6, steps,
+                 (double)(n[IC_MEM_SHARED] - pn[IC_MEM_SHARED]) / f, (double)(n[IC_MEM_OWN] - pn[IC_MEM_OWN]) / f, mx / 1e6,
+                 (unsigned long long)mxp);
+        }
+        memcpy(pns, ns, sizeof pns); memcpy(pn, n, sizeof pn); pc = c;
+    }
+    {   // [UIT 0523] first uploads by path
+        static uint64_t pn[FU_N], pb[FU_N];
+        uint64_t n[FU_N], b[FU_N];
+        for (int i = 0; i < FU_N; i++) { n[i] = atomic_load(&g_fu_n[i]); b[i] = atomic_load(&g_fu_bytes[i]); }
+        pthread_mutex_lock(&g_fu_mu);
+        uint64_t mx = g_fu_max, mxf = g_fu_max_frame;
+        g_fu_max = 0;   // the most per line
+        pthread_mutex_unlock(&g_fu_mu);
+        VLOG("per frame: [UIT 0523] first texture uploads by path: ASTC streamed %.1f (%.2f MiB), ASTC whole %.1f (%.2f MiB), "
+             "virtual pool %.1f (%.2f MiB), not ASTC %.1f (%.2f MiB); the most not streamed in one present since the last line %.1f MiB (present %llu)",
+             (double)(n[0] - pn[0]) / f, (double)(b[0] - pb[0]) / 1048576.0 / f, (double)(n[1] - pn[1]) / f, (double)(b[1] - pb[1]) / 1048576.0 / f,
+             (double)(n[2] - pn[2]) / f, (double)(b[2] - pb[2]) / 1048576.0 / f, (double)(n[3] - pn[3]) / f, (double)(b[3] - pb[3]) / 1048576.0 / f,
+             mx / 1048576.0, (unsigned long long)mxf);
+        memcpy(pn, n, sizeof pn); memcpy(pb, b, sizeof pb);
     }
     static uint64_t pgs, pf, pl, psl, pbl;
     uint64_t gs = __atomic_load_n(&g_t_gpu_stale, __ATOMIC_RELAXED), fl = __atomic_load_n(&g_s_failed, __ATOMIC_RELAXED),
@@ -1902,6 +2060,20 @@ static void read_one(void *c, int i) {
     size_t n = x->bcf == VKB_BC_1 ? bc1_size(s->lw, s->lh, s->ld) : bc7_size(s->lw, s->lh, s->ld);
     x->got[i] = vkb_bc7_read(s->k, x->at[i], n);
 }
+// [UIT 0523] Why a texture's larger levels may not stream (NULL: they may), the condition astc_upload has always used,
+// named for the per-upload log below: only ASTC textures (made BC7 / BC1 from the cache) stream at all.
+static const char *stream_block(const vkb_image *im, int may_stream) {
+    const nvn_texdesc *d = &im->d;
+    if (!may_stream) return "not its first upload, or in a virtual pool (gathered)";
+    if (!tc()->async) return "streaming off (TOTK_TEX_ASYNC=0)";
+    if (im->bc7) return "already BC7";
+    if (im->depth > 1 || d->target == NVN_TEXTURE_TARGET_3D) return "3D";
+    if (d->target == NVN_TEXTURE_TARGET_1D || d->target == NVN_TEXTURE_TARGET_1D_ARRAY) return "1D";
+    if (im->levels < 2) return "one level";
+    if (im->levels > 16) return "over 16 levels";
+    if (im->gpu_written) return "GPU-written";
+    return NULL;
+}
 // may_stream: the first upload of a texture in ordinary game memory. Its levels over TOTK_TEX_TAIL texels then stream
 // in (when its small levels are all in the cache in one format and it became BC7 / BC1).
 static void astc_upload(VkCommandBuffer cb, vkb_image *im, const uint8_t *src, int bw, int bh, int srgb, int may_stream) {
@@ -1911,8 +2083,7 @@ static void astc_upload(VkCommandBuffer cb, vkb_image *im, const uint8_t *src, i
     surf_t *sf = calloc((size_t)(ns ? ns : 1), sizeof *sf);
     if (!sf) die("ASTC surfaces");
     uint32_t split = 0;   // levels [0, split) streamed
-    if (may_stream && tc()->async && !im->bc7 && im->depth <= 1 && im->levels >= 2 && im->levels <= 16 && !im->gpu_written &&
-        d->target != NVN_TEXTURE_TARGET_1D && d->target != NVN_TEXTURE_TARGET_1D_ARRAY && d->target != NVN_TEXTURE_TARGET_3D) {
+    if (!stream_block(im, may_stream)) {
         while (split < im->levels - 1 && ((im->width >> split) > (uint32_t)tc()->tail || (im->height >> split) > (uint32_t)tc()->tail)) split++;
         if (split && __atomic_load_n(&g_s_pending_bytes, __ATOMIC_RELAXED) > tc()->max_pending) split = 0;   // enough waiting: whole
     }
@@ -2249,6 +2420,7 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
     const uint8_t *src = im->storage;
     uint8_t *gathered = NULL;
     uint64_t gen = totk_vpool_generation();
+    us_mark(US_CHECK);
     if (totk_vpool_gather((uintptr_t)im->storage, 0, NULL)) {   // (length 0: only whether it is in a virtual pool)
         gathered = malloc(L.size ? L.size : 1);
         if (!gathered) die("texture gather");
@@ -2256,10 +2428,22 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
         src = gathered;
         im->vpool_gen = gen;
     }
+    us_mark(US_GATHER);
     int srgb = d->format >= 0x87 && d->format <= 0x94;
-    if (im->astc && vkb_bc7_on() && bpb == 16) {
+    int astc_path = im->astc && vkb_bc7_on() && bpb == 16;
+    if (first) {   // [UIT 0523] which path, and why not streamed (vkb_tex_upload counts it)
+        t_fu_class = vkb_fu_class(astc_path, gathered != NULL, 0);
+        t_fu_why = gathered ? "TOTK keeps it in a virtual pool; only textures in ordinary game memory stream"
+                 : !astc_path ? (im->astc ? "ASTC decoded on the CPU (BC7 off), no streaming path" : "only ASTC textures stream; native BCn and uncompressed formats upload every level at once")
+                 : stream_block(im, 1);
+    }
+    if (astc_path) {
         astc_upload(cb, im, src, bw, bh, srgb, first && !gathered);
+        us_mark(US_ASTC);
+        if (first && !gathered && __atomic_load_n((sjob **)&im->stream, __ATOMIC_ACQUIRE)) t_fu_class = FU_STREAMED;
+        else if (first && !gathered && !t_fu_why) t_fu_why = "eligible, but uploaded whole (its small levels not all in the cache, or over TOTK_TEX_STREAM_MAX_MB waiting)";
         free(gathered);
+        us_mark(US_FREE);
         __atomic_store_n(&im->uploading, 0, __ATOMIC_RELEASE);
         return 1;
     }
@@ -2269,7 +2453,9 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
     // 960x960 x4 D16 shadow texture took 324 ms (88 ns a texel in all 22 "[slow upload] ... virtual pool: gathered" of the
     // 86-minute log, 2026-10-30), and the other recording threads waited for it (g_up_mu). Same bytes uploaded.
     // TOTK_TEX_HOSTROWS=0: as before (comparison).
+    us_mark(US_CMD);
     int cpu_rows = tc()->hostrows && ((depth_up && bpb == 2) || im->astc);
+    t_us_hostrows = cpu_rows;
     uint8_t **scratch = NULL;   // the ASTC items read theirs until astc_run
     uint32_t nscratch = 0;
     if (cpu_rows && !(scratch = calloc((size_t)im->levels * im->layers, sizeof *scratch))) die("texture rows");
@@ -2285,7 +2471,10 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
             if (cpu_rows) {
                 if (!(rows = scratch[nscratch++] = malloc(bytes ? bytes : 1))) die("texture rows");
             } else rows = vkb_ring_alloc(bytes, 16, &buf, &off);
-            if (nvn_deswizzle(d, level, layer, src, rows, pitch)) continue;
+            us_mark(US_ALLOC);
+            int bad = nvn_deswizzle(d, level, layer, src, rows, pitch);
+            us_mark(US_DESW);
+            if (bad) continue;
             VkBufferImageCopy r = {.bufferOffset = off, .bufferRowLength = bx * (uint32_t)bw, .bufferImageHeight = by * (uint32_t)bh,
                                    .imageSubresource = {depth_up ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1},
                                    .imageExtent = {lw, lh, ld}};
@@ -2300,14 +2489,18 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
                     astc_add(rows + slice * z, lw, lh, (uint32_t)bw, (uint32_t)bh, srgb, rgba + (VkDeviceSize)lw * lh * 4 * z);
                 r.bufferOffset = off; r.bufferRowLength = lw; r.bufferImageHeight = lh;
             }
+            us_mark(US_CONV);
             vkb_checkpoint("upload texture", NULL, NULL);
             vk.vkCmdCopyBufferToImage(cb, buf, im->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+            us_mark(US_CMD);
         }
     }
     astc_run();   // the copies recorded above read these texels when the submission runs
+    us_mark(US_ASTC);
     for (uint32_t i = 0; i < nscratch; i++) free(scratch[i]);
     free(scratch);
     free(gathered);
+    us_mark(US_FREE);
     __atomic_store_n(&im->uploading, 0, __ATOMIC_RELEASE);
     return 1;
 }

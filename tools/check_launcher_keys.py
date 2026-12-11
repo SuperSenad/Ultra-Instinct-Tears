@@ -33,7 +33,7 @@ LAUNCHER_ONLY = {'TOTK_LAUNCHER_UPDATE_DIRS', 'TOTK_LAUNCHER_REPORT_DIR', 'TOTK_
                  'TOTK_LAUNCHER_UPDATE_ON_START',   # [UIT 0320] the launcher's start-up check
                  'TOTK_SAVE_BACKUPS'}   # [UIT 0347] the launcher zips the saves before Play
 FIELDS = {'name', 'tab', 'group', 'type', 'default', 'on', 'off', 'choices', 'min', 'max', 'step', 'unit', 'auto', 'zero',
-          'hint', 'summary', 'detail', 'tradeoff', 'recommended', 'needs', 'alias', 'tip', 'restart', 'section', 'lift',
+          'hint', 'summary', 'detail', 'tradeoff', 'recommended', 'env_default', 'needs', 'alias', 'tip', 'restart', 'section', 'lift',
           'ask', 'applies', 'rebuild'}
 TABS = {'graphics', 'performance', 'game', 'mods', 'advanced'}
 TYPES = {'bool', 'choice', 'int', 'float', 'text', 'pad', 'key'}
@@ -71,7 +71,30 @@ def overlay_live_keys():
     if i < 0:
         return set()
     table = t[i:t.index('\n};', i)]
-    return set(re.findall(r'"(TOTK_[A-Z0-9_]+)"', table)) | set(re.findall(r'edit\(out, max, \w+, "(TOTK_[A-Z0-9_]+)"', t))
+    keys = set(re.findall(r'"(TOTK_[A-Z0-9_]+)"', table)) | set(re.findall(r'edit\(out, max, \w+, "(TOTK_[A-Z0-9_]+)"', t))
+    # [UIT 0492] rows the overlay only saves for the next start: their settings stay "restart" (checked below)
+    return keys - OVERLAY_NEXT_START
+
+
+# [UIT 0492] Overlay rows whose change takes effect at the next start, not live. Each must be in the overlay's table
+# and its row's text must say so (hk_text in src/host/overlay_live.c writes "(after a restart)" for that id); the
+# settings.ini entry then keeps the default "applies = restart". TOTK_HDR: HDR10 needs the instance's colour-space
+# extension and the replaced tonemap shaders, both fixed when the game starts.
+OVERLAY_NEXT_START = {'TOTK_HDR'}
+OVERLAY_NEXT_START_IDS = {'TOTK_HDR': 'OV_HDR'}
+
+
+def overlay_next_start_problems():
+    t = (ROOT / 'src' / 'host' / 'uit_overlay.c').read_text(errors='replace')
+    live = (ROOT / 'src' / 'host' / 'overlay_live.c').read_text(errors='replace')
+    out = []
+    for k in sorted(OVERLAY_NEXT_START):
+        oid = OVERLAY_NEXT_START_IDS.get(k)
+        if not oid or not re.search(r'\{' + oid + r',[^}]*"' + k + '"', t, re.S):
+            out.append(f'{k}: listed as an overlay next-start row but not in kUitOvSettings with its id')
+        elif not re.search(r'id == ' + oid + r'\b.{0,400}after a restart', live, re.S):
+            out.append(f'{k}: the overlay row ({oid}) does not say "after a restart" (hk_text)')
+    return out
 
 
 def parse(text):
@@ -101,14 +124,33 @@ def runtime_keys():
     return keys - NOT_KEYS
 
 
+def fixed_keys():
+    """[UIT 0513] the keys of launcher/fixed-settings.ini, each `KEY = value | old place | why`"""
+    f = ROOT / 'launcher' / 'fixed-settings.ini'
+    if not f.is_file():
+        return set()
+    out = set()
+    for line in f.read_text(encoding='utf-8').splitlines():
+        if line.startswith('TOTK_'):
+            k, sep, rest = line.partition('=')
+            if not sep or rest.count('|') != 2:
+                print(f'check_launcher_keys: fixed-settings.ini: bad line {line!r}')
+                sys.exit(1)
+            out.add(k.strip())
+    return out
+
+
 def main():
     s = parse(SCHEMA.read_text(encoding='utf-8'))
     global BINDS
     BINDS = bind_tables()
-    problems = []
+    problems = overlay_next_start_problems()   # [UIT 0492]
     if len(BINDS[0]) < 16 or len(BINDS[1]) < 40:
         problems.append(f'input_map.h: read only {len(BINDS[0])} controller and {len(BINDS[1])} key tokens')
-    covered = set(s) | {e['alias'] for e in s.values() if 'alias' in e}
+    fixed = fixed_keys()   # [UIT 0513] settings the launcher no longer shows (launcher/fixed-settings.ini)
+    for k in sorted(fixed & set(s)):
+        problems.append(f'{k}: in launcher/fixed-settings.ini and also in settings.ini')
+    covered = set(s) | {e['alias'] for e in s.values() if 'alias' in e} | fixed
     rt = runtime_keys()
     for k in sorted(rt - covered):
         problems.append(f'{k}: read by src/ but missing from launcher/settings.ini')
@@ -127,7 +169,7 @@ def main():
     if not lifts_at:
         problems.append('tools/setup.py: LIFT_OPTIONS not found')
     build_keys = (lifts_at | setup_keys) - REBUILD_NOT
-    for k in sorted(lifts_at - set(s) - {'TOTK_LIFT_SPIN_GATES'}):   # SPIN_GATES: a developer switch, not in the launcher
+    for k in sorted(lifts_at - set(s) - fixed - {'TOTK_LIFT_SPIN_GATES'}):   # SPIN_GATES: a developer switch, not in the launcher
         problems.append(f'{k}: tools/setup.py LIFT_OPTIONS has it but it is not in launcher/settings.ini')
     for k, e in s.items():
         where = f'settings.ini:{e["_line"]} [{k}]'

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "uit_playtime.h"
 #include "version.h"   // build/version.h (tools/build_game.py, tools/version.py)
 #ifdef _WIN32
 #include <windows.h>
@@ -65,6 +66,39 @@ static FILE *open_cfg(const char *dir, char *cfg, size_t cap) {
 // [UIT 0170] the settings file this run read ("" when there is none): the in-game overlay saves its changes there
 static char g_cfg_path[4096];
 const char *uit_cfg_path(void) { return g_cfg_path; }
+/* [UIT 0511] The settings whose launcher default is On with a value the code must see (settings.ini "default = on",
+   "on = 1", or "env_default = yes"): the launcher writes no line for a default, so without this a fresh install ran them
+   Off while the launcher showed On. Each is set only when neither the environment nor ultrainstincttears.cfg set it
+   (build/uit_defaults.h, made from launcher/settings.ini by tools/uit_defaults.py; a player's Off is written as 0). */
+#if __has_include("uit_defaults.h")
+#include "uit_defaults.h"
+#else
+static const char *const uit_default_env[][2] = {{0, 0}};   /* (a build without tools/build_game.py) */
+static const char *const uit_fixed_keys[] = {0};
+#endif
+/* [UIT 0513] A setting the launcher no longer shows (launcher/fixed-settings.ini): its line in an older
+   ultrainstincttears.cfg is ignored, so every install runs the fixed value (the environment still sets it). */
+static int g_fixed_skipped;
+static inline int fixed_key(const char *k) {
+    for (int i = 0; uit_fixed_keys[i]; i++)
+        if (!strcmp(k, uit_fixed_keys[i])) return 1;
+    return 0;
+}
+static void apply_default_env(void) {
+    int n = 0;
+    char said[1024];
+    size_t o = 0;
+    said[0] = 0;
+    for (int i = 0; uit_default_env[i][0]; i++) {
+        if (getenv(uit_default_env[i][0])) continue;
+        setenv(uit_default_env[i][0], uit_default_env[i][1], 0);
+        n++;
+        if (o + 48 < sizeof said) o += (size_t)snprintf(said + o, sizeof said - o, "%s%s=%s", o ? " " : "", uit_default_env[i][0] + 5, uit_default_env[i][1]);
+    }
+    if (g_fixed_skipped)
+        fprintf(stderr, "[totk] [UIT 0513] %d line(s) in ultrainstincttears.cfg for settings that are now fixed were ignored\n", g_fixed_skipped);
+    if (n) fprintf(stderr, "[totk] [UIT 0511] %d default(s) from the launcher's settings (not in ultrainstincttears.cfg): %s\n", n, said);
+}
 static const char *default_exefs(void) {
     const char *exefs = "data/exefs";
 #ifdef _WIN32
@@ -91,6 +125,7 @@ static const char *default_exefs(void) {
                 {"romfs", "TOTK_ROMFS"}, {"shaders", "TOTK_SHADER_DIR"}, {"textures", "TOTK_BC7_DIR"},
                 {"saves", "TOTK_PROFILE_DIR"}, {"fonts", "TOTK_SHARED_FONTS"}};
             if (!strcmp(line, "exefs")) snprintf(g_exefs, sizeof g_exefs, "%s", eq + 1), exefs = g_exefs;
+            else if (!strncmp(line, "TOTK_", 5) && fixed_key(line)) g_fixed_skipped++;   // [UIT 0513]
             else if (!strncmp(line, "TOTK_", 5)) setenv(line, eq + 1, 0);
             else
                 for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++)
@@ -105,13 +140,75 @@ static const char *default_exefs(void) {
     return exefs;
 }
 
+/* [UIT 0471] TOTK_NV_SHADER_CACHE (launcher: Performance > Shaders > Keep NVIDIA's shader cache with the game; on by
+   default; =0 leaves the driver's own place): NVIDIA's driver keeps the shaders it compiled for the game in its own
+   cache folder, shared with every other program and limited in size (1 GB by default), so other games and a small
+   limit push the game's shaders out and they are compiled again in play. Before the Vulkan driver is loaded (it reads
+   them when it starts), __GL_SHADER_DISK_CACHE_PATH points that cache at data\nvidia-shader-cache in the game folder
+   (made here, empty: the driver fills it; nothing is shipped or downloaded) and __GL_SHADER_DISK_CACHE_SIZE raises
+   its limit to 10 GiB. A value the player set already is kept. Other drivers do not read these names. If the folder
+   cannot be made, nothing is set (the driver turns its cache off for a path that does not exist). The idea comes from
+   the Triforce project's notes; written anew. */
+#ifdef _WIN32
+#include <direct.h>
+#define NVC_MKDIR(p) _mkdir(p)
+#define NVC_SEP "\\"
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define NVC_MKDIR(p) mkdir((p), 0755)
+#define NVC_SEP "/"
+#endif
+#define NVC_SIZE "10737418240"
+static void nv_shader_cache(void) {
+    const char *e = getenv("TOTK_NV_SHADER_CACHE");
+    if (e && e[0] == '0' && !e[1]) {
+        fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: the driver's own folder (TOTK_NV_SHADER_CACHE=0)\n");
+        return;
+    }
+    const char *have = getenv("__GL_SHADER_DISK_CACHE_PATH");
+    char dir[4200];
+    if (have && *have) snprintf(dir, sizeof dir, "%s", have);
+    else {
+        char cwd[4096];
+#ifdef _WIN32
+        DWORD n = GetCurrentDirectoryA(sizeof cwd, cwd);
+        if (!n || n >= sizeof cwd) cwd[0] = 0;
+#else
+        if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+#endif
+        if (!cwd[0]) { fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: the game folder is unknown: the driver's own folder\n"); return; }
+        char data[4110];
+        snprintf(data, sizeof data, "%s" NVC_SEP "data", cwd);
+        snprintf(dir, sizeof dir, "%s" NVC_SEP "nvidia-shader-cache", data);
+        NVC_MKDIR(data);   // (exists after setup)
+        NVC_MKDIR(dir);
+#ifdef _WIN32
+        DWORD a = GetFileAttributesA(dir);
+        int ok = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+        struct stat st;
+        int ok = !stat(dir, &st) && S_ISDIR(st.st_mode);
+#endif
+        if (!ok) { fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: cannot make %s: the driver's own folder\n", dir); return; }
+        setenv("__GL_SHADER_DISK_CACHE_PATH", dir, 0);
+    }
+    const char *sz = getenv("__GL_SHADER_DISK_CACHE_SIZE");
+    if (!sz || !*sz) setenv("__GL_SHADER_DISK_CACHE_SIZE", NVC_SIZE, 0);
+    sz = getenv("__GL_SHADER_DISK_CACHE_SIZE");
+    fprintf(stderr, "[totk] [UIT 0471] NVIDIA shader cache: %s (%s), up to %s bytes%s (TOTK_NV_SHADER_CACHE=0: the driver's own folder)\n", dir,
+            have && *have ? "the folder already set" : "in the game folder", sz ? sz : "?", sz && strcmp(sz, NVC_SIZE) ? " (the size already set)" : "");
+}
+
 int main(int argc, char **argv) {
     setvbuf(stderr, NULL, _IONBF, 0);
     plat_init();   // [UIT 0259] first: it may point stderr at lasrecomp.log, which then gets the version line too
     fprintf(stderr, "Ultra Instinct Tears %s (commit %s)\n", ULTRS_VERSION, ULTRS_COMMIT);   // first line of every log
     if (argc > 2) { fprintf(stderr, "usage: UltraInstinctTears [exefs dir]\n"); return 2; }
     const char *exefs = argc == 2 ? argv[1] : default_exefs();
+    apply_default_env();   // [UIT 0511] after the settings file: what it lacks gets the launcher's default
     plat_log_settings();   // [UIT 0362] the settings file's TOTK_LOG_UNBUFFERED
+    nv_shader_cache();   // [UIT 0471] before anything loads the Vulkan driver (window_init)
     plat_crash_handler_install();
     if (!g_window) {
 #ifdef _WIN32
@@ -139,6 +236,7 @@ int main(int argc, char **argv) {
     const char *headless = getenv("TOTK_HEADLESS");
     if (headless && strcmp(headless, "0")) game_main(NULL);
     if (!window_init()) runtime_fail("window (TOTK_HEADLESS=1 runs without one)");
+    uit_playtime_start();   // [UIT 0481] play time across runs (<profile>/playtime.txt): not for headless runs
     pthread_attr_t a;
     pthread_attr_init(&a);
     // the host stack under the main guest thread's calls: [UIT 0121] Windows 64 MiB reserved, committed as used

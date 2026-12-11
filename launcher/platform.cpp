@@ -3,6 +3,7 @@
 #include "platform.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 #include <time.h>
 
 #include "version.h"
@@ -34,9 +35,55 @@ mini::string join(const mini::string &dir, const mini::string &name) {
 #endif
 }
 
+bool process_running(const char *exe_name) {
+#ifdef _WIN32
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32 pe;
+    pe.dwSize = sizeof pe;
+    bool found = false;
+    if (Process32First(snap, &pe)) {
+        do {
+            if (SDL_strcasecmp(pe.szExeFile, exe_name) == 0 && pe.th32ProcessID != GetCurrentProcessId()) { found = true; break; }
+        } while (Process32Next(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+#else
+    (void)exe_name;
+    return false;
+#endif
+}
+
 bool file_exists(const mini::string &path) {
     SDL_PathInfo info;
     return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;
+}
+
+bool write_stdout_line(const mini::string &line) {
+#ifdef _WIN32
+    // GetStdHandle: NULL when the process has no standard handles, INVALID_HANDLE_VALUE on failure; validation happens at
+    // WriteFile (Microsoft Learn, GetStdHandle > Return value, Remarks). A /SUBSYSTEM:WINDOWS exe gets no console, but the
+    // handles its parent passed (a pipe from RecompLauncher) are still in the process table.
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    mini::string s = line + "\n";
+    const char *p = s.c_str();
+    size_t left = s.size();
+    while (left) {
+        DWORD n = 0;
+        if (!WriteFile(h, p, (DWORD)left, &n, nullptr) || n == 0) return false;
+        p += n, left -= n;
+    }
+    // A pipe or the console has no buffer of ours to flush (WriteFile hands the bytes over). FlushFileBuffers is for a file
+    // a parent redirected to; on the server end of a named pipe it would wait until the reader has read everything, and on
+    // the console it fails (Microsoft Learn, FlushFileBuffers > Parameters, Return value).
+    if (GetFileType(h) == FILE_TYPE_DISK) FlushFileBuffers(h);
+    return true;
+#else
+    fputs(line.c_str(), stdout), fputc('\n', stdout), fflush(stdout);
+    return true;
+#endif
 }
 
 mini::string timestamp() {

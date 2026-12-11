@@ -21,6 +21,8 @@
 #include "host/hle.h"
 #include "vkb.h"
 #include "vkb_shader.h"
+#include "vkb_uboset.h"   // [UIT 0525]
+#include "vkb_hdr.h"   // [UIT 0492]
 #include "vkb_xnotes.h"
 #include "vkb_spv.h"
 #include "vkb_shbin.h"
@@ -29,12 +31,31 @@
 
 #define VLOG(...) LOG("[vk] " __VA_ARGS__)
 
-static VkDescriptorSetLayout g_layout[2];   // 0 graphics, 1 compute
+static VkDescriptorSetLayout g_layout[3];   // 0 graphics, 1 compute, 2 graphics uniform buffers (TOTK_VK_UBO_SET)
 static VkPipelineLayout g_playout[2];
 static uint64_t g_layout_fp[2];   // [UIT 0034] the layouts' fingerprint: part of the shader binary cache's key
+static _Atomic uint64_t g_pos_store[2];   // [UIT 0473] vertex shaders given the position store / left as they are
+void vkb_shader_pos_store_stats(uint64_t *given, uint64_t *left) { *given = g_pos_store[0]; *left = g_pos_store[1]; }
 
+// [UIT 0525] TOTK_VK_UBO_SET (vkb_uboset.h): 0 off (one set per draw, as before), 1 on, 2 check. Read once: the
+// layouts, every shader object and the shader binary cache's key depend on it (a change needs a restart).
+int vkb_ubo_set_mode(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_VK_UBO_SET");
+        int m = !e || !*e || (e[0] == '0' && !e[1]) ? 0 : (e[0] == '2' || !strcmp(e, "check")) ? 2 : 1;
+        VLOG("[UIT 0525] uniform buffers in a set of their own (TOTK_VK_UBO_SET): %s", m == 2 ? "check" : m ? "on" : "off");
+        v = m;
+    }
+    return v;
+}
+static _Atomic uint64_t g_uboset_bad;   // [UIT 0525] shaders whose uniform buffers could not be moved
+uint64_t vkb_uboset_bad(void) { return atomic_load(&g_uboset_bad); }
 static void make_layouts(void) {
-    for (int compute = 0; compute < 2; compute++) {
+    int split = vkb_ubo_set_mode() != 0;
+    for (int li = 0; li < 3; li++) {
+        int compute = li == 1;
+        if (li == 2 && !split) break;
         VkDescriptorSetLayoutBinding b[128];
         VkDescriptorBindingFlags fl[128];
         uint32_t n = 0;
@@ -47,26 +68,36 @@ static void make_layouts(void) {
                 {VKB_B_IMG, VKB_NIMG, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}};
             for (unsigned k = 0; k < sizeof r / sizeof *r; k++)
                 for (uint32_t i = 0; i < r[k].count; i++) {
+                    if (split && !compute && !vkb_uboset_in(base + r[k].off + i, li == 2)) continue;   // [UIT 0525]
                     b[n] = (VkDescriptorSetLayoutBinding){base + r[k].off + i, r[k].type, 1, sf, NULL};
                     fl[n++] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;   // only what the shaders use is written
                 }
         }
-        g_layout_fp[compute] = shbin_fnv(b, n * sizeof *b, shbin_fnv(fl, n * sizeof *fl, (uint64_t)vkb_db_on() + 1));   // [UIT 0034] (pointers in b are NULL)
+        uint64_t fp = shbin_fnv(b, n * sizeof *b, shbin_fnv(fl, n * sizeof *fl, (uint64_t)vkb_db_on() + 1));   // [UIT 0034] (pointers in b are NULL)
+        if (li == 2) g_layout_fp[0] = shbin_fnv(&fp, sizeof fp, shbin_fnv("UIT-0525", 8, g_layout_fp[0]));   // [UIT 0525] both sets
+        else g_layout_fp[compute] = fp;
+        const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();   // [UIT 0473] TOTK_DLSS_DRAW_MV only
+        if (pr && li == 0) g_layout_fp[compute] = shbin_fnv(pr, sizeof *pr, shbin_fnv("UIT-0473", 8, g_layout_fp[compute]));
         VkDescriptorSetLayoutBindingFlagsCreateInfo fi = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
                                                           .bindingCount = n, .pBindingFlags = fl};
         VkDescriptorSetLayoutCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &fi, .bindingCount = n, .pBindings = b};
         if (vkb_db_on()) { ci.pNext = NULL; ci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT; }   // vkb_desc.c
-        if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &ci, NULL, &g_layout[compute]), "descriptor set layout")) die("layout");
-        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_layout[compute]};
+        if (!vk_check(vk.vkCreateDescriptorSetLayout(vkc.device, &ci, NULL, &g_layout[li]), "descriptor set layout")) die("layout");
+    }
+    for (int compute = 0; compute < 2; compute++) {
+        const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();
+        VkDescriptorSetLayout sl[2] = {g_layout[compute], g_layout[2]};
+        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = split && !compute ? 2 : 1,
+                                         .pSetLayouts = sl, .pushConstantRangeCount = pr ? 1 : 0, .pPushConstantRanges = pr};
         if (!vk_check(vk.vkCreatePipelineLayout(vkc.device, &pi, NULL, &g_playout[compute]), "pipeline layout")) die("layout");
     }
-    if (vkb_db_on()) vkb_db_layouts(g_layout);
+    if (vkb_db_on()) vkb_db_layouts(g_layout, split ? 3 : 2);
 }
 // Made once, under pthread_once: the shader warm-up threads (create_object) and the recording threads ask for the layouts
 // at the same moment at the start of a run; unguarded, a thread could see the graphics layout made and the compute one
 // not yet (a compute shader object created with a null set layout), or two threads made and overwrote them.
 static pthread_once_t g_layout_once = PTHREAD_ONCE_INIT;
-VkDescriptorSetLayout vkb_set_layout(int compute) { pthread_once(&g_layout_once, make_layouts); return g_layout[compute]; }
+VkDescriptorSetLayout vkb_set_layout(int compute) { pthread_once(&g_layout_once, make_layouts); return g_layout[compute]; }   // 2: [UIT 0525]
 VkPipelineLayout vkb_pipeline_layout(int compute) { pthread_once(&g_layout_once, make_layouts); return g_playout[compute]; }
 
 // ---------------- the reflection (<key>.res.json): a small reader for its fixed shape ----------------
@@ -199,6 +230,8 @@ static uint32_t g_bin_ver;
 static _Atomic uint64_t g_bin_mismatch;   // [UIT 0138] loaded, but the driver exported something else (bin_roundtrip)
 static _Atomic uint64_t g_bin_hits, g_bin_writes, g_bin_refused, g_bin_hit_ns, g_bin_spv_ns, g_bin_spv_n;
 static pthread_once_t g_bin_once = PTHREAD_ONCE_INIT;
+static char g_bin_run[1100];   // [UIT 0486] the run marker, removed at a normal exit
+void vkb_shader_bin_clean_exit(void) { if (g_bin_run[0]) DeleteFileA(g_bin_run); }
 static void bin_init(void) {
     const char *e = getenv("TOTK_SHADER_BINARY_CACHE");
     g_bin_on = 0;
@@ -212,7 +245,44 @@ static void bin_init(void) {
     g_bin_ver = so.shaderBinaryVersion;
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/bin", cache_dir());
+    // [UIT 0486] the folder's identity and a run marker, as totk-pc-recomp's pipeline cache header: the binaries are kept
+    // only for the GPU and driver that made them (vendor, device, driver version, the binary UUID and version), and only
+    // when the run that last used them ended normally. Otherwise the folder is set aside whole (bin-old-<n>, never
+    // deleted: the player can remove it) and this run starts with an empty one.
+    VkPhysicalDeviceProperties *pp = &p2.properties;
+    char ident[160], idpath[1100], runpath[1100], have[160] = "";
+    int n = snprintf(ident, sizeof ident, "vendor %04x device %04x driver %u binary %u uuid ", pp->vendorID, pp->deviceID,
+                     pp->driverVersion, g_bin_ver);
+    for (int i = 0; i < 16 && n > 0 && n < (int)sizeof ident - 3; i++) n += snprintf(ident + n, sizeof ident - (size_t)n, "%02x", g_bin_uuid[i]);
+    snprintf(idpath, sizeof idpath, "%s/identity.txt", dir);
+    snprintf(runpath, sizeof runpath, "%s/in-use.txt", dir);
+    FILE *f = fopen(idpath, "rb");
+    if (f) { size_t r = fread(have, 1, sizeof have - 1, f); have[r] = 0; have[strcspn(have, "\r\n")] = 0; fclose(f); }
+    DWORD da = GetFileAttributesA(dir);
+    int exists = da != INVALID_FILE_ATTRIBUTES && (da & FILE_ATTRIBUTE_DIRECTORY);
+    DWORD ra = GetFileAttributesA(runpath);
+    int unclean = exists && ra != INVALID_FILE_ATTRIBUTES;
+    int other = exists && strcmp(have, ident);
+    if (unclean || other) {
+        char old[1100];
+        int moved = 0;
+        for (int i = 1; i < 1000 && !moved; i++) {
+            snprintf(old, sizeof old, "%s/bin-old-%d", cache_dir(), i);
+            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) moved = MoveFileExA(dir, old, 0) != 0;
+        }
+        if (!moved) {
+            VLOG("[UIT 0486] shader binary cache: off for this run: %s, and %s could not be set aside", unclean ?
+                 "the last run that used it did not end normally" : "it was made for another GPU or driver", dir);
+            return;
+        }
+        VLOG("[UIT 0486] shader binary cache: %s; the old files are in %s, this run starts empty", unclean ?
+             "the last run that used it did not end normally (a crash or a lost GPU)" : have[0] ?
+             "made for another GPU or driver" : "no identity file (made before UIT 0486)", old);
+    }
     CreateDirectoryA(dir, NULL);   // exists already: fine
+    if ((f = fopen(idpath, "wb"))) { fprintf(f, "%s\n", ident); fclose(f); }
+    if ((f = fopen(runpath, "wb"))) { fputs("This run is using the binaries. Removed when it ends normally.\n", f); fclose(f); }
+    snprintf(g_bin_run, sizeof g_bin_run, "%s", runpath);
     g_bin_on = 1;
     VLOG("shader binary cache on (TOTK_SHADER_BINARY_CACHE=1; off by default): %s, driver binary version %u", dir, g_bin_ver);
 }
@@ -317,11 +387,14 @@ static int bin_roundtrip(VkShaderEXT obj, const void *d, size_t dn) {
 }
 static VkResult create_object_raw(VkShaderStageFlagBits stage, const uint32_t *spv, size_t bytes, VkShaderEXT *obj) {
     int compute = stage == VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayout layout = vkb_set_layout(compute);
+    VkDescriptorSetLayout layout[2] = {vkb_set_layout(compute), compute ? VK_NULL_HANDLE : g_layout[2]};
     VkShaderCreateInfoEXT ci = {VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT, .stage = stage,
         .nextStage = stage == VK_SHADER_STAGE_VERTEX_BIT ? VK_SHADER_STAGE_FRAGMENT_BIT : 0,
         .codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT, .codeSize = bytes, .pCode = spv, .pName = "main",
-        .setLayoutCount = 1, .pSetLayouts = &layout};
+        .setLayoutCount = !compute && vkb_ubo_set_mode() ? 2 : 1, .pSetLayouts = layout};   // [UIT 0525] set 1: uniform buffers
+    // [UIT 0473] the vertex push constants of TOTK_DLSS_DRAW_MV: every graphics shader object has the same range
+    const VkPushConstantRange *pr = compute ? NULL : vkb_dmv_push_range();
+    if (pr) { ci.pushConstantRangeCount = 1; ci.pPushConstantRanges = pr; }
     pthread_once(&g_bin_once, bin_init);
     if (g_bin_on <= 0) return vk.vkCreateShadersEXT(vkc.device, 1, &ci, NULL, obj);
     // [UIT 0135] binaries made on a device with robust buffer access (TOTK_VK_ROBUST=1) carry the driver's bounds checks
@@ -592,6 +665,7 @@ static int load(vkb_shader *s, const char *key, int nvn_stage, int defer, const 
             free(j); free(spv); return 0;
         } else if (atomic_fetch_add(&g_cg_nosize, 1) < 4) VLOG("[UIT 0391] compute shader %.16s: no thread-group size in its program, left as translated", key);
     }
+    if (nvn_stage == 1) vkb_hdr_shader(&spv, &nspv, key);   // [UIT 0492] HDR10: the tonemap swap, FSR 1's clamps (before the remap)
     s->stage = nvn_stage;
     uint32_t base = nvn_stage == 1 ? VKB_STAGE_BINDINGS : 0;
     uint32_t remap[256];   // translator binding -> universal binding (UINT32_MAX: unknown)
@@ -669,6 +743,16 @@ static int load(vkb_shader *s, const char *key, int nvn_stage, int defer, const 
         }
         i += wc;
     }
+    if (nvn_stage != 5 && vkb_ubo_set_mode()) {   // [UIT 0525] the uniform buffers into set 1 (vkb_uboset.h)
+        int r = vkb_uboset_spv(spv, nw);
+        if (r < 0 || (vkb_ubo_set_mode() == 2 && !vkb_uboset_spv_ok(spv, nw))) {
+            s->unsupported = 1;
+            atomic_fetch_add_explicit(&g_uboset_bad, 1, memory_order_relaxed);
+            static _Atomic int said;
+            if (said++ < 16) VLOG("[UIT 0525] shader %s: uniform buffer bindings not moved to set 1 (%s): its draws are skipped", key,
+                                  r < 0 ? "a binding without its set" : "check failed");
+        }
+    }
     if (dref_clamp_on()) {   // [UIT 0351] (above)
         uint32_t *c = NULL;
         size_t cw = 0;
@@ -683,6 +767,18 @@ static int load(vkb_shader *s, const char *key, int nvn_stage, int defer, const 
                 VLOG("[depth compare clamp] %llu shaders so far, %llu compares (this one %.16s: %d)", (unsigned long long)ns,
                      (unsigned long long)nc, key, n);
         }
+    }
+    if (nvn_stage == 0 && vkb_dmv_on()) {   // [UIT 0473] TOTK_DLSS_DRAW_MV: the vertex shader also stores its clip positions
+        uint32_t *c = NULL;
+        size_t cw = 0;
+        if (vkb_spv_pos_store(spv, nspv / 4, &c, &cw)) {
+            free(spv);
+            spv = c;
+            nspv = cw * 4;
+            s->pos_store = 1;
+            atomic_fetch_add_explicit(&g_pos_store[0], 1, memory_order_relaxed);
+        } else if (atomic_fetch_add_explicit(&g_pos_store[1], 1, memory_order_relaxed) < 4)
+            VLOG("[UIT 0473] vertex shader %.16s: its positions are not stored (a form the rewrite does not handle): its draws keep the camera motion", key);
     }
     VkShaderStageFlagBits stage = nvn_stage == 0 ? VK_SHADER_STAGE_VERTEX_BIT : nvn_stage == 1 ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
     if (defer) {   // [UIT 0039] everything but the driver compile: async_compile makes the object
@@ -1407,9 +1503,9 @@ static void *async_thread(void *unused) {
     return NULL;
 }
 static void async_init(void) {
-    const char *e = getenv("TOTK_SHADER_ASYNC");
-    g_async = e && atoi(e) > 0;
-    if (!g_async) return;
+    const char *e = getenv("TOTK_SHADER_ASYNC");   // on unless =0 (since test build 8)
+    g_async = !(e && *e && atoi(e) <= 0);
+    if (!g_async) { VLOG("[shaders] async off (TOTK_SHADER_ASYNC=0): a shader the warm-up missed pauses the game while it builds"); return; }
     int started = 0;
     for (int i = 0; i < ASYNC_THREADS; i++) {
         pthread_t t;
@@ -1465,6 +1561,7 @@ void vkb_shader_wait(const vkb_shader *cs) {
     __atomic_fetch_add(&vkb_shader_load_ns, dt, __ATOMIC_RELAXED);
 }
 void vkb_shader_async_skipped(void) { atomic_fetch_add(&g_as_skipped, 1); async_log(); }
+uint64_t vkb_shader_skipped_total(void) { return atomic_load(&g_as_skipped); }   // [UIT 0486] the overlay's "left out"
 
 // ---- [UIT native] TOTK_SHADER_EARLY: shaders started when the game hands them over, not when first drawn with.
 // The game gives a program its shaders (nvnProgramSetShaders) when it loads the model or effect, usually well before

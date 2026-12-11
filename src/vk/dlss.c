@@ -29,8 +29,9 @@ int dlss_upscaler(void) {
     if (!e || !*e) u = UPSCALER_LEGACY;
     else if (!_stricmp(e, "dlss")) u = UPSCALER_DLSS;
     else if (!_stricmp(e, "fsr")) u = UPSCALER_FSR;
+    else if (!_stricmp(e, "fsr3")) u = UPSCALER_FSR3;   // [UIT 0487]
     else if (!_stricmp(e, "off") || !strcmp(e, "0")) u = UPSCALER_OFF;
-    else { LOG("TOTK_UPSCALER=%s is not fsr, dlss or off: ignored", e); u = UPSCALER_LEGACY; }
+    else { LOG("TOTK_UPSCALER=%s is not fsr, fsr3, dlss or off: ignored", e); u = UPSCALER_LEGACY; }
     return u;
 }
 
@@ -77,7 +78,9 @@ static int preset(void) {
     return p;
 }
 
-static atomic_int g_state;        // 0 not tried, 1 Streamline loaded, 2 DLSS supported, -1 none
+static atomic_int g_state;        // 0 not tried, 1 Streamline loaded (FSR 3.1: asked for), 2 DLSS supported (FSR 3.1: ready), -1 none
+int dlss_engine_fsr3(void) { return dlss_upscaler() == UPSCALER_FSR3; }
+const char *dlss_engine_name(void) { return dlss_engine_fsr3() ? "FSR 3.1" : "DLSS"; }
 static atomic_int g_off;          // F10
 static atomic_int g_failures;
 
@@ -85,6 +88,7 @@ PFN_vkGetInstanceProcAddr dlss_vk_loader(PFN_vkGetInstanceProcAddr loader) {
     const char *rr = getenv("TOTK_RENDER_RES");
     if (!main_render_res_patch && rr && *rr && strcmp(rr, "auto") && strcmp(rr, "0"))
         LOG("TOTK_RENDER_RES=%s ignored: render-res patch not applied (the lift skipped it)", rr);
+    if (dlss_engine_fsr3()) { atomic_store(&g_state, 1); return loader; }   // [UIT 0487] no Streamline: the loader as it is
     if (dlss_upscaler() != UPSCALER_DLSS) { atomic_store(&g_state, -1); return loader; }
     if (!dlss_sl_built()) {
         LOG("TOTK_UPSCALER=dlss, but this build was made with --no-dlss: FSR instead (run setup.py again without --no-dlss)");
@@ -103,6 +107,13 @@ PFN_vkGetInstanceProcAddr dlss_vk_loader(PFN_vkGetInstanceProcAddr loader) {
 
 void dlss_device_created(VkPhysicalDevice gpu) {
     if (atomic_load(&g_state) != 1) return;
+    if (dlss_engine_fsr3()) {   // [UIT 0487] FSR 3.1 runs on any GPU this renderer runs on (compute and storage images)
+        (void)gpu;
+        atomic_store(&g_state, 2);
+        LOG("FSR 3.1 ready: mode %s (F10 turns it off and on)", dlss_mode_name(dlss_mode()));
+        if (!main_render_res_patch) LOG("render-res patch not applied: FSR 3.1 runs at the game's own scene size");
+        return;
+    }
     int ok = dlss_sl_supported(gpu);
     atomic_store(&g_state, ok ? 2 : -1);
     if (ok) LOG("DLSS ready: mode %s, preset %c (F10 turns it off and on)", dlss_mode_name(dlss_mode()), preset() ? 'A' + preset() - 1 : '-');
@@ -124,6 +135,11 @@ void dlss_toggle(void) {
 // Five failed evaluates in a row (each followed by ~5 s of back-off, gfx/vkb_dlss.c): DLSS is given up for the run, and
 // the scene size goes back to the game's own where it was DLSS's (totk_render_res_on), so the fallback is not a 720p
 // scene upscaled by the game's filter.
+void dlss_note_failure_final(void) {
+    if (atomic_exchange(&g_state, -1) == 2)
+        LOG("%s is off for this run (the reason is logged above): the game's own upscale at its own scene size from here on",
+            dlss_engine_name());
+}
 void dlss_note_failure(void) {
     if (atomic_fetch_add(&g_failures, 1) + 1 == 5 && atomic_load(&g_state) == 2) {
         atomic_store(&g_state, -1);
@@ -171,7 +187,7 @@ int dlss_render_size(unsigned *w, unsigned *h) {
         *w = ((unsigned)(cw * s + 1)) & ~1u;
         *h = ((unsigned)(ch * s + 1)) & ~1u;
         uint32_t ow = 0, oh = 0;
-        if (dlss_sl_optimal(dlss_mode(), cw, ch, &ow, &oh) && ow >= 320 && oh >= 180 && ow <= cw && oh <= ch) { *w = ow & ~1u; *h = oh & ~1u; }
+        if (!dlss_engine_fsr3() && dlss_sl_optimal(dlss_mode(), cw, ch, &ow, &oh) && ow >= 320 && oh >= 180 && ow <= cw && oh <= ch) { *w = ow & ~1u; *h = oh & ~1u; }
     }
     // the scene targets live in heaps sized for the planned scene (1600x900 docked, grown with the canvas)
     uint64_t budget = uit_scene_budget();
@@ -190,7 +206,7 @@ int totk_render_res_on(void) {
     if (v >= 0) return v && (explicit_size || atomic_load(&g_state) == 2);   // DLSS given up: the game's own size again
 
     int st = atomic_load(&g_state);
-    if (!explicit_size && st >= 0 && st < 2 && dlss_upscaler() == UPSCALER_DLSS) return 0;   // the device is not up yet: ask again
+    if (!explicit_size && st >= 0 && st < 2 && (dlss_upscaler() == UPSCALER_DLSS || dlss_engine_fsr3())) return 0;   // the device is not up yet: ask again
     unsigned w = 0, h = 0;
     int on = dlss_render_size(&w, &h);
     if (on) {

@@ -21,16 +21,19 @@
 #include "../src/host/input_map.h"
 #include "../src/host/modfs.h"
 #include "../src/host/game_exit.h"   // [UIT 0294] Restart game
+#include "../src/host/uit_playtime.h"   // [UIT 0481] play time on the Play tab
 #include "model.h"
 #include "notes.h"
 #include "platform.h"
 #include "save_backup.h"
+#include "saveedit.h"      // [UIT 0475] the Saves tab
 #include "single_instance.h"
 #include "ui.h"
 #include "unzip.h"          // [UIT 0433] the installer
 #include "sha256.h"
 #include "newest.h"        // [UIT 0435] the newest release
 #include "install_os.h"
+#include "cmdline.h"
 
 using namespace ut;
 
@@ -50,19 +53,22 @@ enum Glyph { G_Move, G_Change, G_Accept, G_Back, G_Reset, G_Tabs, G_Page, G_Play
 
 // ---------------------------------------------------------------- screens
 
-// 0032: the Stutter tab is the "Stutter" section of Performance (settings.ini: section = Stutter)
-static const char *kTabNames[] = {"Play", "Graphics", "Performance", "Game", "Mods", "Advanced", "About"};
-static const char *kTabKeys[] = {"", "graphics", "performance", "game", "mods", "advanced", ""};
+// [UIT 0540] a tab: its own groups first (the common settings), then folded sections of expert groups
+// (Performance > Expert tuning, Advanced > Developer tools; settings.ini: section =)
+static const char *kTabNames[] = {"Play", "Graphics", "Performance", "Game", "Mods", "Saves", "Advanced", "About"};
+static const char *kTabKeys[] = {"", "graphics", "performance", "game", "mods", "saves", "advanced", ""};
 static const char *kTabBlurb[] = {
     "",
-    "How the picture is scaled and shown.",
-    "Frame rate, how the game paces itself, and stutter (shader warm-up and texture streaming).",
-    "Language, controller and sound.",
+    "The window, upscaling, detail, colour and HDR.",
+    "Frame rate, shader warm-up and texture streaming. Expert tuning for threads and the renderer is folded at the end.",
+    "Controller, mouse, sound, language, the in-game overlay, screenshots, saves, amiibo and cheats.",
     "RomFS mods: install them, turn each on or off and set which one wins a file both change. Changes apply the next time you press Play.",
-    "Folders, troubleshooting and developer switches. Most players never need these.",
+    "",   // Saves: its own line (saves_ui.inc tab_blurb)
+    "Updates, folders and troubleshooting. Developer tools are folded at the end. Most players never need these.",
     "",
 };
-enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_ADVANCED = 5, TAB_ABOUT = 6, TAB_COUNT = 7 };
+static_assert(sizeof kTabBlurb / sizeof kTabBlurb[0] == sizeof kTabNames / sizeof kTabNames[0], "one blurb per tab");
+enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_SAVES = 5, TAB_ADVANCED = 6, TAB_ABOUT = 7, TAB_COUNT = 8 };
 
 enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Quit, B_ResetGroup, B_Update, B_Report,
            B_ModFile, B_ModFolder, B_ModInbox, B_ModAllOn, B_ModAllOff, B_ModOpen, B_Speed,
@@ -71,12 +77,12 @@ enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, 
            B_SearchIn };   // [UIT 0251] "Show the matches in <tab>" (gid = the tab number)
 
 struct Item {
-    enum Kind { Row, Group, Heading, Button, Note, Mod } kind;
+    enum Kind { Row, Group, Heading, Button, Note, Mod, Sv } kind;
     int idx = -1;              // setting index (Row), button id (Button; B_ResetGroup resets the group gid), mod (Mod)
     mini::string label;         // group / heading name
     mini::string gid;           // group id: tab/group (+ when folded)
     float h = 0;               // design units
-    bool focusable() const { return kind == Row || kind == Group || kind == Button || kind == Mod; }
+    bool focusable() const { return kind == Row || kind == Group || kind == Button || kind == Mod || kind == Sv; }
 };
 
 struct Modal {
@@ -89,7 +95,8 @@ struct Modal {
     bool danger = false;
     // Edit
     int setting = -1;
-    mini::string buf, error;
+    mini::string buf, error, hint;
+    mini::function<bool(const mini::string &, mini::string *)> on_text;   // [UIT 0475] a text entry that is not a setting (the Saves tab): true closes the dialog
     int kr = 0, kc = 0;                                      // on-screen keyboard cursor
     bool shift = false;
     float open_t = 0;
@@ -117,6 +124,13 @@ static const char *kOskSpecial[] = {"Shift", "Space", "Delete", "Clear", "Paste"
 static const char *kSearchRows[] = {"1234567890", "qwertyuiop", "asdfghjkl+", "zxcvbnm-_."};
 enum { SOSK_SPECIAL_ROW = 4 };
 static const char *kSearchSpecial[] = {"Space", "Delete", "Clear", "Done"};
+
+// [UIT 0540] RecompLauncher (recomplauncher.com) sets RECOMPLAUNCHER=1 for the game and its setup step: it installs and
+// updates the game itself, so nothing here may update, replace or repair the files under it (tools/update.py checks it too).
+static bool under_recomplauncher() {
+    const char *v = SDL_getenv("RECOMPLAUNCHER");
+    return v && v[0] == '1' && !v[1];
+}
 
 struct App {
     SDL_Window *win = nullptr;
@@ -199,7 +213,7 @@ struct App {
     mini::string tok(int i) const { return token(S[i], val(i)); }
     mini::string shown(int i) const { return display(S[i], val(i)); }
 
-    // [UIT 0270] Game > Controller > Confirm button (TOTK_UI_CONFIRM): which face button confirms here and in the
+    // [UIT 0270] Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM): which face button confirms here and in the
     // overlay. By position, as SDL reports them: standard = the bottom (south) button confirms and the right (east) one
     // goes back; game = the right one confirms and the bottom one goes back, as in the game. Names follow the controller.
     bool confirm_game() const { int i = idx("TOTK_UI_CONFIRM"); return i >= 0 && tok(i) == "game"; }
@@ -221,7 +235,7 @@ struct App {
     static mini::string running_note(const Setting &s) {
         if (s.rebuild) return "Takes effect after the game is rebuilt (About > Rebuild the game)";
         if (s.applies == Applies::Live) return "Takes effect after restarting the game (the in-game overlay changes it now)";
-        if (s.applies == Applies::Setup) return "Takes effect at the next setup run";
+        if (s.applies == Applies::Setup) return "Takes effect the next time the game is built";
         return "Takes effect after restarting the game";
     }
 
@@ -334,8 +348,14 @@ struct App {
 
     // ---------------------------------------------------------------- layout model
     void build_items() {
+        mini::string svkeep = tab == TAB_SAVES && sv.want_key.empty() ? sv_focus_key() : mini::string();   // [UIT 0475] keep the row
         items.clear();
         swords = search_tab(tab) ? search_words(query[tab]) : mini::vector<mini::string>();
+        if (tab == TAB_SAVES) {   // [UIT 0475] the save editor: its own pages; the search filters them
+            if (!svkeep.empty()) sv.want_key = svkeep;
+            sv_build_items();
+            return;
+        }
         if (!swords.empty()) { build_search_items(); return; }
         if (tab == TAB_PLAY) {
             for (int b : {B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_Quit}) items.push_back({Item::Button, b, "", "", 0});
@@ -371,7 +391,7 @@ struct App {
                 secs.push_back(sec_gid(S[i])), sec_first[sec_gid(S[i])] = &S[i];
         emit_groups("");
         for (const mini::string &sg : secs) {
-            items.push_back({Item::Group, -1, section_label(sg), sg, 58});
+            items.push_back({Item::Group, -1, section_label(sg), sg, 84});   // [UIT 0540] a section: a taller two-line header
             if (expanded.count(sg)) emit_groups(sec_first[sg]->section);
         }
     }
@@ -424,7 +444,9 @@ struct App {
     static bool is_sec(const mini::string &g) { return g.size() > 4 && g.compare(0, 4, "sec:") == 0; }
     mini::string section_label(const mini::string &sg) const {
         mini::string n = sg.substr(sg.rfind('/') + 1);
-        return n == "Stutter" ? "Stutter: shader warm-up and texture streaming" : n;
+        // [UIT 0540] what a folded section holds, in its heading
+        return n == "Expert tuning" ? "Expert tuning: threads, GPU recording, memory copies, game code"
+             : n == "Developer tools" ? "Developer tools: profiling, logging, capture, tracing" : n;
     }
 
     int group_count(const mini::string &g, int *changed, mini::vector<int> *members = nullptr) const {
@@ -688,6 +710,7 @@ struct App {
         if (search_tab(t)) last_stab = t;
         grab = -1;
         if (t == TAB_MODS && task_kind == T_None) mods_reload();   // rebuilds the items
+        if (t == TAB_SAVES && sv.page == SP_Slots) sv.scanned = false;   // [UIT 0475] look at the disk again
         build_items();
         clamp_focus();
         frect_valid = false;
@@ -786,7 +809,7 @@ struct App {
     SDL_Mutex *pick_mu = nullptr;
     mini::vector<mini::string> picked;   // from the file dialog (its callback may run on another thread)
     bool picked_ready = false;
-    enum PickKind { P_Update, P_Mod, P_InstFolder, P_InstGame } pick_kind = P_Update;   // what the dialog was opened for
+    enum PickKind { P_Update, P_Mod, P_InstFolder, P_InstGame, P_InstBase, P_InstUpdate, P_InstKeys } pick_kind = P_Update;   // what the dialog was opened for
     bool scan_file = false;
     struct Pkg { mini::string ref, label, version, commit, when; };
     // [UIT 0281] scan --online's "release" line: the newest GitHub release (tools/update.py online_line)
@@ -859,7 +882,7 @@ struct App {
         auto r = i >= 0 ? raw(i) : cfg.get(key);
         return r && !r->empty() && *r != "-" ? *r : mini::string();
     }
-    static mini::string quote(const mini::string &x) { return "\"" + x + "\""; }
+    static mini::string quote(const mini::string &x) { return ut::quote(x); }
     mini::string python_cmd() const {
         mini::string py = setting_text("TOTK_LAUNCHER_PYTHON");
 #ifdef _WIN32
@@ -916,8 +939,8 @@ struct App {
         if (running) { flash("Close the game first"); return false; }
         mini::string tools = join(dir, "tools"), helper = join(tools, script);
         if (!file_exists(helper)) {
-            message(title, mini::string("tools\\") + script + " is not in the game folder. It comes with the source package: this works in a "
-                    "folder that tools/setup.py built in place.");
+            message(title, "This needs the tools folder that comes with the source package, and this game folder does not have it. "
+                    "It works in a game folder built from that package with setup.bat.");
             return false;
         }
         save_now();
@@ -943,6 +966,7 @@ struct App {
     }
 
     void update_start(const mini::string &file = {}) {
+        if (under_recomplauncher()) { message("Install update", kRlUpdates); return; }   // [UIT 0540]
         mini::string args = " scan --tsv";
         if (!file.empty()) args += " --file " + quote(file);
         scan_file = !file.empty();
@@ -954,7 +978,9 @@ struct App {
                                                                    : "Looking for UltraInstinctTears-src*.zip packages...");
     }
     // [UIT 0320] arms the start-up check (startup and the startupcheck script step); delay in seconds
+    static constexpr const char *kRlUpdates = "RecompLauncher keeps this up to date. Update the game there.";   // [UIT 0540]
     void startup_check(double delay) {
+        if (under_recomplauncher()) { SDL_Log("update check: off (RecompLauncher keeps the game up to date)"); return; }   // [UIT 0540]
         if (relaunched) { SDL_Log("update check: skipped (the launcher restarted itself after an update)"); return; }
         if (setting_text("TOTK_LAUNCHER_UPDATE_ONLINE") == "0") { SDL_Log("update check: off (Check GitHub for updates is off)"); return; }
         if (setting_text("TOTK_LAUNCHER_UPDATE_ON_START") == "0") { SDL_Log("update check: off (Check for updates when the launcher starts is off)"); return; }
@@ -1054,7 +1080,7 @@ struct App {
         modal.after = "Install downloads it from GitHub, checks it (" +
                       (r.sha.empty() ? mini::string("its size; this release publishes no SHA-256") : mini::string("its size and SHA-256")) +
                       ") and installs it like a zip: your saves, settings and game data stay as they are, and the files it replaces are put "
-                      "back if the rebuild fails. The rebuild takes a few minutes; keep the launcher open.";
+                      "back if the rebuild fails. Please keep the launcher open while it works.";
         modal.cancel = "Later";
         modal.rows.push_back({"Installed now", cur.version.empty() ? (r.mine.empty() ? mini::string("unknown") : r.mine)
                                                                    : cur.version + " " + cur.commit + "  (" + cur.when + ")"});
@@ -1131,8 +1157,7 @@ struct App {
         confirm(same ? "This version is already installed" : "Install this update?",
                 mini::string(same ? "Reinstalling puts its files back as they came. " : "") +
                 "Your saves, settings and game data stay as they are. The files it replaces are put back "
-                "if the rebuild fails. The rebuild runs tools/setup.py and takes a few minutes, longer when the game's code must "
-                "be translated again; keep the launcher open.", same ? "Install anyway" : "Install", false,
+                "if the rebuild fails. Please keep the launcher open while it works.", same ? "Install anyway" : "Install", false,
                 [this, zip, same] { ask_backup([this, zip, same] { update_install(zip, same); }); });
         modal.rows.push_back({"Installed now", cur.version.empty() ? mini::string("unknown") : cur.version + " " + cur.commit + "  (" + cur.when + ")"});
         modal.rows.push_back({"Package", p.version + " " + p.commit + "  (" + p.when + ")"});
@@ -1174,8 +1199,8 @@ struct App {
                 mini::string(c.empty() ? "Nothing is waiting for a rebuild, but you can rebuild the game anyway. "
                                        : "This puts the changes below into the game. ") +
                 "The game is built again from the files already in this folder: nothing is downloaded. Your saves and settings "
-                "are kept, and if the rebuild doesn't finish, your game is put back to how it was. It takes a few minutes, "
-                "longer when the game's code has to be prepared again; keep the launcher open.", "Rebuild", false,
+                "are kept, and if the rebuild doesn't finish, your game is put back to how it was. Please keep the launcher open "
+                "while it works.", "Rebuild", false,
                 [this] { rebuild_run(); });
         for (int i : c) modal.rows.push_back({S[i].name, shown(i)});
     }
@@ -1241,8 +1266,9 @@ struct App {
         for (auto &l : ls) {
             auto f = split(l, '\t');
             if (f.size() >= 3 && f[0] == "pgo-state") { state = f[1]; raws = atoi(f[2].c_str()); continue; }
-            if (!l.empty()) body += (body.empty() ? "" : "\n") + l;
+            body += (body.empty() ? "" : "\n") + l;   // [UIT 0466] blank lines kept: they separate the steps from "Now:"
         }
+        while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.pop_back();
         if (code != 0 || state.empty()) {
             message("Could not read the PGO steps", last_lines(task_out, 6) + "\n\nThe Python command is in Advanced > Updates and reports.");
             return;
@@ -1280,9 +1306,9 @@ struct App {
             return;
         }
         if (build_args == "--pgo-profile")
-            message("Profiling version built", "Step 2: press Play and play 10 minutes or more the way you normally do (explore, a fight, "
-                    "Ultrahand, the sky, a cave, a town). It runs slower while it counts. Close the game normally; the counts are "
-                    "saved every 30 s and at exit. Then come back to About > Faster game code (PGO) for step 3.");
+            message("Profiling version built", "Step 2: press Play and play the way you normally do: explore, have a fight, use "
+                    "Ultrahand, visit the sky, a cave and a town. The game runs slower while it counts. Close the game normally, "
+                    "then come back to About > Faster game code (PGO) for step 3.");
         else if (build_args == "--pgo")
             message("Fast version built", "The game now uses the PGO build made from your play. Later updates keep using it; after a big "
                     "update you can redo the steps.");
@@ -1473,7 +1499,7 @@ struct App {
         if (side_state == 1) return;
         if (inst.on) { inst_report_now(); return; }   // [UIT 0448] the installer's own report (its logs, no Python needed)
         mini::string helper = join(join(dir, "tools"), "report.py"), err;
-        if (!file_exists(helper)) { flash("tools\\report.py is not in the game folder"); return; }
+        if (!file_exists(helper)) { flash("Making a report needs the tools folder from the source package"); return; }
         side_out = join(join(dir, "logs"), "report-during-task.txt");
         if (!start_process(python_cmd() + " " + quote(helper), dir, side_out, &side_report, &err)) { flash("Could not start the report: " + err); return; }
         side_state = 1, side_zip.clear();
@@ -1528,7 +1554,7 @@ struct App {
             SDL_UnlockMutex(pick_mu);
             if (ready && !f.empty()) {
                 if (pick_kind == P_Mod) mods_install(f, "install");
-                else if (pick_kind == P_InstFolder || pick_kind == P_InstGame) inst_picked(pick_kind, f[0]);   // [UIT 0433]
+                else if (pick_kind >= P_InstFolder) inst_picked(pick_kind, f[0]);   // [UIT 0433]
                 else update_start(f[0]);
             }
         }
@@ -1586,7 +1612,7 @@ struct App {
                 message("Could not read the update package", error.empty() ? last_lines(task_out, 6) : error);
                 return;
             }
-            if (scan_online && online.empty() && !have_rel) online = "could not check (no answer from tools\\update.py: an older one?)";
+            if (scan_online && online.empty() && !have_rel) online = "could not check";
             if (have_rel && rel.newer) offer_release(rel, pk, cur);
             else offer_update(pk, cur, scan_file, online);
         } else if (k == T_Download) {   // [UIT 0281] downloaded and checked: the same install as a local zip
@@ -1760,10 +1786,7 @@ struct App {
         mini::string m = setting_text("TOTK_MODS_DIR");
         return abs_path(m.empty() ? mini::string("mods") : m);
     }
-    static mini::string trim_slash(mini::string p) {
-        while (p.size() > 1 && (p.back() == '/' || p.back() == '\\') && !(p.size() == 3 && p[1] == ':')) p.pop_back();
-        return p;
-    }
+    static mini::string trim_slash(mini::string p) { return ut::trim_slash(p); }
     static mini::string parent_of(const mini::string &p) {
         size_t a = p.rfind('/'), b = p.rfind('\\'), n = mini::string::npos;
         size_t cut = a == n ? b : b == n ? a : mini::max(a, b);
@@ -1829,7 +1852,7 @@ struct App {
             bool folder = SDL_GetPathInfo(join(ib, nm).c_str(), &pi) && pi.type == SDL_PATHTYPE_DIRECTORY;
             auto ends = [&](const char *e) { size_t l = SDL_strlen(e); return low.size() > l && low.compare(low.size() - l, l, e) == 0; };
             if (folder || ends(".zip") || ends(".7z") || ends(".rar") || ends(".tar") || ends(".tgz") || ends(".tar.gz") ||
-                ends(".zs") || ends(".ips") || ends(".pchtxt"))   // a bare game file (placed by name); code patches: told why not
+                ends(".zs") || ends(".ips") || ends(".pchtxt"))   // a bare game file (placed by name); code patches: built in at the rebuild
                 inbox.push_back(nm);
         }
         for (size_t a = 1; a < inbox.size(); a++)
@@ -2109,7 +2132,7 @@ struct App {
         }
         if (empty) { message("The inbox is empty", "Put mod downloads (.zip, .7z, .rar or a mod folder) in\n" + inbox_dir() + "\n\nthen press Install from mods-inbox again."); return; }
         if (!ok && !bad) {
-            message("Could not install", (code ? last_lines(task_out, 8) : mini::string("tools/mods.py gave no result.")) +
+            message("Could not install", (code ? last_lines(task_out, 8) : mini::string("The installer gave no result.")) +
                     "\n\nThe Python command is in Advanced > Updates and reports.");
             mini::string l = task_out;
             modal.alt = "Open log";
@@ -2187,7 +2210,7 @@ struct App {
             modal.kind = Modal::Confirm;
             modal.title = "Some changes need the game to be rebuilt";
             modal.body = rebuild_names(rc) + (rc.size() == 1 ? " only takes" : " only take") + " effect after the game is rebuilt. "
-                         "That takes a few minutes; your saves and settings are kept. You can also play now without "
+                         "Your saves and settings are kept. You can also play now without "
                          + (rc.size() == 1 ? "it" : "them") + " and rebuild later from About > Rebuild the game.";
             modal.ok = "Rebuild now", modal.alt = "Play without them", modal.cancel = "Cancel";
             modal.on_ok = [this] { rebuild_run(); };
@@ -2197,7 +2220,7 @@ struct App {
         }
         if (!exe_found) {
             message("UltraInstinctTears.exe not found", "The launcher looks for UltraInstinctTears.exe in its own folder:\n" + dir +
-                    "\n\nRun tools/setup.py to build the game, then start the launcher from the game folder.");
+                    "\n\nBuild the game first (setup.bat in the game folder), then start the launcher from that folder.");
             return;
         }
         mini::string logp, err;
@@ -2219,6 +2242,31 @@ struct App {
     // [UIT 0347] Game > Saves > Save backups (TOTK_SAVE_BACKUPS, 10 by default, 0 = off): the save folder zipped into
     // backups\ in the game folder before the game starts, the newest N kept. Never more than a few seconds (it gives up
     // and the game starts anyway); the saves themselves are only read. Returns a note for the status line.
+    // [UIT 0481] the save / profile folder the game uses (Advanced > Data folders > Save folder; default userdata)
+    mini::string saves_dir() {
+        int si = idx("saves");
+        mini::optional<mini::string> r = si >= 0 ? raw(si) : mini::optional<mini::string>();
+        mini::string saves = r && !r->empty() && *r != "-" ? *r : mini::string("userdata");
+        bool abs = saves[0] == '/' || saves[0] == '\\' || (saves.size() > 1 && saves[1] == ':');
+        return abs ? saves : join(dir, saves);
+    }
+    // [UIT 0481] the play time the game counted (<saves>/playtime.txt), read again every few seconds; "" when none
+    mini::string pt_shown;
+    Uint64 pt_read = 0;
+    const mini::string &play_time_text() {
+        Uint64 now = SDL_GetTicks();
+        if (pt_read && now - pt_read < 3000) return pt_shown;
+        pt_read = now ? now : 1;
+        mini::string t = read_text(join(saves_dir(), "playtime.txt"));
+        uint64_t secs = 0;
+        pt_shown.clear();
+        if (!t.empty() && uit_pt_parse(t.c_str(), t.size(), &secs)) {
+            char b[32];
+            uit_pt_text(b, secs);
+            pt_shown = mini::string("Played ") + b;
+        }
+        return pt_shown;
+    }
     mini::string backup_saves() {
         int i = idx("TOTK_SAVE_BACKUPS");
         int keep = i >= 0 ? (int)val(i).num : 10;
@@ -2354,6 +2402,16 @@ struct App {
     }
 
     void edit_done() {
+        if (modal.setting < 0) {   // [UIT 0475] a save field: its own check
+            mini::string t = modal.buf, err;
+            while (!t.empty() && t.back() == ' ') t.pop_back();
+            while (!t.empty() && t.front() == ' ') t.erase(0, 1);
+            auto fn = modal.on_text;
+            if (!fn) { close_modal(); return; }
+            if (fn(t, &err)) close_modal();
+            else modal.error = err;
+            return;
+        }
         int i = modal.setting;
         const Setting &s = S[i];
         mini::string t = modal.buf;
@@ -2478,6 +2536,7 @@ struct App {
         if (it.kind == Item::Button) { press_button(it.idx); return; }
         if (it.kind == Item::Group) { toggle_group(it.gid); return; }
         if (it.kind == Item::Mod) { mod_set(it.idx, !mods.mods[it.idx].enabled); return; }
+        if (it.kind == Item::Sv) { sv_accept(it.idx); return; }
         if (it.kind != Item::Row) return;
         int i = it.idx;
         const Setting &s = S[i];
@@ -2643,6 +2702,7 @@ struct App {
         if (tab == TAB_PLAY) { press_button(B_Quit); return; }
         if (tab == TAB_MODS && grab >= 0) { grab = -1; return; }
         if (searching()) { set_sfield(true); follow = true; return; }   // [UIT 0251] B / Esc on a result: back to the field
+        if (tab == TAB_SAVES && sv_back()) return;   // [UIT 0475] one page up in the save editor
         if (!items.empty() && (items[focus[tab]].kind == Item::Row || items[focus[tab]].kind == Item::Button)) {   // inside an opened group: fold it
             mini::string k = items[focus[tab]].gid;
             if (!k.empty() && k.back() == '+' && expanded.count(k)) {
@@ -2701,6 +2761,7 @@ struct App {
         case A_Left:
         case A_Right:
             if (it && it->kind == Item::Row) step(it->idx, a.a == A_Left ? -1 : 1, a.repeat, a.fast);
+            else if (it && it->kind == Item::Sv) sv_step(*it, a.a == A_Left ? -1 : 1, a.repeat);
             else if (it && it->kind == Item::Group) {
                 bool open = expanded.count(it->gid) > 0;
                 if ((a.a == A_Right) != open) toggle_group(it->gid);
@@ -2839,6 +2900,7 @@ struct App {
         float x0 = 0, x1 = 0;
     };
     mini::vector<Hit> hits;
+    ImVec2 modal_box_a, modal_box_b;   // [UIT 0466] the dialog drawn in the last frame (checkfit)
     mini::vector<Hit> modal_btns;   // [UIT 0454] this frame's dialog buttons (a left click elsewhere in a key dialog binds the mouse button)
     float mx = -1, my = -1;
     bool follow = true;                   // keep the focused row scrolled into view (off while using the wheel)
@@ -3123,6 +3185,8 @@ struct App {
             if (mods.nmods > 1) h.push_back({G_Grab, "Move", A_Grab});
             h.push_back({G_Reset, "Uninstall", A_Reset});
             h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
+        } else if (it && it->kind == Item::Sv) {
+            sv_hints(h, *it);
         } else if (it && it->kind == Item::Button && it->idx == B_ResetGroup) {
             h.push_back({G_Accept, "Reset", A_Accept});
             h.push_back({G_Back, "Close group", A_Back});
@@ -3152,6 +3216,7 @@ struct App {
         else if (now - toast_at < 3.0) msg = toast, col = pal::body, dot = true;
         else if (save_at >= 0) msg = "Saving\xE2\x80\xA6";
         else if (now - saved_at < 2.5) msg = "Saved to ultrainstincttears.cfg", dot = true;
+        else if (tab == TAB_SAVES) msg = sv.page == SP_Slots || sv.slot < 0 ? "Nothing is written to a save until you choose Save changes. A backup is made first" : sv.dirty ? "Changes not saved yet" : "Nothing changed yet", col = sv.page != SP_Slots && sv.slot >= 0 && sv.dirty ? pal::gold : pal::dim;   // [UIT 0475]
         else if (!(rb = rebuild_line()).empty()) msg = rb, col = pal::gold;   // [UIT 0389] click: About > Rebuild the game
         else if (update_avail && !running) msg = avail_line(), col = pal::gold;   // [UIT 0320] the one-line notice
         else msg = cfg.exists ? "Changes save automatically" : "No ultrainstincttears.cfg yet: the first change creates it";
@@ -3380,7 +3445,7 @@ struct App {
         search_field({fx0, fy0}, {lx1, fy0 + fh});
         float hx1 = mini::max(lx0 + d.px(120), fx0 - gap), hy1 = y;
         if (searching()) { search_status(lx0, y, hx1); hy1 = y + d.measure(d.semi, d.fs(15.5f), "Ag").y; }
-        else hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, kTabBlurb[tab], hx1 - lx0);
+        else hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, tab_blurb(), hx1 - lx0);
         hy1 = mini::max(hy1, fy0 + fh);
         float ly0 = mini::max(top + d.px(122), mini::floor(hy1 + d.px(29))), ly1 = bottom - d.px(16);
         float vh = ly1 - ly0;
@@ -3390,7 +3455,8 @@ struct App {
         float total = 0;
         for (size_t k = 0; k < items.size(); k++) {
             if (items[k].kind == Item::Heading && k > 0) total += d.px(14);
-            if (items[k].kind == Item::Group && k > 0 && items[k - 1].kind != Item::Group) total += d.px(14);
+            if (items[k].kind == Item::Group && is_sec(items[k].gid) && k > 0) total += d.px(40);   // [UIT 0540] room for the divider
+            else if (items[k].kind == Item::Group && k > 0 && items[k - 1].kind != Item::Group) total += d.px(14);
             ys[k] = total;
             total += d.px(items[k].h) + (items[k].kind == Item::Group ? d.px(8) : 0);
         }
@@ -3432,6 +3498,46 @@ struct App {
                 d.text_spaced(d.semi, d.fs(12.5f), {lx0, y1 - d.px(14) - ts.y}, pal::faint, up, d.px(1.6f));
                 continue;
             }
+            if (it.kind == Item::Group && is_sec(it.gid)) {   // [UIT 0540] a folded section: set apart from the groups above
+                bool open = expanded.count(it.gid) > 0;
+                ImVec2 a = {rx0, y0}, b = {rx1, y1};
+                if (k > 0) d.rect({rx0, y0 - d.px(21)}, {rx1, y0 - d.px(20)}, pal::line);   // a divider across the list
+                if (open) {   // a rail beside what the section holds, down to the next section (or the end of the list)
+                    size_t e = k + 1;
+                    while (e < items.size() && !(items[e].kind == Item::Group && is_sec(items[e].gid))) e++;
+                    float ry1 = ly0 + ys[e - 1] - sc + d.px(items[e - 1].h);
+                    if (e > k + 1) d.rect({rx0 - d.px(7), y1 + d.px(6)}, {rx0 - d.px(5), ry1}, pal::line, d.px(1));
+                }
+                d.rect(a, b, foc ? pal::focus : pal::raised, d.px(10));
+                d.outline(a, b, foc ? alpha(pal::teal, 0.55f) : pal::line, d.px(10), d.px(1));
+                if (foc) d.rect({a.x, a.y + d.px(14)}, {a.x + d.px(3), b.y - d.px(14)}, pal::teal, d.px(1.5f));
+                float cy = (y0 + y1) / 2;
+                d.chevron({lx0 + d.px(6), cy}, d.px(6), foc ? pal::teal : pal::dim, open ? 1 : 0);
+                mini::string name = it.gid.substr(it.gid.rfind('/') + 1), sub;
+                size_t colon = it.label.find(": ");
+                if (colon != mini::string::npos) {
+                    sub = it.label.substr(colon + 2);
+                    if (!sub.empty() && sub[0] >= 'a' && sub[0] <= 'z') sub[0] = (char)(sub[0] - 32);
+                }
+                ImVec2 ts = d.measure(d.semi, d.fs(18.5f), "Ag"), ss = d.measure(d.reg, d.fs(14), "Ag");
+                float tx = lx0 + d.px(28), ty = cy - (ts.y + d.px(4) + ss.y) / 2;
+                d.text(d.semi, d.fs(18.5f), {tx, ty}, foc ? pal::text : pal::body, name);
+                float bx = tx + d.measure(d.semi, d.fs(18.5f), name).x + d.px(12);
+                badge(bx, ty + (ts.y - d.px(24)) / 2, name == "Developer tools" ? "For bug reports" : "Advanced users",
+                      pal::dim, alpha(pal::line, 0.9f));
+                int changed = 0, n = group_count(it.gid, &changed);
+                mini::string meta = mini::to_string(n) + (n == 1 ? " setting" : " settings");
+                if (changed) meta += " \xC2\xB7 " + mini::to_string(changed) + " changed";
+                ImVec2 ms = d.measure(d.reg, d.fs(14), meta);
+                d.text(d.reg, d.fs(14), {cx1 - ms.x, cy - ms.y / 2}, changed ? pal::teal : pal::dim, meta);
+                if (!sub.empty()) d.text_fit(d.reg, d.fs(14), {tx, ty + ts.y + d.px(4)}, pal::dim, sub, cx1 - ms.x - d.px(24) - tx);
+                if (live) {
+                    mini::string g = it.gid;
+                    int kk = (int)k;
+                    hit(a, b, kk, [this, g, kk] { focus[tab] = kk; toggle_group(g); });
+                }
+                continue;
+            }
             if (it.kind == Item::Group) {
                 bool open = expanded.count(it.gid) > 0;
                 ImVec2 a = {rx0, y0}, b = {rx1, y1};
@@ -3453,6 +3559,17 @@ struct App {
                 }
                 continue;
             }
+            if (it.kind == Item::Note && it.idx >= 5) {   // [UIT 0475] the Saves tab: a note (5), a warning (6), nothing matched (7)
+                if (it.idx == 7) {
+                    d.text_fit(d.semi, d.fs(17.5f), {lx0 + d.px(6), y0 + d.px(10)}, pal::body, "Nothing here matches \xE2\x80\x9C" + query[tab] + "\xE2\x80\x9D", rx1 - lx0 - d.px(36));
+                    d.text(d.reg, d.fs(14.5f), {lx0 + d.px(6), y0 + d.px(38)}, pal::dim, "Try fewer words or part of a name.", rx1 - lx0 - d.px(36));
+                    continue;
+                }
+                if (it.idx == 6) d.dl->AddCircleFilled({lx0 + d.px(6), y0 + d.px(18)}, d.px(3.5f), pal::gold, 12);
+                d.text(d.reg, d.fs(15), {lx0 + d.px(it.idx == 6 ? 22 : 6), y0 + d.px(it.idx == 6 ? 8 : 12)}, it.idx == 6 ? pal::gold : pal::dim, sv.note, rx1 - lx0 - d.px(36));
+                continue;
+            }
+            if (it.kind == Item::Sv) { sv_draw(it, (int)k, foc, live, lx0, rx0, rx1, cx0, cx1, y0, y1, ly0, ly1); continue; }
             if (it.kind == Item::Note && it.idx == 2) {   // [UIT 0251] the search found nothing on this tab
                 bool other = false;
                 for (int t = 1; t < TAB_ABOUT; t++) other |= sother[t] > 0;
@@ -3529,8 +3646,10 @@ struct App {
                 mini::string sub;
                 ImU32 sc2 = pal::dim;
                 unsigned code = m.unsupported & (MODFS_CODE | MODFS_U_CHEATS | MODFS_U_FPSRES | MODFS_U_DLL);
+                bool patches = (m.patches & MODFS_PATCHES) != 0;   // [UIT 0479] built in at the rebuild
                 if (grabbed) sub = "Moving: up / down, then drop it", sc2 = pal::teal;
                 else if (m.unsupported & MODFS_U_EMPTY) sub = code ? "Code patches only: nothing here can load" : "No game files in it: nothing to load", sc2 = pal::gold;
+                else if (!m.nfiles && patches) sub = mini::string(en ? "" : "Off \xC2\xB7 ") + "Code patches: built into the game at the next rebuild";
                 else {
                     sub = plural(m.nfiles, "file", "files") + " \xC2\xB7 " + fmt_bytes(m.bytes);
                     if (!en) sub = "Off \xC2\xB7 " + sub;
@@ -3538,7 +3657,8 @@ struct App {
                         if (m.nlost) sub += " \xC2\xB7 " + num(m.nlost) + " replaced by a higher mod";
                         else if (m.nwon) sub += " \xC2\xB7 wins " + num(m.nwon) + " over lower mods";
                     }
-                    if (code) sub += " \xC2\xB7 its code patches cannot load", sc2 = pal::gold;
+                    if (code) sub += " \xC2\xB7 some of its code cannot load", sc2 = pal::gold;
+                    else if (patches) sub += " \xC2\xB7 code patches built in at the rebuild";
                 }
                 if (!en && !grabbed && sc2 == pal::dim) sc2 = pal::faint;
                 d.text_fit(d.reg, d.fs(14.5f), {tx, nameY + d.px(26)}, sc2, sub, tw2);
@@ -3809,6 +3929,18 @@ struct App {
         d.text(d.semi, d.fs(12.5f), {x + d.px(10), y + (h - ts.y) / 2}, fg, t);
         return w;
     }
+    // [UIT 0466] a badge in a row that wraps: on its own line when it would run past x0 + w (one wider than the panel is cut)
+    void badge_flow(float &bx, float &y, float x0, float w, const mini::string &t, ImU32 fg, ImU32 bg) {
+        float bw = d.measure(d.semi, d.fs(12.5f), t).x + d.px(20);
+        if (bx > x0 && bx + bw > x0 + w) bx = x0, y += d.px(32);
+        mini::string c = t;
+        if (bw > w) {
+            while (c.size() > 1 && d.measure(d.semi, d.fs(12.5f), c + "\xE2\x80\xA6").x + d.px(20) > w) c.pop_back();
+            while (!c.empty() && ((unsigned char)c.back() & 0xC0) == 0x80) c.pop_back();   // not inside a UTF-8 character
+            if (!c.empty()) c.pop_back(), c += "\xE2\x80\xA6";
+        }
+        bx += badge(bx, y, c, fg, bg) + d.px(8);
+    }
 
     // 0059: the Mods tab's right panel: one mod, or what a Mods button does
     void mod_detail(int k, float x, float y, float w, float y1) {
@@ -3824,10 +3956,11 @@ struct App {
         if (m.title[0] && SDL_strcmp(m.title, m.name)) by += (by.empty() ? "" : " \xC2\xB7 ") + mini::string("folder ") + m.name;
         if (!by.empty()) y += d.text(d.reg, d.fs(14.5f), {x, y}, pal::dim, by, w) + d.px(8);
         float bx = x;
-        bx += badge(bx, y, m.enabled ? "On" : "Off", m.enabled ? pal::ink : pal::dim, m.enabled ? pal::teal : pal::raised) + d.px(8);
-        bx += badge(bx, y, k == 0 ? "Top priority" : "Priority " + num(k + 1), pal::body, pal::raised) + d.px(8);
-        if (m.unsupported & (MODFS_CODE | MODFS_U_CHEATS | MODFS_U_DLL)) bx += badge(bx, y, "Code patches: not loaded", pal::gold, pal::goldSoft) + d.px(8);
-        if (m.nrestbl && bx + d.px(120) < x + w) bx += badge(bx, y, "Size table", pal::teal, pal::tealSoft) + d.px(8);
+        badge_flow(bx, y, x, w, m.enabled ? "On" : "Off", m.enabled ? pal::ink : pal::dim, m.enabled ? pal::teal : pal::raised);
+        badge_flow(bx, y, x, w, k == 0 ? "Top priority" : "Priority " + num(k + 1), pal::body, pal::raised);
+        if (m.unsupported & (MODFS_CODE | MODFS_U_CHEATS | MODFS_U_DLL)) badge_flow(bx, y, x, w, "Some code: not loaded", pal::gold, pal::goldSoft);
+        if (m.patches & MODFS_PATCHES) badge_flow(bx, y, x, w, "Code patches: built in at rebuild", pal::teal, pal::tealSoft);
+        if (m.nrestbl) badge_flow(bx, y, x, w, "Size table", pal::teal, pal::tealSoft);
         y += d.px(24) + d.px(18);
         auto fits = [&] { return y < y1 - d.px(70); };
         if (!mods_on()) {
@@ -3838,6 +3971,7 @@ struct App {
             if (ds.size() > 320) ds = ds.substr(0, 317) + "\xE2\x80\xA6";
             y = section(x, y, "ABOUT", ds, w);
         }
+        if (m.patches && fits()) y = section(x, y, "CODE PATCHES", modfs_patches_text(m.patches), w);
         if (m.unsupported && fits()) y = section(x, y, "CANNOT LOAD", modfs_unsupported_text(m.unsupported), w, pal::gold);
         if (k < (int)mods_placed.size() && !mods_placed[k].empty() && fits()) {
             mini::vector<mini::string> ps;
@@ -3885,10 +4019,11 @@ struct App {
                    "incomplete archive changes nothing and says so. A mod that is a single game file with no folders (some UI and "
                    "screen fixes) goes where the game keeps the file of that name.";
             more_t = "ALSO", more = "Drop files or folders from Explorer onto this window to install them the same way. A .7z or .rar is read by "
-                                    "Windows' own tar, or by 7-Zip when that is installed. Nothing is ever downloaded.\n"
-                                    "Code patches (exefs, .ips, .pchtxt) and cheats cannot load: they change the Switch program, which the "
-                                    "recompiled PC game does not run. The launcher says so instead of installing them. Frame rate and "
-                                    "resolution are settings here instead (Performance > Frame rate, Graphics > Image quality).";
+                                    "Windows' own tar, or by 7-Zip when that is installed. Nothing is ever downloaded.\n\n"
+                                    "Code patches (.ips, .pchtxt in exefs) for this game version are built into the game when it is rebuilt "
+                                    "(About > Rebuild the game); rebuild after turning such a mod on or off. Replacement program code (main, "
+                                    ".nso) and cheat files cannot load. Frame rate and resolution are settings here instead (Performance > "
+                                    "Frame rate, Graphics > Upscaling).";
             break;
         case B_ModFolder:
             body = "Choose an unpacked mod folder: it is copied into the mods folder (the original stays where it is) and goes on top of the "
@@ -3983,7 +4118,9 @@ struct App {
                        ". A " + (pad ? "button" : "key") + " that another Switch button uses swaps with it. ";
                 body += open ? (pad_dev ? face_name("west") : mini::string("Del")) + " on this heading resets the whole group." : (pad_dev ? "Press " + ok_name() : mini::string("Press Enter or click")) + " to show them.";
             } else if (is_sec(it.gid)) {
-                body = mini::string(group_label(it.gid) == "Stutter" ? "Shader warm-up and texture streaming, the two causes of hitches (this was the Stutter tab). " : "") +
+                mini::string sl = group_label(it.gid);
+                body = mini::string(sl.rfind("Expert tuning", 0) == 0 ? "Fine control over threads, the renderer and the translated game code. The defaults are the tested ones; change one at a time and compare. "
+                                    : sl.rfind("Developer tools", 0) == 0 ? "Diagnostics for bug reports and development: profilers, logs, captures and traces. They cost speed and are off by default. " : "") +
                        mini::to_string(n) + " settings in this section. ";
                 body += open ? "They are shown below this heading." : (pad_dev ? "Press " + ok_name() : mini::string("Press Enter or click")) + " to show them.";
             } else {
@@ -4008,6 +4145,7 @@ struct App {
             return;
         }
         if (it.kind == Item::Mod) { mod_detail(it.idx, x, y, w, y1 - pad); return; }
+        if (it.kind == Item::Sv) { if (it.idx >= 0 && it.idx < (int)svrows.size()) sv_detail(svrows[it.idx], x, y, w, y1 - pad); return; }
         if (it.kind == Item::Button) { mods_button_detail(it, x, y, w, y1 - pad); return; }
         if (it.kind != Item::Row) return;
         int i = it.idx;
@@ -4028,17 +4166,16 @@ struct App {
         bool mod = modified(i);
         if (s.hasRecommended) {
             Value r = recommended(i);
-            if (same(s, v, r)) bx += badge(bx, y, "Recommended", pal::gold, pal::goldSoft) + d.px(8);
-            else bx += badge(bx, y, "Recommended: " + display(s, r), pal::gold, pal::goldSoft) + d.px(8);
+            if (same(s, v, r)) badge_flow(bx, y, x, w, "Recommended", pal::gold, pal::goldSoft);
+            else badge_flow(bx, y, x, w, "Recommended: " + display(s, r), pal::gold, pal::goldSoft);
         }
-        if (mod) bx += badge(bx, y, "Changed", pal::teal, pal::tealSoft) + d.px(8);
+        if (mod) badge_flow(bx, y, x, w, "Changed", pal::teal, pal::tealSoft);
         // [UIT 0304] when a change takes effect
         mini::string when = s.rebuild ? "Takes effect after the game is rebuilt"   // [UIT 0389]
                           : s.applies == Applies::Live ? "Also in the in-game overlay" : s.applies == Applies::Restart ? "Takes effect when the game starts"
-                          : s.applies == Applies::Setup ? "Takes effect at the next setup run" : "";
+                          : s.applies == Applies::Setup ? "Takes effect the next time the game is built" : "";
         if (!when.empty()) {
-            if (bx > x && bx + d.measure(d.semi, d.fs(12.5f), when).x + d.px(20) > x + w) bx = x, y += d.px(32);   // its own line
-            bx += badge(bx, y, when, pal::body, pal::raised) + d.px(8);
+            badge_flow(bx, y, x, w, when, pal::body, pal::raised);   // its own line when it does not fit
         }
         if (bx > x) y += d.px(24) + d.px(18);
         else y += d.px(6);
@@ -4053,9 +4190,9 @@ struct App {
         if (!on) warn(needs_note(i) + ".");
         if (running && s.applies != Applies::Launcher) warn(running_note(s));   // [UIT 0304]
         if (s.key == "TOTK_UPSCALER" && !dll)
-            warn("DLSS is unavailable (FSR runs instead): nvngx_dlss.dll and sl.interposer.dll are not in the game folder. Run "
-                 "tools\\setup.py --get-dlss once (it fetches NVIDIA's Streamline SDK 2.14.16), or extract that SDK to "
-                 "deps\\streamline and run tools\\setup.py again (the launcher itself never downloads anything).");
+            warn("DLSS is unavailable (FSR runs instead): nvngx_dlss.dll and sl.interposer.dll are not in the game folder. "
+                 "Extract NVIDIA's Streamline SDK 2.14.16 to the deps\\streamline folder, then use About > Rebuild the game; "
+                 "the rebuild puts the DLLs next to the game. The launcher itself never downloads anything.");
         if (v.kind == Value::Custom) warn("ultrainstincttears.cfg has \"" + v.text + "\", which this list does not offer. The game still uses it; change it here to pick a listed value.");
         if (const char *env = SDL_getenv(s.key.c_str()))
             warn(mini::string("Your environment sets ") + s.key + "=" + env + ", which wins over ultrainstincttears.cfg.");
@@ -4155,7 +4292,9 @@ struct App {
         float x0 = d.px(96), x1 = x0 + d.px(470);
         float y = top + d.px(64);
         y += d.text(d.semi, d.fs(46), {x0 - d.px(2), y}, pal::text, "Ultra Instinct Tears") + d.px(4);
-        y += d.text(d.reg, d.fs(18), {x0, y}, pal::dim, "Tears of the Kingdom 1.4.3, rebuilt for PC") + d.px(40);
+        y += d.text(d.reg, d.fs(18), {x0, y}, pal::dim, "Tears of the Kingdom 1.4.3, rebuilt for PC") + d.px(6);
+        const mini::string &pt = play_time_text();   // [UIT 0481]
+        y += d.text(d.reg, d.fs(15), {x0, y}, pal::faint, pt.empty() ? mini::string("Play time appears here after you play") : pt) + d.px(28);
         play_button(0, {x0, y}, {x1, y + d.px(84)});
         y += d.px(84) + d.px(24);
         mini::string rec = want_dlss() ? "DLSS Quality" : "FSR 1";
@@ -4224,11 +4363,11 @@ struct App {
             d.rect({rx0, ry + rh - 1}, {rx1, ry + rh}, alpha(pal::line, 0.7f));
             ry += rh;
         };
-        check(exe_found, "UltraInstinctTears.exe", exe_found ? "Found" : "Not found: run tools/setup.py");
+        check(exe_found, "UltraInstinctTears.exe", exe_found ? "Found" : "Not built yet: run setup.bat");
         mini::string rp = romfs_path();
         SDL_PathInfo pi;
         bool rok = !rp.empty() && SDL_GetPathInfo(rp.c_str(), &pi) && pi.type == SDL_PATHTYPE_DIRECTORY;
-        check(rok, "Game data (RomFS)", rp.empty() ? "Not set: run tools/setup.py" : rok ? rp : "Missing: " + rp);
+        check(rok, "Game data (RomFS)", rp.empty() ? "Not set up yet: run setup.bat" : rok ? rp : "Missing: " + rp);
         check(dll ? 1 : -1, "DLSS", dll ? "nvngx_dlss.dll and sl.interposer.dll found" : "Not available (nvngx_dlss.dll or sl.interposer.dll missing)");
         check(cfg.exists ? 1 : -1, "ultrainstincttears.cfg", cfg.exists ? "Found" : "Created on the first change");
         check(gpu.name.empty() ? -1 : 1, "Graphics card", gpu.name.empty() ? "Not detected" : gpu.name);
@@ -4263,12 +4402,13 @@ struct App {
         auto rc = rebuild_changes();
         mini::string sub[] = {dir, "In your default text editor", "Logs from Play with log",
                               "Your saves as they were before each Play (Game > Saves)",
-                              update_avail ? avail_tag + " is out on GitHub: see what is new and install it"   // [UIT 0320]
+                              under_recomplauncher() ? mini::string(kRlUpdates)   // [UIT 0540]
+                              : update_avail ? avail_tag + " is out on GitHub: see what is new and install it"   // [UIT 0320]
                                            : mini::string("From a downloaded source package; backs up, rebuilds, undoes a failure"),
                               rc.empty() ? mini::string("Applies settings that need a rebuild. Your saves and settings are kept.")   // [UIT 0389]
                                          : rebuild_names(rc) + (rc.size() == 1 ? " is" : " are") + " waiting: rebuild to apply " + (rc.size() == 1 ? "it" : "them"),
                               "Zips the newest log, settings and version",
-                              "Teaches the compiler from your own play: build, play, rebuild"};
+                              "Makes the game code faster from your own play, in three steps"};
         for (int k = 0; k < 8; k++) {   // [UIT 0389] eight: a little tighter, so the list still ends above the footer
             button(k, {x0, y}, {x1, y + d.px(54)}, t[k], sub[k]);
             y += d.px(60);
@@ -4305,7 +4445,9 @@ struct App {
         ry += d.px(26);
         d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "IN GAME", d.px(1.6f));
         ry += d.px(28);
-        mini::string keys_line = "F7  mark in log     Shift+F7  frame capture     F8  FSR on / off     F9  sharpness     F10  DLSS on / off     F11, Alt+Enter  fullscreen";
+        // [UIT 0466] each key with its action as one piece: a narrow window wraps between pieces, never inside one
+        mini::vector<mini::string> keys = {"F7  mark in log", "Shift+F7  frame capture", "F8  FSR on / off", "F9  sharpness",
+                                           "F10  DLSS on / off", "F11, Alt+Enter  fullscreen"};
         if (setting_text("TOTK_OVERLAY") != "0") {   // [UIT 0173] the in-game overlay's key and controller combo, as set
             mini::string k = setting_text("TOTK_OVERLAY_KEY"), p = setting_text("TOTK_OVERLAY_PAD");
             const char *pad = p.empty() ? "hold L3 + R3" : p == "misc1" ? "hold Share" : p == "touchpad" ? "hold the touchpad"
@@ -4313,28 +4455,60 @@ struct App {
                               : p == "leftstick+rightstick,guide" ? "hold L3 + R3 or Guide"
                               : p == "back+start" ? "hold Minus + Plus"   // [UIT 0455]
                               : p == "none" ? "keyboard only" : nullptr;
-            keys_line = (k.empty() ? mini::string("F1") : k) + (pad ? mini::string(" (") + pad + ")" : mini::string()) +
-                        "  overlay     " + keys_line;
+            keys.insert(keys.begin(), (k.empty() ? mini::string("F1") : k) + (pad ? mini::string(" (") + pad + ")" : mini::string()) + "  overlay");
         }
-        ry += d.text(d.reg, d.fs(15), {rx0, ry}, pal::body, keys_line, rx1 - rx0) + d.px(30);
+        {
+            float kx = rx0, lh = d.measure(d.reg, d.fs(15), "Ag").y + d.px(6), kgap = d.px(26);
+            for (auto &kl : keys) {
+                float kw = d.measure(d.reg, d.fs(15), kl).x;
+                if (kx > rx0 && kx + kw > rx1) kx = rx0, ry += lh;
+                d.text_fit(d.reg, d.fs(15), {kx, ry}, pal::body, kl, rx1 - kx);
+                kx += kw + kgap;
+            }
+            ry += lh + d.px(24);
+        }
         d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "LICENCES", d.px(1.6f));
         ry += d.px(28);
         d.text(d.reg, d.fs(14), {rx0, ry}, pal::dim,
-               "Based on UltraTears by kuraeow. With code from MacNativeGames, Ryujinx and SkyboundTOTK (MIT).\n"
+               "Based on UltraTears by kuraeow. With code from totk-pc-recomp, MacNativeGames, Ryujinx and SkyboundTOTK (MIT).\n"
                "Ultra Instinct Tears and this launcher: GPL-3.0.  SDL 3: zlib.  Dear ImGui: MIT.  Inter: SIL OFL 1.1.\n"
+               "NSP install: hactool (ISC) with mbed TLS (Apache-2.0), cJSON, LZ4 and ConvertUTF. Full notices: NOTICE.\n"
                "Not affiliated with or endorsed by Nintendo. You need your own legally dumped copy of the game.", rx1 - rx0);
     }
 
     // ---------------------------------------------------------------- drawing: dialogs
-    float modal_button(ImVec2 a, float h, const mini::string &t, bool foc, bool danger, int id) {
-        ImVec2 ts = d.measure(d.semi, d.fs(16), t);
-        float w = mini::max(d.px(132), ts.x + d.px(48));
+    // [UIT 0466] The dialog buttons in rows that fit the dialog's inner width iw: in order, right aligned, filled from
+    // the end so the last row (the main button's) is the full one; a label wider than the dialog gets a smaller font.
+    struct BtnLay { int id; mini::string t; float x, y, w, fs; };
+    mini::vector<BtnLay> modal_layout(const mini::vector<mini::pair<int, mini::string>> &bs, float iw, float bh, float gap, int *rows) {
+        mini::vector<BtnLay> out;
+        for (auto &b : bs) {
+            float tw = d.measure(d.semi, d.fs(16), b.second).x, w = mini::max(d.px(132), tw + d.px(48)), fs = 16;
+            if (w > iw) { w = iw; fs = mini::max(11.0f, 16 * (iw - d.px(24)) / mini::max(tw, 1.0f)); }
+            out.push_back({b.first, b.second, 0, 0, w, fs});
+        }
+        int n = (int)out.size(), row = 0, end = n;
+        // rows from the bottom up: each takes buttons from the end of what is left while they fit
+        while (end > 0) {
+            int k = end - 1;
+            float used = out[k].w;
+            while (k > 0 && used + gap + out[k - 1].w <= iw + 0.5f) used += gap + out[--k].w;
+            float x = iw - used;
+            for (int j = k; j < end; j++) { out[j].x = x; out[j].y = -(float)row * (bh + gap); x += out[j].w + gap; }
+            end = k, row++;
+        }
+        if (rows) *rows = mini::max(row, 1);
+        return out;
+    }
+    float modal_button(ImVec2 a, float h, const mini::string &t, bool foc, bool danger, int id, float fw = 0, float fsz = 16) {
+        ImVec2 ts = d.measure(d.semi, d.fs(fsz), t);
+        float w = fw > 0 ? fw : mini::max(d.px(132), ts.x + d.px(48));
         ImVec2 b = {a.x + w, a.y + h};
         bool hov = hovered(a, b);
         d.rect(a, b, foc ? pal::teal : hov ? pal::focus : pal::raised, d.px(8));
         if (hov && !foc) d.outline(a, b, alpha(pal::teal, 0.6f), d.px(8));
         ImU32 c = foc ? pal::ink : danger ? pal::gold : pal::body;
-        d.text(d.semi, d.fs(16), {a.x + (w - ts.x) / 2, a.y + (h - ts.y) / 2}, c, t);
+        d.text(d.semi, d.fs(fsz), {a.x + (w - ts.x) / 2, a.y + (h - ts.y) / 2}, c, t);
         Hit mb;
         mb.a = a, mb.b = b;
         modal_btns.push_back(mb);
@@ -4375,7 +4549,17 @@ struct App {
         float lh = list ? busy.plan.size() * row : 0;
         float h = pad + title_h + mini::max(rh, lh);
         if (busy.details) h += d.px(16) + line_h * 12 + d.px(24);
-        if (!btns.empty()) h += d.px(20) + d.px(38);
+        // [UIT 0466] the buttons wrap to another row rather than run past the dialog's edge
+        int brows = btns.empty() ? 0 : 1;
+        {
+            float bx = 0;
+            for (auto &bt : btns) {
+                float bw = d.measure(d.semi, d.fs(14), bt.label).x + d.px(28);
+                if (bx > 0 && bx + bw > fw) bx = 0, brows++;
+                bx += bw + d.px(10);
+            }
+        }
+        if (brows) h += d.px(20) + brows * d.px(38) + (brows - 1) * d.px(10);
         h += pad;
         float x0 = (W - w) / 2, y0 = mini::max(d.px(8), (H - h) / 2) + (1 - e) * d.px(14);
         d.rect({x0, y0}, {x0 + w, y0 + h}, pal::panel, d.px(14));
@@ -4470,7 +4654,8 @@ struct App {
             busy.focus = mini::min(busy.focus, (int)btns.size() - 1);
             for (int k = 0; k < (int)btns.size(); k++) {
                 ImVec2 ts = d.measure(d.semi, d.fs(14), btns[k].label);
-                float bw = ts.x + d.px(28), bh = d.px(38);
+                float bw = mini::min(ts.x + d.px(28), fw), bh = d.px(38);
+                if (bx > fx0 && bx + bw > fx0 + fw) bx = fx0, y += bh + d.px(10);
                 ImVec2 ba = {bx, y}, bb = {bx + bw, y + bh};
                 bool foc = dev == Device::Gamepad && busy.focus == k, hov = hovered(ba, bb);
                 d.rect(ba, bb, foc ? pal::teal : hov ? pal::focus : pal::raised, d.px(8));
@@ -4522,8 +4707,8 @@ struct App {
         float title_h = d.measure(d.semi, d.fs(24), modal.title, iw).y;
         h += title_h + d.px(14);
         mini::string body = modal.body;
-        const Setting *s = edit_m ? &S[modal.setting] : nullptr;
-        if (edit_m) {
+        const Setting *s = edit_m && modal.setting >= 0 ? &S[modal.setting] : nullptr;   // [UIT 0475] null: a save field
+        if (edit_m && s) {
             if (s->type == Type::Int || s->type == Type::Float)
                 body = mini::string(s->type == Type::Int ? "A whole number" : "A number") + " from " + fmt_num(*s, s->min) + " to " + fmt_num(*s, s->max) +
                        (s->unit.empty() ? "" : " (" + s->unit + ")") + ". Leave it empty for the default.";
@@ -4564,7 +4749,15 @@ struct App {
             if (osk) h += 5 * (key_h + kg) + d.px(14);
         }
         if (modal.pct >= 0) h += d.px(34);               // [UIT 0036] the progress bar
-        if (!modal.busy) h += d.px(50);                 // buttons
+        // buttons: [UIT 0466] in as many rows as they need to stay inside the dialog
+        mini::vector<mini::pair<int, mini::string>> bs;
+        if (edit_m) bs = {{1, "Cancel"}, {0, s ? "Save" : "OK"}};
+        else if (bind_m) bs = {{2, "Clear"}, {1, "Cancel"}};
+        else for (int id : modal_order()) bs.push_back({id, id == 0 ? modal.ok : id == 1 ? modal.cancel : modal.alt});
+        float bh = d.px(50), bgap = d.px(10);
+        int brows = 1;
+        auto lay = modal_layout(bs, iw, bh, bgap, &brows);
+        if (!modal.busy) h += bh + (brows - 1) * (bh + bgap);
         h += pad;
         if (!modal.notes.empty()) {   // [UIT 0377] taller than the window (a small one): whole blocks off the end
             while (h + notes_h > H - d.px(24) && modal.notes.size() > 1) {
@@ -4577,6 +4770,7 @@ struct App {
             h += notes_h;
         }
         float x0 = (W - w) / 2, y0 = (H - h) / 2 + (1 - e) * d.px(14);
+        modal_box_a = {x0, y0}, modal_box_b = {x0 + w, y0 + h};
         d.rect({x0, y0}, {x0 + w, y0 + h}, pal::panel, d.px(14));
         d.outline({x0, y0}, {x0 + w, y0 + h}, pal::line, d.px(14));
         float x = x0 + pad, y = y0 + pad;
@@ -4672,7 +4866,7 @@ struct App {
             float tw = mini::min(ts.x, iw - d.px(40));
             float ty = y + (d.px(58) - d.measure(d.semi, d.fs(20), "Ag").y) / 2;
             if (modal.buf.empty()) {
-                mini::string ph = "Default: " + display(*s, default_value(*s));
+                mini::string ph = s ? "Default: " + display(*s, default_value(*s)) : mini::string();
                 d.text_fit(d.reg, d.fs(18), {x + d.px(18), ty + d.px(1)}, pal::faint, ph, iw - d.px(40));
                 tw = 0;
             } else d.text_fit(d.semi, d.fs(20), {x + d.px(18), ty}, pal::text, modal.buf, iw - d.px(40), true);
@@ -4680,7 +4874,7 @@ struct App {
                 d.rect({x + d.px(19) + tw, ty + d.px(2)}, {x + d.px(21) + tw, ty + d.measure(d.semi, d.fs(20), "Ag").y - d.px(2)}, pal::teal);
             y += d.px(58) + d.px(10);
             d.text_fit(d.reg, d.fs(14.5f), {x, y}, modal.error.empty() ? pal::faint : pal::gold,
-                       modal.error.empty() ? s->key : modal.error, iw);
+                       modal.error.empty() ? (s ? s->key : modal.hint) : modal.error, iw);
             y += d.px(26);
             if (osk) {
                 y += d.px(4);
@@ -4706,18 +4900,11 @@ struct App {
                 y += d.px(14);
             }
         }
-        // buttons, right aligned
-        float bh = d.px(50), by = y0 + h - pad - bh;
-        mini::vector<mini::pair<int, mini::string>> bs;
-        if (edit_m) bs = {{1, "Cancel"}, {0, "Save"}};
-        else if (bind_m) bs = {{2, "Clear"}, {1, "Cancel"}};
-        else for (int id : modal_order()) bs.push_back({id, id == 0 ? modal.ok : id == 1 ? modal.cancel : modal.alt});
-        float total = 0;
-        for (auto &b : bs) total += mini::max(d.px(132), d.measure(d.semi, d.fs(16), b.second).x + d.px(48)) + d.px(10);
-        float bx = x0 + w - pad - total + d.px(10);
-        for (auto &b : bs) {
-            bool foc = edit_m ? (!osk && b.first == 0) : bind_m ? false : modal.focus == b.first;
-            bx += modal_button({bx, by}, bh, b.second, foc, modal.danger && b.first == 0, b.first) + d.px(10);
+        // buttons, right aligned, the last row at the bottom
+        float by = y0 + h - pad - bh;
+        for (auto &b : lay) {
+            bool foc = edit_m ? (!osk && b.id == 0) : bind_m ? false : modal.focus == b.id;
+            modal_button({x0 + pad + b.x, by + b.y}, bh, b.t, foc, modal.danger && b.id == 0, b.id, b.w, b.fs);
         }
     }
 
@@ -4844,7 +5031,7 @@ struct App {
         case SDLK_M: if (!k.repeat) push(A_Grab); break;   // Mods tab: pick the focused mod up, as Y on a controller
         case SDLK_SLASH: case SDLK_KP_DIVIDE: if (!k.repeat) { eat_slash = 3; push(A_Search); } break;   // [UIT 0251]
         default:
-            if (k.key >= SDLK_1 && k.key <= SDLK_7 && !k.repeat) { Action a{A_JumpTab}; a.n = (int)(k.key - SDLK_1); actions.push_back(a); }
+            if (k.key >= SDLK_1 && k.key <= SDLK_8 && !k.repeat) { Action a{A_JumpTab}; a.n = (int)(k.key - SDLK_1); actions.push_back(a); }
             break;
         }
     }
@@ -4881,7 +5068,7 @@ struct App {
             return;
         }
         bool edit_m = modal.kind == Modal::Edit;
-        if (b == ok_button()) { push(A_Accept); return; }   // [UIT 0270] south or east, by Game > Controller > Confirm button
+        if (b == ok_button()) { push(A_Accept); return; }   // [UIT 0270] south or east, by Game > Controller > Confirm button (menus)
         if (b == back_button()) { push(A_Back); return; }
         switch (b) {
         case SDL_GAMEPAD_BUTTON_WEST: push(A_Reset); break;
@@ -5030,6 +5217,13 @@ struct App {
         // checkflash:TEXT / checknoflash:TEXT (the last message contains TEXT / does not)
         // [UIT 0389] checkrebuild:N (settings waiting for a rebuild), checknotice:1|0 (the line at the bottom shown),
         // loadbuilt (data/built-settings.txt read again, as after a rebuild)
+        // [UIT 0466] checkfit: every button of the open dialog lies inside the dialog (drawn in the last frame)
+        else if (c == "checkfit") {
+            int out = 0;
+            for (const Hit &h : modal_btns)
+                out += h.a.x < modal_box_a.x - 0.5f || h.b.x > modal_box_b.x + 0.5f || h.a.y < modal_box_a.y - 0.5f || h.b.y > modal_box_b.y + 0.5f;
+            SDL_Log("script: check fit %s (%d buttons, %d outside the dialog)", modal_btns.empty() || out ? "FAILED" : "ok", (int)modal_btns.size(), out);
+        }
         else if (c == "checkrebuild") {
             int have = (int)rebuild_changes().size();
             SDL_Log("script: check rebuild %s %s (have %d: %s)", arg.c_str(), have == n ? "ok" : "FAILED", have, rebuild_sig().c_str());
@@ -5108,6 +5302,21 @@ struct App {
         } else if (c == "checkquery") {
             mini::string have = query[tab].empty() ? mini::string("-") : query[tab];
             SDL_Log("script: check query %s %s (have %s)", arg.c_str(), have == arg ? "ok" : "FAILED", have.c_str());
+        } else if (c == "savefocus") {   // [UIT 0475] savefocus:KEY: focus that row of the Saves tab (slot:0, cat:2, rupees, save ...)
+            bool found = false;
+            for (int k = 0; k < (int)items.size() && !found; k++)
+                if (items[k].kind == Item::Sv && items[k].idx < (int)svrows.size() && svrows[items[k].idx].key == arg) focus[tab] = k, follow = true, found = true;
+            SDL_Log("script: savefocus %s %s", arg.c_str(), found ? "ok" : "FAILED");
+        } else if (c == "checksave") {   // checksave:page=N|slots=N|dirty=0|1|rupees=N|rows=N (rows on this page)
+            size_t eq = arg.find('=');
+            mini::string what = arg.substr(0, eq);
+            long long want = atoll(arg.c_str() + eq + 1), have = -1;
+            if (what == "page") have = (int)sv.page;
+            else if (what == "slots") have = (long long)sv.slots.size();
+            else if (what == "dirty") have = sv.dirty ? 1 : 0;
+            else if (what == "rupees") have = sv.stats.rupees;
+            else if (what == "rows") have = (long long)svrows.size();
+            SDL_Log("script: check save %s %s (have %lld)", arg.c_str(), have == want ? "ok" : "FAILED", have);
         } else if (c == "checktab") {
             SDL_Log("script: check tab %d %s (have %d)", n, tab == n ? "ok" : "FAILED", tab);
         } else if (c == "checkopen") {
@@ -5267,6 +5476,7 @@ struct App {
         else SDL_Log("script: unknown command %s", c.c_str());
         if (c != "wait" && c != "shot") cmd_wait = 1;   // let one frame settle after each step
     }
+#include "saves_ui.inc"   // [UIT 0475] the Saves tab
 #include "installer.inc"   // [UIT 0433] the first-time installer
 };
 
@@ -5300,8 +5510,16 @@ static int app_main(int argc, char **argv) {
     mini::string script;
     int want_w = 0, want_h = 0;
     bool relaunch = false, play_now = false;
+    bool prepare = false, get_dlss = false, accept_dlss = false;   // [UIT 0540] RecompLauncher's setup step
+    mini::string p_game, p_update, p_keys;
     for (int k = 1; k < argc; k++) {
         mini::string a = argv[k];
+        if (a == "--prepare") prepare = true;
+        else if (a.substr(0, 7) == "--game=") p_game = a.substr(7);
+        else if (a.substr(0, 9) == "--update=") p_update = a.substr(9);
+        else if (a.substr(0, 12) == "--prod-keys=") p_keys = a.substr(12);
+        else if (a == "--get-dlss") get_dlss = true;
+        else if (a == "--accept-nvidia-license") accept_dlss = true;
         if (a == "--dir" && k + 1 < argc) app.dir = argv[++k];
         else if (a == "--size" && k + 1 < argc) sscanf(argv[++k], "%dx%d", &want_w, &want_h);
         else if (a == "--script" && k + 1 < argc) script = argv[++k];
@@ -5309,6 +5527,11 @@ static int app_main(int argc, char **argv) {
         else if (a == "--play") play_now = true;       // [UIT 0378] About > Install update > Play
     }
     app.relaunched = relaunch;   // [UIT 0320] just updated: no start-up check
+    if (prepare) {   // [UIT 0540] no window, no single-instance claim, no settings: the output is RecompLauncher's protocol
+        if (app.dir.empty()) { const char *base = SDL_GetBasePath(); app.dir = base ? base : "."; }
+        while (app.dir.size() > 1 && (app.dir.back() == '/' || app.dir.back() == '\\')) app.dir.pop_back();
+        return app.prepare_run(p_game, p_update, p_keys, get_dlss, accept_dlss, !script.empty());
+    }
     bool setup = app.inst_detect(argc, argv);   // [UIT 0433] UltraInstinctTears-Setup.exe (or --install): the installer
     if (app.dir.empty()) {
         const char *base = SDL_GetBasePath();
@@ -5337,8 +5560,6 @@ static int app_main(int argc, char **argv) {
     }
     for (int i = 0; i < (int)app.S.size(); i++) app.by_key[app.S[i].key] = i;
     if (setup) app.inst_settings();   // [UIT 0433] the two typed paths
-    for (const Setting &st : app.S)
-        if (st.section == "Stutter") app.expanded.insert(App::sec_gid(st));   // the old Stutter tab starts open
     {   // the settings file before the rename: copied to the new name once, the old file stays as a backup
         mini::string cfg = join(app.dir, "ultrainstincttears.cfg"), old = join(app.dir, "ultratears.cfg");
         if (!file_exists(cfg) && file_exists(old)) {

@@ -40,6 +40,7 @@ typedef struct {
     uint32_t frag_outputs;               // colour outputs written (bit per target)
     int stores;                          // writes storage buffers or images (later work must wait for it)
     int unsupported;                     // a resource outside the layout: draws with it are skipped
+    int pos_store;                       // [UIT 0473] vertex: stores its clip positions (vkb_spv_pos_store, TOTK_DLSS_DRAW_MV)
     const char *key;                     // SHA-256 key of the translation (traces)
     uint32_t *spv; size_t nspv_words;    // vertex shaders: the module as loaded (bindings rewritten), for variants
     uint32_t in_mask, out_mask;          // input / output locations
@@ -62,6 +63,7 @@ int vkb_shader_async_on(void);
 int vkb_shader_warm_left(size_t *left, size_t *total);   // [UIT 0384] 1: the warm-up is still running (left: shaders not started yet)
 static inline int vkb_shader_pending(const vkb_shader *s) { return s && __atomic_load_n(&s->pending, __ATOMIC_ACQUIRE) != 0; }
 void vkb_shader_wait(const vkb_shader *s);
+void vkb_shader_bin_clean_exit(void);   // [UIT 0486] the binary cache's run marker (a normal exit)
 void vkb_shader_async_skipped(void);
 // [UIT native] TOTK_SHADER_EARLY (vkb_shader.c): start the compile of a program's shaders when the game hands them over
 // (nvnProgramSetShaders); a draw that comes first waits for it. No-op when off.
@@ -72,6 +74,9 @@ void vkb_shader_early(const NVNshaderData *sd, int n);
 // parts the returned object really has (0 when it is the shader itself).
 VkShaderEXT vkb_shader_variant(const vkb_shader *vs, uint32_t intmask, uint32_t sintmask, uint32_t defmask,
                                uint32_t *int_given, uint32_t *def_given);
-VkDescriptorSetLayout vkb_set_layout(int compute);
+VkDescriptorSetLayout vkb_set_layout(int compute);   // 0 graphics, 1 compute, 2 graphics uniform buffers ([UIT 0525])
+int vkb_ubo_set_mode(void);   // [UIT 0525] TOTK_VK_UBO_SET: 0 off, 1 on, 2 check (vkb_uboset.h)
+uint64_t vkb_uboset_bad(void);   // shaders whose uniform buffers could not be moved to set 1
 VkPipelineLayout vkb_pipeline_layout(int compute);
+void vkb_shader_pos_store_stats(uint64_t *given, uint64_t *left);   // [UIT 0473] vertex shaders given the store / not
 void vkb_shader_stats(uint64_t *loaded, uint64_t *missing);

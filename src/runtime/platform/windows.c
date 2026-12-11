@@ -172,7 +172,7 @@ int plat_sleep_ns_precise(uint64_t ns) {
 // game's audio threads stay above it.
 void plat_thread_boost(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); plat_thread_mmcss(); }
 
-// [UIT native-1031] TOTK_THREAD_MMCSS=1 (launcher: Performance > CPU > Multimedia scheduling for frame threads): the
+// [UIT native-1031] TOTK_THREAD_MMCSS=1 (launcher: Performance > Expert tuning > Threads and cores > Multimedia scheduling for frame threads): the
 // threads every frame waits for (the translation thread, the recording threads, the game's present thread) join the
 // Multimedia Class Scheduler Service task "Games" (AvSetMmThreadCharacteristicsW, priority AVRT_PRIORITY_HIGH), the
 // Windows counterpart of the macOS time-constraint policy the Mac code asks for (on Windows that call is a stub: the

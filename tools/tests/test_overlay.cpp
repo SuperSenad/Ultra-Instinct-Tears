@@ -33,6 +33,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
@@ -140,7 +141,9 @@ static void test_table(const mini::vector<Setting> &S) {
     int live = 0;
     for (const Setting &s : S) {
         bool in_overlay = s.key == "TOTK_FSR" || s.type == Type::Pad || s.type == Type::Key;
-        for (int i = 0; i < OV_COUNT && !in_overlay; i++) in_overlay = kUitOvSettings[i].key && s.key == kUitOvSettings[i].key;
+        // [UIT 0492] HDR output is the one overlay row saved for the next start (the swapchain is made at start): restart
+        for (int i = 0; i < OV_COUNT && !in_overlay; i++) in_overlay = i != OV_HDR && kUitOvSettings[i].key && s.key == kUitOvSettings[i].key;
+        if (s.key == "TOTK_HDR") CHECKM(s.applies == Applies::Restart, "TOTK_HDR: the launcher must say restart");
         CHECKM((s.applies == Applies::Live) == in_overlay, "%s: applies %s but the overlay %s it", s.key.c_str(),
                s.applies == Applies::Live ? "live" : "not live", in_overlay ? "changes" : "does not change");
         live += s.applies == Applies::Live;
@@ -892,8 +895,9 @@ static void test_amiibo_tab(const char *fontdir) {
         uit_ov_init(&c, &kHooks, L3 | R3, 1000);
         uit_ov_set_open(&c, 1, 0);
         while (c.tab != UIT_OV_TAB_CHEATS) uit_ov_input(&c, OVIN_TAB_NEXT);
-        CHECK(c.nrows == 4 && c.rows[0] == OV_CHEAT_DUR && c.rows[1] == OV_CHEAT_AMIIBO && c.rows[2] == OV_CHEAT_STAMINA &&
-              c.rows[3] == OV_CHEAT_ARROWS);
+        // [UIT 0540] in the launcher's order: durability, stamina, arrows, amiibo
+        CHECK(c.nrows == 4 && c.rows[0] == OV_CHEAT_DUR && c.rows[1] == OV_CHEAT_STAMINA && c.rows[2] == OV_CHEAT_ARROWS &&
+              c.rows[3] == OV_CHEAT_AMIIBO);
         CHECK(!strcmp(kUitOvSettings[OV_CHEAT_STAMINA].key, "TOTK_CHEAT_STAMINA"));   // [UIT 0344]
         CHECK(!strcmp(kUitOvSettings[OV_CHEAT_ARROWS].key, "TOTK_CHEAT_ARROWS"));   // [UIT 0345]
         CHECK(!strcmp(kUitOvSettings[OV_CHEAT_DUR].key, "TOTK_CHEAT_DURABILITY") && !strcmp(kUitOvSettings[OV_CHEAT_AMIIBO].key, "TOTK_CHEAT_AMIIBO"));
@@ -901,7 +905,7 @@ static void test_amiibo_tab(const char *fontdir) {
         c.sel[c.tab] = 0;
         uit_ov_input(&c, OVIN_CONFIRM);
         CHECK(g_val[OV_CHEAT_DUR] == 1 && c.pending[OV_CHEAT_DUR]);
-        uit_ov_input(&c, OVIN_DOWN);
+        for (int k = 0; k < 3; k++) uit_ov_input(&c, OVIN_DOWN);
         uit_ov_input(&c, OVIN_RIGHT);
         CHECK(g_val[OV_CHEAT_AMIIBO] == 1 && c.pending[OV_CHEAT_AMIIBO]);
         UitCfgEdit e[8];
@@ -1453,7 +1457,7 @@ static void test_preview(const char *fontdir, const char *outdir) {
     CHECK(uit_ov_atlas_build(&a, (const unsigned char *)r.data(), (const unsigned char *)b.data(), uit_ov_scale(W, H)));
     static UitOvQuad q[8192];
     float *img = (float *)malloc((size_t)W * H * 3 * sizeof(float));
-    const char *names[UIT_OV_TABS + 3] = {"display", "performance", "game", "controls", "amiibo", "cheats", "overlay", "fps", "ring", "keyboard"};
+    const char *names[UIT_OV_TABS + 3] = {"display", "colour", "performance", "game", "controls", "amiibo", "cheats", "overlay", "fps", "ring", "keyboard"};
     for (int t = 0; t < UIT_OV_TABS + 3; t++) {
         for (int y = 0; y < H; y++)   // a stand-in for the game picture: sky to grass
             for (int x = 0; x < W; x++) {
@@ -1695,12 +1699,12 @@ static void test_quit(const char *fontdir, const char *outdir) {
         CHECK(o.panel.y0 >= 0 && o.panel.y1 <= sz.h);   // [UIT 0321] it fits the screen (1080p: 10 rows would not)
         uit_ov_mouse(&o, cx(o.tabbox[UIT_OV_TAB_GAME]), cy(o.tabbox[UIT_OV_TAB_GAME]), 1, 0);
         uit_ov_build(&o, &a, &f, q, 8192);
-        // [UIT 0321] [UIT 0386] the Game tab has 14 rows ([UIT 0451] the mouse's 4) with Restart and Quit, the panel shows 8:
-        // they are below, the list scrolls to them
-        CHECK(o.nrows == 14 && o.rvis == UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
+        // [UIT 0321] [UIT 0386] the Game tab has 15 rows ([UIT 0451] the mouse's 4, [UIT 0510] 5 with its mode) with Restart
+        // and Quit, the panel shows the room of 8 ([UIT 0540] less the headings): they are below, the list scrolls to them
+        CHECK(o.nrows == 15 && o.rvis >= 5 && o.rvis < UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, -1);   // the wheel, down
         uit_ov_build(&o, &a, &f, q, 8192);
-        CHECK(o.rscroll[UIT_OV_TAB_GAME] == 6 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0);
+        CHECK(o.rscroll[UIT_OV_TAB_GAME] > 0 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0 && o.rowbox[OV_QUIT].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, 1);   // and up again: back to the top
         uit_ov_build(&o, &a, &f, q, 8192);
         CHECK(o.rscroll[UIT_OV_TAB_GAME] == 0 && o.rowbox[OV_VOLUME].y1 > 0);
@@ -2136,6 +2140,73 @@ static void test_open_pad(const mini::vector<Setting> &SCH, const char *fontdir,
     printf("open overlay buttons: list, trial (old ones work, kept once used, back after 30 s, nothing saved before), choose yourself, refusals, cancel\n");
 }
 
+// [UIT 0493] settings profiles: save the live settings, change them, load them back; greyed rows left; an empty
+// profile; no settings file; three profiles apart
+static char g_pf_cfg[256];
+static const char *h_pf_cfg(void) { return g_pf_cfg; }
+static void test_profiles() {
+    UitOvHooks h = kHooks;
+    h.cfg_path = h_pf_cfg;
+    snprintf(g_pf_cfg, sizeof g_pf_cfg, "/tmp/uit_test_prof_%d/ultrainstincttears.cfg", (int)getpid());
+    char dir[256];
+    snprintf(dir, sizeof dir, "/tmp/uit_test_prof_%d", (int)getpid());
+    mkdir(dir, 0700);
+    write_file(g_pf_cfg, "# test\r\nTOTK_FPS=60\r\n");
+    char path[1024];
+    CHECK(uit_ov_profile_path(g_pf_cfg, 1, path, sizeof path) && strstr(path, "/uit_test_prof_") && !strcmp(strrchr(path, '/'), "/ultrainstincttears-profile-2.txt"));
+    CHECK(uit_ov_profile_path("C:\\Games\\UIT\\ultrainstincttears.cfg", 0, path, sizeof path) && !strcmp(path, "C:\\Games\\UIT\\ultrainstincttears-profile-1.txt"));
+    CHECK(!uit_ov_profile_path(NULL, 0, path, sizeof path) && !uit_ov_profile_path("x.cfg", 3, path, sizeof path));
+    memset(g_val, 0, sizeof g_val);
+    g_val[OV_SHARP] = 0.5; g_val[OV_COLOR] = 2; g_val[OV_COLOR_B] = 10; g_val[OV_HDR_PEAK] = 800; g_val[OV_HDR] = 1;
+    g_val[OV_TEXBUD] = 3; g_val[OV_FPS] = 2;
+    UitOv o;
+    uit_ov_init(&o, &h, L3 | R3, 1000);
+    o.prof = 0;
+    int kept = uit_ov_profile_save(&o);
+    CHECK(kept > 10);
+    uit_ov_profile_path(g_pf_cfg, 0, path, sizeof path);
+    mini::string txt = read_file(path);
+    CHECK(strstr(txt.c_str(), "TOTK_FSR_SHARPNESS=0.5\n") && strstr(txt.c_str(), "TOTK_HDR_PEAK_NITS=800\n"));
+    CHECK(!strstr(txt.c_str(), "TOTK_HDR=") && !strstr(txt.c_str(), "TOTK_OVERLAY_PAD="));   // next-start row and the overlay's buttons: not kept
+    // change everything, load: back, each through set (and pending for the settings file)
+    g_val[OV_SHARP] = 1.5; g_val[OV_COLOR] = 0; g_val[OV_COLOR_B] = -20; g_val[OV_HDR_PEAK] = 4000; g_val[OV_TEXBUD] = 9; g_val[OV_FPS] = 1;
+    int sets = g_sets;
+    int n = uit_ov_profile_load(&o);
+    CHECK(n == 5 && g_sets - sets == 5);
+    CHECK(g_val[OV_SHARP] == 0.5 && g_val[OV_COLOR] == 2 && g_val[OV_COLOR_B] == 10 && g_val[OV_HDR_PEAK] == 800 && g_val[OV_FPS] == 2);
+    CHECK(g_val[OV_TEXBUD] == 9 && strstr(o.status, "1 cannot change now"));   // greyed (h_why): left as it is
+    CHECK(o.pending[OV_SHARP] && o.pending[OV_HDR_PEAK] && !o.pending[OV_TEXBUD]);
+    // profile 2 is empty; saving it keeps profile 1 apart
+    o.prof = 1;
+    CHECK(uit_ov_profile_load(&o) == -1 && strstr(o.status, "Profile 2 is empty"));
+    g_val[OV_SHARP] = 2;
+    CHECK(uit_ov_profile_save(&o) == kept);
+    o.prof = 0;
+    g_val[OV_SHARP] = 1;
+    CHECK(uit_ov_profile_load(&o) >= 1 && g_val[OV_SHARP] == 0.5);
+    // the rows: on the Overlay tab, greyed without a settings file
+    CHECK(kUitOvSettings[OV_PROF].tab == UIT_OV_TAB_OVERLAY && kUitOvSettings[OV_PROF_SAVE].kind == UIT_OVS_ACTION && !kUitOvSettings[OV_PROF].key);
+    UitOv o2;
+    uit_ov_init(&o2, &kHooks, L3 | R3, 1000);   // h_cfg: ""
+    CHECK(uit_ov_profile_save(&o2) == 0 && uit_ov_profile_load(&o2) == -1);
+    for (int i = 0; i < 3; i++) { uit_ov_profile_path(g_pf_cfg, i, path, sizeof path); remove(path); }
+    remove(g_pf_cfg);
+    rmdir(dir);
+    printf("settings profiles: %d settings kept, loaded back (greyed left), three apart, none without a settings file\n", kept);
+}
+
+static void test_order() {   // [UIT 0540] kUitOvOrder: every row once; a section's rows together, on one tab
+    int seen[OV_COUNT] = {0};
+    for (int k = 0; k < OV_COUNT; k++) {
+        int id = kUitOvOrder[k].id;
+        CHECK(id >= 0 && id < OV_COUNT && !seen[id] && kUitOvOrder[k].section && kUitOvOrder[k].section[0]);
+        if (id >= 0 && id < OV_COUNT) seen[id]++;
+        for (int j = 0; j < k; j++)
+            if (!strcmp(kUitOvOrder[j].section, kUitOvOrder[k].section) && kUitOvSettings[kUitOvOrder[j].id].tab == kUitOvSettings[id].tab)
+                for (int m = j + 1; m < k; m++) CHECK(kUitOvSettings[kUitOvOrder[m].id].tab != kUitOvSettings[id].tab || !strcmp(kUitOvOrder[m].section, kUitOvOrder[k].section));
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { printf("usage: test_overlay launcher/settings.ini third_party/inter [preview dir]\n"); return 2; }
     mini::string err;
@@ -2148,6 +2219,7 @@ int main(int argc, char **argv) {
     test_state();
     test_face_guide();
     test_binds(S);
+    test_order();
     test_draw(argv[2]);
     test_amiibo_tab(argv[2]);
     test_kb(argv[2]);
@@ -2155,6 +2227,7 @@ int main(int argc, char **argv) {
     test_quit(argv[2], argc > 3 ? argv[3] : NULL);
     test_shot_combo();
     test_open_pad(S, argv[2], argc > 3 ? argv[3] : NULL);
+    test_profiles();
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;
 }

@@ -587,6 +587,12 @@ void vkb_ucap_gpuview_stats(uint64_t s[VKB_GV_N]) {   // [UIT 0336] totals since
 }
 void vkb_ucap_drop(uint64_t addr, uint64_t len) {   // a GPU write to [addr, addr+len): copies it overlaps are dropped
     if (vkb_mt_recording()) return;   // the walk of the submission dropped it already (vkb_mt.c)
+    vkb_ubov_foreign(addr, len);   // [UIT 0518] and overlays made before it no longer serve those bytes
+    vkb_ucap_drop_own(addr, len);
+}
+// [UIT 0518] the same for an update made an overlay (vkb_ubov.h): the overlay serves the bindings it covers
+void vkb_ucap_drop_own(uint64_t addr, uint64_t len) {
+    if (vkb_mt_recording()) return;
     uint64_t at = vkb_seq();
     for (int i = find(addr); i < g_nu && g_u[i].lo < addr + len; i++) g_drops += (uint64_t)udrop_add(&g_u[i], addr, addr + len, at, 0);
     if (vkb_capture_on()) vkb_capture_note("GPU write %#llx+%llu at position %llu: copied bytes there dropped", (unsigned long long)addr,

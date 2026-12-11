@@ -145,7 +145,10 @@ def main():
     # lift-scan-words.txt, which is never added) and what the game's shadow-size check saw
     for n in ('ultrainstincttears.cfg', 'VERSION.txt', 'VERSION', 'launcher-crash.txt', 'data/setup.json',
               'data/generated/lift-scan.txt', 'data/generated/lift-features.ini', 'diag/lift-probe.txt',
-              'diag/lift-confirm.txt', 'diag/amiibo.txt'):   # [UIT 0180] the amiibo reader and cheat, every run
+              'diag/lift-confirm.txt', 'diag/amiibo.txt',   # [UIT 0180] the amiibo reader and cheat, every run
+              # [UIT 0517] each module's translation log (tools/gen_game.py): jump tables resolved, functions left
+              # with every instruction a label (their files are built -O0), V registers in locals; counts and names only
+              'data/generated/main.log', 'data/generated/subsdk0.log', 'data/generated/sdk.log'):
         if (ROOT / n).is_file(): pick.append((ROOT / n, n))
     # [UIT 0259] the log of a run started without the launcher (UltraInstinctTears.exe by double-click), next to the exe
     # [UIT 0445] how setup built the game files that are normally -O0 and the split functions' fast parts (names and levels)
@@ -160,8 +163,12 @@ def main():
     # its time goes into the README, since it can be from an older run than the log
     prof = ROOT / 'diag' / 'profile.txt'
     if prof.is_file(): pick.append((prof, 'diag/profile.txt'))
+    # [UIT 0521] the profiler's Shift+F8 benchmark windows of that run (profile-bench1.txt, ...), the newest four
+    for p in newest((ROOT / 'diag').glob('profile-bench*.txt'), 4):
+        pick.append((p, f'diag/{p.name}'))
     # [UIT 0342] the image-write watch (TOTK_WATCH_IMAGE_WRITES)
     for p in newest((ROOT / 'diag').glob('image-writes-*.txt'), 2): pick.append((p, f'diag/{p.name}'))
+    for p in newest((ROOT / 'diag').glob('fog-probe-*.txt'), 2): pick.append((p, f'diag/{p.name}'))   # [UIT 0494]
     sh = ROOT / 'data' / 'shaders'
     for p in [sh / 'ryujinx-results-new.tsv'] + newest(sh.glob('ryujinx-stderr-*.txt'), 2):
         if p.is_file(): pick.append((p, p.relative_to(ROOT).as_posix()))
@@ -183,6 +190,16 @@ def main():
         notes.append('The newest game run (%s, %s) has no log: it was started with Play, not "Play with log". '
                      'For a problem in that run, play again with "Play with log" and make the report again.'
                      % (datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M'), n))
+    exe = ROOT / 'UltraInstinctTears.exe'   # [UIT 0533] whether the profiler could name the game's functions
+    if exe.is_file():
+        try:
+            sys.path.insert(0, str(ROOT / 'tools'))
+            import pdb_check
+            why = pdb_check.check(exe, ROOT / 'build' / 'UltraInstinctTears.pdb')
+            notes.append('Symbols: build/UltraInstinctTears.pdb matches UltraInstinctTears.exe.' if not why else
+                         f'Symbols: {why} (the CPU profiler then names the game\'s functions exe+0x... only).')
+        except Exception as e:   # noqa: BLE001
+            notes.append(f'Symbols: not checked ({e}).')
     if prof.is_file():   # [UIT 0368]
         notes.append('diag/profile.txt (CPU profiler) was last written %s.'
                      % datetime.datetime.fromtimestamp(prof.stat().st_mtime).strftime('%Y-%m-%d %H:%M'))

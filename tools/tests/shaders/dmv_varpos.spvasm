@@ -1,0 +1,22 @@
+; [UIT 0473] A vertex shader whose position is a plain Output variable decorated Position (not a gl_PerVertex member),
+; with no vertex / instance index of its own and SPIR-V 1.3: vkb_spv_pos_store adds both built-ins and the extension.
+; It draws the attribute's position as it is.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main "main" %pos %a_pos
+               OpDecorate %pos BuiltIn Position
+               OpDecorate %a_pos Location 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+    %v4float = OpTypeVector %float 4
+     %p_out4 = OpTypePointer Output %v4float
+      %p_in4 = OpTypePointer Input %v4float
+        %pos = OpVariable %p_out4 Output
+      %a_pos = OpVariable %p_in4 Input
+       %main = OpFunction %void None %fn
+          %l = OpLabel
+          %v = OpLoad %v4float %a_pos
+               OpStore %pos %v
+               OpReturn
+               OpFunctionEnd

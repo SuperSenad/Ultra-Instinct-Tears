@@ -29,18 +29,24 @@ typedef struct {
 enum { UIT_OVQ_RECT = 0, UIT_OVQ_TEXT = 1, UIT_OVQ_OUTLINE = 2, UIT_OVQ_RING = 3 };
 
 // ---- the settings
-enum { UIT_OV_TAB_DISPLAY, UIT_OV_TAB_PERF, UIT_OV_TAB_GAME, UIT_OV_TAB_CONTROLS, UIT_OV_TAB_AMIIBO, UIT_OV_TAB_CHEATS,
-       UIT_OV_TAB_OVERLAY, UIT_OV_TABS };
+// [UIT 0540] Colour (the colour profile and HDR) has its own tab; the Overlay tab reads "Overlay & tools"
+enum { UIT_OV_TAB_DISPLAY, UIT_OV_TAB_COLOUR, UIT_OV_TAB_PERF, UIT_OV_TAB_GAME, UIT_OV_TAB_CONTROLS, UIT_OV_TAB_AMIIBO,
+       UIT_OV_TAB_CHEATS, UIT_OV_TAB_OVERLAY, UIT_OV_TABS };
 #define UIT_OV_PANEL_ROWS 8   // [UIT 0321] at most this many setting rows at once (the Game tab's 8)
 typedef enum { UIT_OVS_BOOL, UIT_OVS_CHOICE, UIT_OVS_INT, UIT_OVS_FLOAT, UIT_OVS_ACTION, UIT_OVS_INFO } UitOvKind;
 enum {
-    OV_FSR, OV_DLSS, OV_SHARP, OV_FULLSCREEN, OV_WINSIZE, OV_PRESENT, OV_TRIPLE,
+    OV_FSR, OV_DLSS, OV_SHARP, OV_DLSS_SHARP, OV_FOV,
+    OV_COLOR, OV_COLOR_B, OV_COLOR_C, OV_COLOR_S, OV_COLOR_G, OV_COLOR_W,   // [UIT 0488] the colour profile and its custom values
+    OV_HDR, OV_HDR_PEAK, OV_HDR_GAME, OV_HDR_UI, OV_HDR_HUE,   // [UIT 0492] HDR10 output and its four values (UIT_HDR_* order)
+    OV_FULLSCREEN, OV_WINSIZE, OV_PRESENT, OV_TRIPLE,
     OV_FPS, OV_HOLD, OV_MAXIV, OV_BGFPS, OV_TEXBUD, OV_TEXGRACE,
     OV_VOLUME, OV_RUMBLE, OV_GYRO, OV_GYRODZ, OV_LSDZ, OV_RSDZ, OV_STICKOUT, OV_TRIGPT,
-    OV_MOUSE, OV_MSENS, OV_MAIMSENS, OV_MINVERT,   // [UIT 0451] the mouse camera
+    OV_MOUSE, OV_MMODE, OV_MSENS, OV_MAIMSENS, OV_MINVERT,   // [UIT 0451] the mouse camera ([UIT 0510] its mode)
     OV_CHEAT_DUR, OV_CHEAT_AMIIBO, OV_CHEAT_STAMINA, OV_CHEAT_ARROWS,
     OV_OPENPAD, OV_OPENPAD_PICK,   // [UIT 0455] the controller buttons that open the overlay, changed from the overlay itself
-    OV_SHOWFPS, OV_FTGRAPH, OV_SAVE, OV_MARK, OV_CAPTURE, OV_BENCHLEN, OV_BENCH,
+    OV_SHOWFPS, OV_FTGRAPH, OV_SAVE,
+    OV_PROF, OV_PROF_SAVE, OV_PROF_LOAD,   // [UIT 0493] settings profiles: three saved sets of the live settings
+    OV_MARK, OV_CAPTURE, OV_BENCHLEN, OV_BENCH,
     OV_SHOT, OV_SHOTKEY, OV_SHOTPAD,   // [UIT 0346] screenshots
     OV_KEYS,
     OV_RESTART, OV_QUIT,   // [UIT 0292] the Game tab's last rows ([UIT 0386]; each asks first)
@@ -58,6 +64,9 @@ typedef struct {
     const char *launcher;            // where the launcher shows it (Tab > section > setting)
 } UitOvSetting;
 extern const UitOvSetting kUitOvSettings[OV_COUNT];
+// [UIT 0540] the order rows are shown in, each under a small heading (its section): ids in kUitOvOrder, one each
+typedef struct { int id; const char *section; } UitOvPlace;
+extern const UitOvPlace kUitOvOrder[OV_COUNT];
 int uit_ov_choice_count(const UitOvSetting *s);
 // The i-th choice's value / label (copied, NUL-terminated); 0 when i is out of range.
 int uit_ov_choice(const UitOvSetting *s, int i, char *value, size_t vn, char *label, size_t ln);
@@ -123,7 +132,7 @@ float uit_ov_text_width(const UitOvAtlas *a, int font, const char *utf8);
 typedef enum { OVIN_UP, OVIN_DOWN, OVIN_LEFT, OVIN_RIGHT, OVIN_CONFIRM, OVIN_BACK, OVIN_TAB_PREV, OVIN_TAB_NEXT,
                OVIN_RESET /* Delete: a binding back to its default (Controls tab) */ } UitOvInput;
 // Controller navigation bits for uit_ov_pad. [UIT 0270] overlay_live.c maps the face buttons by position
-// (uit_ov_face_nav): Game > Controller > Confirm button (TOTK_UI_CONFIRM) standard = the bottom button confirms and the
+// (uit_ov_face_nav): Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM) standard = the bottom button confirms and the
 // right one closes, game = the right one confirms and the bottom one closes; the left button puts a binding back to its
 // default, the top one is the keyboard dialog's Y. (Before 0270 they went by the printed letters A / B / X / Y.)
 enum { OVNAV_UP = 1, OVNAV_DOWN = 2, OVNAV_LEFT = 4, OVNAV_RIGHT = 8, OVNAV_CONFIRM = 16, OVNAV_BACK = 32, OVNAV_TABL = 64, OVNAV_TABR = 128,
@@ -185,6 +194,7 @@ typedef struct {
     UitOvBox panel, rowbox[OV_COUNT], dec[OV_COUNT], inc[OV_COUNT], bar[OV_COUNT], tabbox[UIT_OV_TABS], closebox;
     // saving
     unsigned char pending[OV_COUNT];
+    int prof;                         // [UIT 0493] the settings profile Save / Load use (0..2)
     uint64_t change_ms;
     char status[160];
     int status_bad;
@@ -265,6 +275,11 @@ float uit_ov_combo_progress(const UitOv *o, uint64_t now_ms);   // 0 = no hint s
 // Saves changes a short while after the last one (and at once when the overlay closes). 1 = wrote the file.
 int uit_ov_tick(UitOv *o, uint64_t now_ms);
 int uit_ov_flush(UitOv *o, uint64_t now_ms);
+// [UIT 0493] settings profiles (Overlay > Settings profile, Save / Load): the chosen profile's file beside cfg, its
+// save (the number of settings kept, 0: not saved) and load (the number changed, -1: none kept or no file)
+int uit_ov_profile_path(const char *cfg, int prof, char *out, size_t n);
+int uit_ov_profile_save(UitOv *o);
+int uit_ov_profile_load(UitOv *o);
 
 // ---- [UIT 0174] the Controls tab. The overlay's own keys and buttons are physical (arrows / WASD, Enter, Esc, the
 // D-pad, the labelled A / B / X, LB / RB, the combo and the hotkey), so no binding can lock you out of it.
@@ -304,6 +319,7 @@ typedef struct {
     int ftn;
     const char *bench, *bench2;       // [UIT 0302] "Benchmarking 42 s" / the result, and a second line (NULL: none)
     const char *shot;                 // [UIT 0346] the screenshot key ("F12"; NULL: none), for the Keys row
+    const char *stall;                // [UIT 0486] under the FPS: shader waits and draws left out (NULL: none)
 } UitOvFrame;
 // The quads to draw now (0 when nothing is shown). The atlas must be built for uit_ov_scale(w, h).
 int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *q, int cap);

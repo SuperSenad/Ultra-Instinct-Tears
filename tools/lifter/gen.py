@@ -505,6 +505,25 @@ class Module:
 
     # ------------------------------------------------------------ functions
 
+    def jump_table_symbolic(self, br_pc, entry, end):
+        """[UIT 0515] The targets of a computed br by totk-pc-recomp's static resolver (jt_symbolic.py: a symbolic
+        evaluation of the paths to the br that proves the table's bounds and reads its entries), or None. Only asked
+        for a br the emulation above left unresolved; TOTK_LIFT_JT_SYMBOLIC=0 turns it off."""
+        if not JT_SYMBOLIC:
+            return None
+        v = getattr(self, '_jt_view', None)
+        if v is None:
+            v = self._jt_view = jt_symbolic.View(self)
+        try:
+            t = jt_symbolic.resolve(v, br_pc, entry, end)
+        except Exception as e:   # (a resolver error leaves the br unresolved, as before)
+            self.stats['jumptables_symbolic_error'] += 1
+            print(f'  jump table at {br_pc:x}: symbolic resolver error {e!r}', file=sys.stderr)
+            return None
+        if not t or any(not (entry <= x < end) or x & 3 for x in t):
+            return None
+        return sorted(set(t))
+
     def computed_target(self, br_pc, entry):
         """True if the br register comes from address arithmetic (a table) rather than a load."""
         rn = bits(self.word(br_pc), 5, 5)
@@ -543,6 +562,11 @@ class Module:
                     tables[a] = jt
                     labels.update(jt)
                     self.stats['jumptables'] += 1
+                elif self.computed_target(a, entry) and (jt := self.jump_table_symbolic(a, entry, end)):
+                    tables[a] = jt   # [UIT 0515] resolved symbolically (jt_symbolic.py, from totk-pc-recomp)
+                    labels.update(jt)
+                    self.stats['jumptables'] += 1
+                    self.stats['jumptables_symbolic'] += 1
                 elif self.computed_target(a, entry):
                     # unresolved table jump: allow jumping to any instruction of the function
                     tables[a] = 'all'
@@ -814,6 +838,9 @@ import zstd_sites
 import restrict
 import native_libc
 import rowcache   # [UIT 0356]
+import jt_symbolic   # [UIT 0515] from totk-pc-recomp (MIT)
+import vlocals   # [UIT 0516] from totk-pc-recomp (MIT)
+JT_SYMBOLIC = os.environ.get('TOTK_LIFT_JT_SYMBOLIC', '0') not in ('', '0')
 from seeds import SEEDS
 
 
@@ -898,6 +925,7 @@ def file_text(m, body, refs, fns, hle):
     HLE function in it, then the functions' lines (body). (tools/tests/test_lift_split.py writes its files with it.)"""
     text = [('#define SIMD_FPCR_HOST 1\n' if m.lifter.sc and regcache.FPCR_HOST else '')   # [UIT 0085] before cpu.h
             + ('#define UIT_NO_FN_ENTER 1\n' if NO_ENTRY_CHECK else '')   # [UIT 0463] cpu.h FN_ENTER
+            + ('#define RT_VLOCALS 1\n' if m.lifter.sc and vlocals.ON else '')   # [UIT 0516] simd.h: V registers in locals
             + '#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')
             + ('#include "regcache.h"\n' if m.lifter.sc and regcache.ON else '')]   # [UIT 0078]
     text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
@@ -1172,13 +1200,18 @@ def main():
                     rowcache.STATE['emitted'].add(a)
             cold, regions = m._cold, m._regions
             lines = restrict.apply(lines, a in hle, restrict.ON or (regcache.ON and m.lifter.sc))   # [UIT 0190] restrict.py
+            # [UIT 0516] vlocals.py (TOTK_LIFT_VLOCALS); a function with an unresolved computed branch (its file is built
+            # -O0, where the accessors would not fold) keeps every register in the Cpu (VMASK 0)
+            plain = any(v == 'all' for v in tables.values())
+            vl = (lambda x: vlocals.apply(x, plain)) if m.lifter.sc else (lambda x: x)
+            lines = vl(lines)
             r = getattr(m, '_refs', set())
             m._refs = set()
             if cold:   # [UIT 0370] the fast part (each region, UIT 0371) and the complete part, each in a file of its own
                 STATS_SPLIT['functions'] += 1
                 yield a, lines, r, True
                 for more in regions + [cold]:
-                    yield a, restrict.apply(more, False, restrict.ON or (regcache.ON and m.lifter.sc)), r, True
+                    yield a, vl(restrict.apply(more, False, restrict.ON or (regcache.ON and m.lifter.sc))), r, True
                 continue
             yield a, lines, r, ISOLATE_ALL_LABELS and any(v == 'all' for v in tables.values())
 
@@ -1230,6 +1263,18 @@ def main():
         if args.name == 'main':
             f.write(rowcache.table_c())   # [UIT 0356] (stage 0 when off or nothing found)
         write_if_changed(os.path.join(args.outdir, f'{args.name}_table.c'), f.getvalue())
+    if args.name == 'main' and not args.limit:   # [UIT 0479] the ExeFS patch writes, for the loader (src/runtime/loader.c)
+        recs = m.nso.exefs_patches
+        blob = b''.join(struct.pack('<II', o, len(v)) + v for o, v in recs)
+        rows = ',\n'.join(', '.join(str(b) for b in blob[i:i + 32]) for i in range(0, len(blob), 32)) or '0'
+        write_if_changed(os.path.join(args.outdir, 'main_exefs_patches.c'),
+                         '// [UIT 0479] the mods\' ExeFS code patches this lift has (tools/exefs_patches.py): records of\n'
+                         '// <u32 offset in main, u32 size, bytes>, written into main by the loader before relocation\n'
+                         f'const unsigned char uit_exefs_patch_data[] = {{{rows}}};\n'
+                         f'const unsigned long long uit_exefs_patch_size = {len(blob)};\n'
+                         f'const unsigned uit_exefs_patch_runs = {len(recs)};\n')
+        if recs:
+            print(f'main: ExeFS code patches: {sum(len(v) for _, v in recs)} bytes in {len(recs)} run(s)', file=sys.stderr, flush=True)
     if m.spins and not args.limit:   # [UIT 0077]
         print(f'{args.name}: spin-wait gates: {spins.STATS["gates"]} of {len(m.spins)} back-edges'
               + (f', {len(m.spins) - spins.STATS["gates"]} left as they were (not the expected branch)'
@@ -1249,15 +1294,27 @@ def main():
         print(f'{args.name}: memory read again at {restrict.STATS["loop_barriers"]} loop headers, '
               f'{restrict.STATS["tail_barriers"]} tail calls and {restrict.STATS["entry_barriers"]} function entries',
               file=sys.stderr)
+        if restrict.LOOP_ADDR:   # [UIT 0527]
+            print(f'{args.name}: lighter loop barriers: {restrict.STATS["loop_addr_headers"]} call-free loop headers without '
+                  f'the clobber, {restrict.STATS["loop_addr_volatile"]} loads and stores through volatile, '
+                  f'{restrict.STATS["loop_addr_opaque"]} opaque addresses', file=sys.stderr)
+    if vlocals.ON and m.lifter.sc:   # [UIT 0516]
+        st = vlocals.STATS
+        print(f'{args.name}: V registers in locals: {st["functions"]} functions, {st["registers"]} registers, '
+              f'{st["call_syncs"]} calls and {st["exit_syncs"]} exits synced, {st["unsupported_functions"]} left in the Cpu',
+              file=sys.stderr)
     if regcache.ON and m.lifter.sc:   # [UIT 0078]
         st = regcache.STATS
+        wide = (f'; {st["wide"]} keep more than {regcache.NREGS} registers (up to {regcache.WIDE_N}, no call in their '
+                f'loops: 0529)') if regcache.WIDE else ''   # [UIT 0529]
         print(f'{args.name}: register cache: {st["cached"]} of {st["functions"]} functions keep registers in locals '
-              f'({st["regs"]} registers, flags in {st["flags"]}); {st["verify_failed"]} kept the old C (check failed)',
+              f'({st["regs"]} registers, flags in {st["flags"]}); {st["verify_failed"]} kept the old C (check failed)' + wide,
               file=sys.stderr)
         if regcache.FPCR_HOST:   # [UIT 0085]
             print(f'{args.name}: FP rounding follows FPCR in the host FP unit (SIMD_FPCR_HOST)', file=sys.stderr)
         if abi_flags.ON and regcache.FLAGS:   # [UIT 0462]
             print(abi_flags.summary(args.name), file=sys.stderr)
+            print(abi_flags.sites_summary(args.name), file=sys.stderr)   # [UIT 0530]
         elif abi_flags.ON:   # on by default, but it only works with the operand flags: converted as before
             print(f'{args.name}: flags across calls (0462): not used, Performance > CPU+ > Flags from the compared values is off; '
                   'converted as before', file=sys.stderr)

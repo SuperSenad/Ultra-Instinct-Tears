@@ -111,9 +111,9 @@ def main():
     (dl / 'crc.zip').write_bytes(bytes(bad))
     rc, rows, err = inst(dl / 'crc.zip')
     check(rc == 1 and 'damaged' in rows[0][2] and not (md / 'crc').exists(), f'crc error: {rows}')
-    rc, rows, err = inst(mkzip(dl / 'code.zip', {'60fps/exefs/main.pchtxt': 'p'}))
-    check(rc == 1 and 'code mod' in rows[0][2] and 'exefs' in rows[0][2] and 'Frame rate target' in rows[0][2],
-          f'code only refused: {rows}')
+    rc, rows, err = inst(mkzip(dl / 'code.zip', {'60fps/exefs/main': 'n'}))
+    check(rc == 1 and 'code mod' in rows[0][2] and 'NSO' in rows[0][2] and 'Frame rate target' in rows[0][2],
+          f'program code only refused: {rows}')
     rc, rows, err = inst(mkzip(dl / 'pics.zip', {'shots/a.png': 'p'}))
     check(rc == 1 and 'no mod files' in rows[0][2], f'no mod files: {rows}')
     rc, rows, err = inst(dl / 'nothing.zip')
@@ -128,7 +128,7 @@ def main():
 
     # 11. romfs + exefs: installed, the exefs noted
     rc, rows, err = inst(mkzip(dl / 'mixed.zip', {'Mixed/romfs/UI/h.zs': 'h', 'Mixed/exefs/x.ips': 'i'}))
-    check(rc == 0 and 'exefs' in rows[0][5], f'mixed: {rows}')
+    check(rc == 0 and 'code patches' in rows[0][5] and 'rebuild' in rows[0][5], f'mixed: {rows}')
 
     # 12. .tar.gz through tar; .7z through a bsdtar stand-in (py7zr); no tool at all
     tg = t / 'tg'
@@ -198,14 +198,25 @@ def main():
     (caps / 'RomFS/UI/c.zs').write_text('cc')
     rc, rows, err = inst(caps)
     check(rc == 0 and rows[0][1:4] == ['Caps Mod', '1', '2'], f'RomFS in capitals counted: {rows} {err}')
-    for nm, files, kind in (('loose pchtxt.zip', {'60fps.pchtxt': 'p'}, '.pchtxt'),
-                            ('atmo ips.zip', {'atmosphere/exefs_patches/fps/ABCD.ips': 'i'}, 'exefs'),
-                            ('cheat.zip', {'0100F2C0115B6000/cheats/ABCD.txt': 'c'}, 'cheat')):
+    # [UIT 0479] .ips / .pchtxt only: installed (built in at the rebuild); NSO code or cheats only: refused
+    for nm, files, mod, where in (('loose pchtxt.zip', {'60fps.pchtxt': 'p'}, 'loose pchtxt', '60fps.pchtxt'),
+                                  ('atmo ips.zip', {'atmosphere/exefs_patches/fps/ABCD.ips': 'i'}, 'atmo ips',
+                                   'exefs_patches/fps/ABCD.ips'),
+                                  ('Cam.zip', {'Cam Mod/exefs/cam.pchtxt': 'p', 'Cam Mod/readme.txt': 'r'}, 'Cam Mod',
+                                   'exefs/cam.pchtxt')):
+        rc, rows, err = inst(mkzip(dl / nm, files))
+        check(rc == 0 and rows[0][0] == 'installed' and rows[0][1] == mod and 'rebuild' in rows[0][5] and
+              (md / mod / where).is_file(), f'{nm}: a code patch mod is installed: {rows} {err}')
+    for nm, files, kind in (('cheat.zip', {'0100F2C0115B6000/cheats/ABCD.txt': 'c'}, 'cheat'),
+                            ('nso.zip', {'0100F2C0115B6000/exefs/main': 'n'}, 'NSO')):
         rc, rows, err = inst(mkzip(dl / nm, files))
         check(rc == 1 and 'code mod' in rows[0][2] and kind in rows[0][2] and 'recompiled' in rows[0][2], f'{nm}: {rows}')
     (dl / 'x.ips').write_text('i')
     rc, rows, err = inst(dl / 'x.ips')
-    check(rc == 1 and 'code patch' in rows[0][2], f'a dropped .ips: {rows}')
+    check(rc == 0 and rows[0][1] == 'x' and (md / 'x/exefs/x.ips').is_file(), f'a dropped .ips: a mod with it in exefs: {rows} {err}')
+    (dl / 'subsdk9').write_text('n')
+    rc, rows, err = inst(dl / 'subsdk9')
+    check(rc == 1 and 'code patch' in rows[0][2], f'a dropped NSO: {rows}')
 
     # 15b. loose game files (no folders): placed where the game keeps the file of that name, from the game's file list
     import struct
@@ -294,7 +305,7 @@ def main():
         got = subprocess.run([ls, str(md)], capture_output=True, text=True).stdout.splitlines()
         check([g.split('\t')[0] for g in got] == order(md), f'modfs agrees:\n{got}\n{order(md)}')
         mixed = [g for g in got if g.split('\t')[0] == '+Mixed']
-        check(mixed and int(mixed[0].split('\t')[2]) & 2, 'modfs flags the ips')
+        check(mixed and int(mixed[0].split('\t')[3]) & 2 and not int(mixed[0].split('\t')[2]), 'modfs: the ips is built in, nothing unsupported')
     else:
         print('(modfs cross-check skipped: no C compiler)')
 

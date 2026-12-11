@@ -15,6 +15,7 @@
 #include "vkb.h"
 #include "vkb_shader.h"
 #include "vkb_lock.h"
+#include "vkb_uboset.h"   // [UIT 0525]
 
 #define VLOG(...) LOG("[vk] " __VA_ARGS__)
 
@@ -29,16 +30,20 @@ int vkb_db_on(void) {
 }
 
 // ---- the layouts: size and the offset of every binding
-static VkDeviceSize g_size[2], g_off[2][128];
-void vkb_db_layouts(const VkDescriptorSetLayout layout[2]) {
-    for (int c = 0; c < 2; c++) {
+static VkDeviceSize g_size[3], g_off[3][128];
+void vkb_db_layouts(const VkDescriptorSetLayout *layout, int nl) {   // [UIT 0525] 2: the graphics uniform buffer set
+    int split = nl > 2;
+    for (int c = 0; c < nl; c++) {
         vk.vkGetDescriptorSetLayoutSizeEXT(vkc.device, layout[c], &g_size[c]);
         for (uint32_t b = 0; b < 128; b++) {
-            int used = b % VKB_STAGE_BINDINGS < VKB_B_IMG + VKB_NIMG && (!c || b < VKB_STAGE_BINDINGS);   // compute: one stage
+            int used = b % VKB_STAGE_BINDINGS < VKB_B_IMG + VKB_NIMG && (c != 1 || b < VKB_STAGE_BINDINGS);   // compute: one stage
+            if (split && c != 1 && !vkb_uboset_in(b, c == 2)) used = 0;
             if (used) vk.vkGetDescriptorSetLayoutBindingOffsetEXT(vkc.device, layout[c], b, &g_off[c][b]);
         }
     }
-    VLOG("descriptor buffer: set sizes %llu (graphics) / %llu (compute) bytes", (unsigned long long)g_size[0], (unsigned long long)g_size[1]);
+    if (split) VLOG("descriptor buffer: set sizes %llu + %llu uniform buffers (graphics) / %llu (compute) bytes", (unsigned long long)g_size[0],
+                    (unsigned long long)g_size[2], (unsigned long long)g_size[1]);
+    else VLOG("descriptor buffer: set sizes %llu (graphics) / %llu (compute) bytes", (unsigned long long)g_size[0], (unsigned long long)g_size[1]);
 }
 
 // ---- descriptor memory: per command slot and recording thread (vkb_mt.c), host-visible (device-local with resizable
@@ -149,7 +154,9 @@ static const uint8_t *descriptor(const VkWriteDescriptorSet *w, uint64_t rec, si
         if (w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) gi.data.pUniformBuffer = &ai; else gi.data.pStorageBuffer = &ai;
     } else if (w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) gi.data.pCombinedImageSampler = w->pImageInfo;
     else gi.data.pStorageImage = w->pImageInfo;
+    uint64_t tg = vkb_dst_on() ? vkb_ubt_tick() : 0;   // [UIT 0523] the driver's part (vkb.h DST_GET)
     vk.vkGetDescriptorEXT(vkc.device, &gi, n, out);
+    if (tg) vkb_dst_add(DST_GET, tg);
     vkb_cnt_add(g_get_calls, 1);
     if (e) { e->rec = rec; e->k0 = k0; e->k1 = k1; e->k2 = k2; e->k3 = k3; e->len = (uint8_t)n; }
     *len = n;

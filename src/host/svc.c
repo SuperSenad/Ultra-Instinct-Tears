@@ -23,12 +23,14 @@
 #define ALIAS_START   0x7000000000ULL
 #define ALIAS_SIZE    (64ULL << 30)
 #define LOW_START     0x1000000000ULL
-#define LOW_SIZE      (6ULL << 30)
+/* [UIT 0480] the low region and the heap cap grow with an HD texture pack's texture heap (uit_tex_heap_extra_bytes,
+   0 without one: the layout as before), as the application pool does */
+#define LOW_SIZE      ((6ULL << 30) + ((uit_tex_heap_extra_bytes() + (1ULL << 30) - 1) & ~((1ULL << 30) - 1)))
 #define STACK_OFF     0x10000000ULL
 #define STACK_SIZE    0x10000000ULL
 #define STACK_START   (LOW_START + STACK_OFF)
 #define HEAP_START    (LOW_START + STACK_OFF + STACK_SIZE + 0x10000000ULL)
-#define HEAP_CAP      (4ULL << 30)   /* 1.4.3 sets a 2.2 GiB heap during nninitStartup */
+#define HEAP_CAP      ((4ULL << 30) + uit_tex_heap_extra_bytes())   /* 1.4.3 sets a 2.2 GiB heap during nninitStartup */
 #define ASLR_START    LOW_START
 #define ASLR_SIZE     ((1ULL << 39) - LOW_START)
 #define SYSTEM_RESOURCE_BUDGET (32ULL << 20)
@@ -38,10 +40,13 @@
 static uint64_t app_pool(void) {
     static uint64_t v;
     if (!v) {
-        uint64_t extra = (uit_heap_extra_kib() * 1024 + 0x1fffff) & ~0x1fffffULL;
+        uint64_t extra = (uit_heap_extra_kib() * 1024 + 0x1fffff) & ~0x1fffffULL, tex = uit_tex_heap_extra_bytes();
         if (extra) fprintf(stderr, "[totk] application pool %#llx: +%llu MiB for the bigger texture heaps (TOTK_OUTPUT_RES, TOTK_RENDER_RES)\n",
                            (unsigned long long)(APP_POOL_RETAIL + extra), (unsigned long long)(extra >> 20));
-        v = APP_POOL_RETAIL + extra;
+        if (tex) fprintf(stderr, "[totk] application pool %#llx: +%llu MiB for HD textures (heap cap %#llx)\n",   /* [UIT 0480] */
+                         (unsigned long long)(APP_POOL_RETAIL + extra + tex), (unsigned long long)(tex >> 20),
+                         (unsigned long long)HEAP_CAP);
+        v = APP_POOL_RETAIL + extra + tex;
     }
     return v;
 }
@@ -67,8 +72,8 @@ void runtime_memory_init(void) {
     if (done) return;
     done = 1;
     user_exception_context = hle_alloc(0x1000);
-    fprintf(stderr, "[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",
-            ALIAS_START, ALIAS_SIZE, STACK_START, STACK_SIZE, HEAP_START, HEAP_CAP);
+    fprintf(stderr, "[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx before HD textures)\n",
+            ALIAS_START, ALIAS_SIZE, STACK_START, STACK_SIZE, HEAP_START, 4ULL << 30);   /* (HEAP_CAP would read the mods this early) */
 }
 
 uint64_t runtime_main_stack(uint64_t size) {

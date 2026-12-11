@@ -4,7 +4,11 @@
 #version 450
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D src;           // EASU's output
+#ifdef FSR_16F   // [UIT 0492] HDR10: 16-bit float images (PQ values; 8 bits would band)
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+#else
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D dst;
+#endif
 layout(push_constant) uniform P {
     vec4 rcas;     // x: sharpness as exp2(-stops) (1 the sharpest)
     ivec4 crop;    // unused here (layout shared with EASU)

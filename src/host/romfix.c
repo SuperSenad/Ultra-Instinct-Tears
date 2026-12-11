@@ -334,22 +334,51 @@ static size_t byml_child(const Byml *b, size_t node, const char *name) {
     size_t f = byml_field(b, node, name, 0xc1);
     return f ? rd32(b->d + f) : 0;
 }
-int romfix_heapdef(uint8_t *d, size_t n, uint32_t extra_kib, int shipped) {
-    if (n < 16 || d[0] != 'Y' || d[1] != 'B' || rd16(d + 2) != 7) return -1;
-    Byml b = {d, n, rd32(d + 4), 0};
+/* the Heaps node of a HeapDef BYML (0: not one this reads) */
+static size_t heapdef_heaps(const uint8_t *d, size_t n, Byml *b) {
+    if (n < 16 || d[0] != 'Y' || d[1] != 'B' || rd16(d + 2) != 7) return 0;
+    *b = (Byml){d, n, rd32(d + 4), 0};
     size_t root = rd32(d + 12);
-    if (b.keys + 8 > n || d[b.keys] != 0xc2) return -1;
-    b.nkeys = rd32(d + b.keys) >> 8;
-    if (b.keys + 4 + 4ull * b.nkeys > n) return -1;
-    size_t heaps = byml_child(&b, root, "Heaps");
-    size_t dta = heaps ? byml_child(&b, heaps, "DynamicTextureAllocatorMem") : 0, gfx = heaps ? byml_child(&b, heaps, "Graphics") : 0;
-    size_t da = dta ? byml_field(&b, dta, "Size", 0xd1) : 0, ga = gfx ? byml_field(&b, gfx, "Size", 0xd1) : 0;
-    if (!da || !ga || da + 4 > n || ga + 4 > n) return -2;
+    if (b->keys + 8 > n || d[b->keys] != 0xc2) return 0;
+    b->nkeys = rd32(d + b->keys) >> 8;
+    if (b->keys + 4 + 4ull * b->nkeys > n) return 0;
+    return byml_child(b, root, "Heaps");
+}
+/* the Size field of heap `name` (0: none) */
+static size_t heapdef_size_at(const Byml *b, size_t heaps, const char *name) {
+    size_t h = heaps ? byml_child(b, heaps, name) : 0, a = h ? byml_field(b, h, "Size", 0xd1) : 0;
+    return a && a + 4 <= b->n ? a : 0;
+}
+int32_t romfix_heapdef_tex_kib(const uint8_t *d, size_t n) {
+    Byml b;
+    size_t heaps = heapdef_heaps(d, n, &b), a = heapdef_size_at(&b, heaps, "TextureHeap");
+    return a ? (int32_t)rd32(d + a) : 0;
+}
+int romfix_heapdef(uint8_t *d, size_t n, uint32_t extra_kib, uint32_t tex_kib, int shipped) {
+    Byml b;
+    size_t heaps = heapdef_heaps(d, n, &b);
+    if (!heaps) return -1;
+    size_t da = heapdef_size_at(&b, heaps, "DynamicTextureAllocatorMem"), ga = heapdef_size_at(&b, heaps, "Graphics");
+    if (!da || !ga) return -2;
     int32_t dv = (int32_t)rd32(d + da), gv = (int32_t)rd32(d + ga);
     if (shipped && (dv != 113664 || gv != 201728)) return -3;
     if (dv <= 0 || gv <= 0 || (uint64_t)gv + extra_kib > 0x7fffffff) return -3;
-    wr32(d + da, (uint32_t)dv + extra_kib), wr32(d + ga, (uint32_t)gv + extra_kib);
-    LOG("HeapDef: DynamicTextureAllocatorMem %d -> %u KiB, Graphics %d -> %u KiB", dv, (unsigned)dv + extra_kib, gv, (unsigned)gv + extra_kib);
+    /* [UIT 0480] the world texture heap and its parent (an HD texture pack's growth, TOTK_TEX_HEAP_EXTRA_MB) */
+    size_t ta = tex_kib ? heapdef_size_at(&b, heaps, "TextureHeap") : 0, pa = tex_kib ? heapdef_size_at(&b, heaps, ROMFIX_TEX_PARENT) : 0;
+    int32_t tv = ta ? (int32_t)rd32(d + ta) : 0, pv = pa ? (int32_t)rd32(d + pa) : 0;
+    if (tex_kib && (tv <= 0 || pv <= 0 || (uint64_t)pv + tex_kib > 0x7fffffff)) {
+        LOG("HeapDef: no TextureHeap sizes this reads: the texture heap is not grown (an HD texture pack may run short)");
+        tex_kib = 0, ta = pa = 0;
+    }
+    if (extra_kib) {
+        wr32(d + da, (uint32_t)dv + extra_kib), wr32(d + ga, (uint32_t)gv + extra_kib);
+        LOG("HeapDef: DynamicTextureAllocatorMem %d -> %u KiB, Graphics %d -> %u KiB", dv, (unsigned)dv + extra_kib, gv, (unsigned)gv + extra_kib);
+    }
+    if (tex_kib) {
+        wr32(d + ta, (uint32_t)tv + tex_kib), wr32(d + pa, (uint32_t)pv + tex_kib);
+        LOG("HeapDef: TextureHeap %d -> %u KiB and its parent %d -> %u KiB (HD textures)", tv, (unsigned)tv + tex_kib, pv,
+            (unsigned)pv + tex_kib);
+    }
     return 1;
 }
 
@@ -447,6 +476,18 @@ static uint8_t *rezstd(const char *tag, const uint8_t *data, size_t n, const voi
     return z;
 }
 
+int32_t romfix_heapdef_file_tex_kib(const uint8_t *in, size_t n, RomfixRead rd) {
+    if (!in || n < 8) return 0;
+    unsigned id = ZSTD_getDictID_fromFrame(in, n);
+    size_t dn = 0, len = 0;
+    uint8_t *dict = id ? dictionary(id, rd, &dn) : NULL;
+    if (id && !dict) return 0;
+    uint8_t *d = unzstd(in, n, dict, dn, &len);
+    int32_t t = d ? romfix_heapdef_tex_kib(d, len) : 0;
+    free(d), free(dict);
+    return t;
+}
+
 /* ======================================== settings ======================================== */
 static int off_value(const char *e) { return e && (!strcmp(e, "0") || !uit_stricmp(e, "off") || !uit_stricmp(e, "false")); }
 static int menu_fix_on(void) { return !off_value(getenv("TOTK_MENU_BG_FIX")); }
@@ -462,7 +503,7 @@ static double layouts_aspect(int *corner) {
 int romfix_wants(const char *path) {
     if (!path) return 0;
     if (!strcmp(path, ROMFIX_COMMON)) { int c; return menu_fix_on() || layouts_aspect(&c) > 0 || uit_prompts_style() != UIT_PROMPTS_SWITCH; }
-    if (!strcmp(path, ROMFIX_HEAPDEF)) return uit_heap_extra_kib() > 0;
+    if (!strcmp(path, ROMFIX_HEAPDEF)) return uit_heap_extra_kib() > 0 || uit_tex_heap_extra_kib() > 0;
     return prompts_wants(path);   /* [UIT 0452] the button font archives and, for Xbox, the message archives */
 }
 
@@ -531,9 +572,10 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
             else if (r < 0) LOG("button prompts: %s is not what this build expects (%d): left as it is", path, r);
         }
     } else {
-        uint64_t extra = uit_heap_extra_kib();
-        /* the shipped sizes are checked unless a mod changed the table (then its own sizes get the same addition) */
-        int r = romfix_heapdef(d, len, (uint32_t)extra, !from_mod);
+        uint64_t extra = uit_heap_extra_kib(), tex = uit_tex_heap_extra_kib();
+        /* the shipped sizes are checked unless a mod changed the table (then its own sizes get the same addition).
+           [UIT 0480] tex: an HD texture pack's growth; fs.c serves a table whose TextureHeap is not grown yet */
+        int r = romfix_heapdef(d, len, (uint32_t)extra, (uint32_t)tex, !from_mod);
         if (r > 0) changed = 1;
         else {
             LOG("%s: not the HeapDef 1.4.3 ships (%d): the texture heaps stay as they are, so the canvas stays 1080p and the "

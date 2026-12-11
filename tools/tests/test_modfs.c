@@ -144,15 +144,19 @@ int main(void) {
         in = mod_index(&m, "India"), j = mod_index(&m, "Juliet"), k = mod_index(&m, "Kilo Res 1440p");
     CHECK(e >= 0 && fo >= 0 && g >= 0 && h >= 0 && in >= 0 && j >= 0 && k >= 0);
     if (e < 0 || fo < 0 || g < 0 || h < 0 || in < 0 || j < 0 || k < 0) return 1;
-    CHECK(m.mods[e].unsupported == (MODFS_U_EXEFS | MODFS_U_IPS | MODFS_U_FPSRES | MODFS_U_EMPTY));
-    CHECK(m.mods[fo].unsupported == (MODFS_U_EXEFS | MODFS_U_PCHTXT) && m.mods[fo].nfiles == 1);
+    /* [UIT 0479] .ips / .pchtxt: built in at the rebuild (patches), not unsupported; a patch-only mod is not "empty" */
+    CHECK(m.mods[e].unsupported == 0 && m.mods[e].patches == (MODFS_U_IPS | MODFS_U_FPSRES));
+    CHECK(m.mods[fo].unsupported == 0 && m.mods[fo].patches == MODFS_U_PCHTXT && m.mods[fo].nfiles == 1);
     CHECK(m.mods[g].unsupported == (MODFS_U_CHEATS | MODFS_U_EMPTY));
     CHECK(m.mods[h].unsupported == MODFS_U_EMPTY);
     CHECK(m.mods[in].unsupported == MODFS_U_NSO && m.mods[in].nfiles == 1);
     CHECK(m.mods[j].unsupported == (MODFS_U_DLL | MODFS_U_EMPTY));
-    CHECK(m.mods[k].unsupported & MODFS_U_FPSRES);
-    CHECK(strstr(modfs_unsupported_text(m.mods[e].unsupported), "built in"));
-    CHECK(strstr(modfs_unsupported_text(m.mods[fo].unsupported), "code patches"));
+    CHECK(m.mods[k].patches & MODFS_U_FPSRES && !m.mods[k].unsupported);
+    CHECK(strstr(modfs_patches_text(m.mods[e].patches), "built in"));
+    CHECK(strstr(modfs_patches_text(m.mods[fo].patches), "Rebuild"));
+    CHECK(!*modfs_patches_text(0));
+    CHECK(strstr(modfs_unsupported_text(MODFS_U_NSO), "program code"));
+    CHECK(strstr(modfs_unsupported_text(MODFS_U_NSO | MODFS_U_FPSRES), "built in"));
     CHECK(strstr(modfs_unsupported_text(MODFS_U_CHEATS), "cheat"));
     CHECK(!*modfs_unsupported_text(0));
     /* Foxtrot (unlisted, by name) is above Alpha (listed): it wins the UI file */
@@ -200,7 +204,7 @@ int main(void) {
             CHECK(strstr(m.mods[at].root, "0100F2C0115B6000/romfs") && m.mods[at].nfiles == 1);
             CHECK(strstr(m.mods[dp].root, "Deep/a/b") && m.mods[dp].nfiles == 1);
             CHECK(m.mods[tw].root[0] == 0 && m.mods[tw].nfiles == 0);
-            CHECK(m.mods[cd].nfiles == 0 && (m.mods[cd].unsupported & MODFS_U_EXEFS));
+            CHECK(m.mods[cd].nfiles == 0 && (m.mods[cd].patches & MODFS_U_IPS) && (m.mods[cd].unsupported & MODFS_U_CHEATS));
         }
         modfs_free(&m);
     }

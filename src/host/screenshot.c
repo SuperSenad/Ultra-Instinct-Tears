@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "uit_overlay.h"
+#include "../vk/hdr_math.h"   // [UIT 0492]
 
 #ifdef _WIN32
 #define SEP "\\"
@@ -215,6 +216,8 @@ static int write_one(VkpShot *s) {
     for (int i = 2; i < 100 && SDL_GetPathInfo(path, NULL); i++)   // two in the same second
         snprintf(path, sizeof path, "%s" SEP "%s-%d.png", dir, name, i);
     snprintf(part, sizeof part, "%s.part", path);
+    // [UIT 0492] an HDR10 picture: PQ / Rec. 2020 back to sRGB bytes, the HUD's white as 255 (brighter clipped)
+    if (s->pq10) uit_hdr_to_srgb8(s->px, (uint8_t *)s->px, (size_t)s->w * s->h, s->pq10 == 2, s->ui_nits);
     // x: the alpha byte is not the picture's (the window's image is opaque); the PNG gets 255
     SDL_Surface *sf = SDL_CreateSurfaceFrom((int)s->w, (int)s->h, s->bgr ? SDL_PIXELFORMAT_BGRX32 : SDL_PIXELFORMAT_RGBX32,
                                             (void *)s->px, (int)s->pitch);

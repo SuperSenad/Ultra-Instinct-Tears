@@ -19,11 +19,13 @@ so the rule is only used where the code shows it holds. Tail calls (b to another
 register, system calls, traps, host calls and patches keep the write-back as before. Off: nothing changes."""
 import os
 import re
+import sys
 
 ON = os.environ.get('TOTK_LIFT_ABI_FLAGS', '0') == '1'
 STATE = {'ready': False, 'call_keep': set(), 'blr_keep': False, 'ret_keep': False, 'lo': 0, 'hi': 0, 'outside_keep': False}
 STATS = {'entries': 0, 'calls': 0, 'entry_reads': 0, 'call_reads': 0, 'dropped_call': 0, 'dropped_ret': 0, 'kept': 0}
 EXAMPLES = []
+SITES = {}   # [UIT 0530] the log only: why the flags are kept (resolve(); summary() prints it)
 
 R_READ = re.compile(r'\bCOND_[A-Z]{2}\(c\)|\bFLAG_[NZCV]\(c\)|\b(?:adc|sbc|adcs|sbcs)(?:32|64)\(c, ')
 R_DEF = re.compile(r'\b(?:adds|subs|logic|adcs|sbcs)(?:32|64)\(c, |\bc->nzcv\s*=(?!=)')
@@ -48,6 +50,25 @@ def classify(ins):
     return None
 
 
+KINDS = None   # [UIT 0530] {address: kind} of the flag reads _walk stops at, while facts() runs
+
+
+def read_kind(ins):
+    """[UIT 0530] for the log: the kind of instruction that reads the flags"""
+    if ins.kind == 'asm':
+        return 'asm (mrs nzcv or similar)'
+    if ins.kind == 'bcond':
+        return 'b.cond'
+    if ins.kind == 'trap':
+        return 'trap'
+    t = ins.code or ''
+    if re.search(r'\b(?:adc|sbc|adcs|sbcs)(?:32|64)\(c, ', t):
+        return 'adc/sbc (carry in)'
+    if re.search(r'\bc->nzcv\b', R_LHS.sub('', t)):
+        return 'reads nzcv (mrs, ccmp)'
+    return 'csel/cset/ccmp (condition)'
+
+
 def _walk(m, start, entry, end, tables):
     """What the flags undefined at start reach before a definition: [('read', at)] for a flag read, ('call', target)
     for a bl / blr (target None) and ('tail', target) for a jump out of the function (target None: through a
@@ -60,6 +81,8 @@ def _walk(m, start, entry, end, tables):
             ins = m.lift(p)
             c = classify(ins)
             if c == 'read':
+                if KINDS is not None:   # [UIT 0530] what kind of read (the log only)
+                    KINDS[p] = read_kind(ins)
                 return [('read', p)]
             if c == 'def':
                 break
@@ -77,6 +100,8 @@ def _walk(m, start, entry, end, tables):
             elif k == 'br':
                 jt = tables.get(p)
                 if jt == 'all':
+                    if KINDS is not None:
+                        KINDS[p] = 'unresolved jump table'
                     return [('read', p)]   # (unresolved: counted as a read, the safe side)
                 if jt:
                     work.extend(t for t in jt if isinstance(t, int))
@@ -96,11 +121,20 @@ def _walk(m, start, entry, end, tables):
 def facts(m, entries, hle=(), aliases=None):
     """This module's side of the check: where the undefined flags go from every entry and every return from a call
     (only the ones that reach something: a read, a call or a jump out)."""
+    global KINDS
     ent, cont = {}, {}
     n_ent = n_cont = 0
+    KINDS, info = {}, {'noret': [], 'merge': [], 'callee': {}}
     for a, (end, labels, tables) in sorted(entries.items()):
         if a in hle:
             continue
+        # [UIT 0530] the log only: a function with no ret, no jump through a register and no jump out of it (it can
+        # only end in a call that does not come back, a trap or a loop; not proven here: the calls it makes)
+        kinds = [m.lift(p).kind for p in range(a, end, 4)]
+        if 'ret' not in kinds and 'br' not in kinds and not any(
+                k == 'b' and not (isinstance(m.lift(a + 4 * i).target, int) and a <= m.lift(a + 4 * i).target < end)
+                for i, k in enumerate(kinds)):
+            info['noret'].append(a)
         for s in [a] + sorted((aliases or {}).get(a, ())):
             n_ent += 1
             ex = _walk(m, s, a, end, tables)
@@ -112,7 +146,14 @@ def facts(m, entries, hle=(), aliases=None):
                 ex = _walk(m, p + 4, a, end, tables)
                 if ex:
                     cont[p + 4] = ex
-    return {'ent': ent, 'cont': cont, 'n_ent': n_ent, 'n_cont': n_cont, 'lo': m.lo, 'hi': m.hi}
+                    if ex[0][0] == 'read':   # [UIT 0530] the log only
+                        t = m.lift(p).target
+                        info['callee'][p + 4] = t if m.lift(p).kind == 'bl' and isinstance(t, int) else None
+                        if p + 4 in (labels or ()):
+                            info['merge'].append(p + 4)
+    kinds_, KINDS = KINDS, None
+    return {'ent': ent, 'cont': cont, 'n_ent': n_ent, 'n_cont': n_cont, 'lo': m.lo, 'hi': m.hi,
+            'kinds': kinds_, 'info': info}
 
 
 def resolve(own, peers=(), complete=True):
@@ -153,9 +194,84 @@ def resolve(own, peers=(), complete=True):
     STATS['entry_reads'] = sum(own['lo'] <= s < own['hi'] for s in readers)
     for s in sorted(readers)[:max(0, 8 - len(EXAMPLES))]:
         EXAMPLES.append(f'entry {s:#x}: ' + ', '.join(f'{k} {t:#x}' if t else k for k, t in ent[s]))
+    _sites(own, ent, cont, readers)   # [UIT 0530]
     STATE.update(ready=True, call_keep=readers, blr_keep=bool(readers) or not complete, ret_keep=ret_keep,
                  lo=own['lo'], hi=own['hi'], outside_keep=not complete, complete=complete)
     return STATE
+
+
+def _sites(own, ent, cont, readers):
+    """[UIT 0530] The log only (changes nothing): which flag reads make every return keep packing the flags.
+    Roots: entries and returns from calls of this module whose flags reach a read directly (by kind of read); the rest
+    of the readers are entries that hand their flags on to a reader by a known call or tail call, or to a target that
+    is not known (blr, br) while any reader exists. A direct read after a call is also counted when the call is to a
+    function of this module with no ret, no jump through a register and no jump out of it (a call that may never come
+    back; not proven) and when the instruction after the call is also a branch target (code another path jumps to,
+    with flags that path set)."""
+    SITES.clear()
+    lo, hi = own['lo'], own['hi']
+    kinds, info = own.get('kinds') or {}, own.get('info') or {}
+    noret = set(info.get('noret', ()))
+    merge = set(info.get('merge', ()))
+    callee = info.get('callee', {})
+    c = {'entry_root': 0, 'entry_known': 0, 'entry_unknown': 0, 'cont_read': 0, 'cont_known': 0, 'cont_unknown': 0,
+         'cont_read_noret': 0, 'cont_read_merge': 0, 'cont_read_both': 0, 'noret_functions': len(noret)}
+    by_kind_e, by_kind_c, ex_e, ex_c = {}, {}, [], []
+
+    def why(ex):
+        if ex and ex[0][0] == 'read':
+            return 'read'
+        if any(k != 'read' and t is not None and t in readers for k, t in ex):
+            return 'known'
+        return 'unknown'
+    for s_, ex in sorted(ent.items()):
+        if s_ not in readers or not lo <= s_ < hi:
+            continue
+        w = why(ex)
+        if w == 'read':
+            c['entry_root'] += 1
+            k = kinds.get(ex[0][1], '?')
+            by_kind_e[k] = by_kind_e.get(k, 0) + 1
+            if len(ex_e) < 6:
+                ex_e.append(f'{s_:#x} ({k} at {ex[0][1]:#x})')
+        else:
+            c['entry_' + w] += 1
+    for s_, ex in sorted(cont.items()):
+        if not lo <= s_ < hi:
+            continue
+        if not any(k == 'read' or (t is None and readers) or t in readers for k, t in ex):
+            continue
+        w = why(ex)
+        if w != 'read':
+            c['cont_' + w] += 1
+            continue
+        c['cont_read'] += 1
+        k = kinds.get(ex[0][1], '?')
+        by_kind_c[k] = by_kind_c.get(k, 0) + 1
+        nr, mg = callee.get(s_) in noret, s_ in merge
+        c['cont_read_noret'] += nr
+        c['cont_read_merge'] += mg
+        c['cont_read_both'] += nr and mg
+        if len(ex_c) < 6:
+            ex_c.append(f'after the call at {s_ - 4:#x} ({k} at {ex[0][1]:#x}'
+                        + (', callee has no return path' if nr else '') + (', also a branch target' if mg else '') + ')')
+    SITES.update(c, by_kind_e=by_kind_e, by_kind_c=by_kind_c, ex_e=ex_e, ex_c=ex_c)
+    return SITES
+
+
+def sites_summary(name):
+    """[UIT 0530] the log line of _sites (logging only: nothing in the generated code depends on it)"""
+    s = SITES
+    if not s:
+        return f'{name}: flag read sites (0530): not checked'
+    kv = lambda d: ', '.join(f'{v} {k}' for k, v in sorted(d.items(), key=lambda kv: -kv[1])) or 'none'
+    return (f'{name}: flag read sites (0530, logging only): entries that read the flags: {s["entry_root"]} directly ({kv(s["by_kind_e"])}), '
+            f'{s["entry_known"]} by handing them to a known reader, {s["entry_unknown"]} by handing them to an unknown target '
+            f'(blr/br); returns from calls whose flags are read (each makes every return pack the flags): {s["cont_read"]} '
+            f'directly ({kv(s["by_kind_c"])}; {s["cont_read_noret"]} after a call to one of the {s["noret_functions"]} functions '
+            f'with no return path found, {s["cont_read_merge"]} where the next instruction is also a branch target, '
+            f'{s["cont_read_both"]} both), {s["cont_known"]} by a call to a known reader, {s["cont_unknown"]} by a call or jump to '
+            f'an unknown target | ' + ', '.join(s['ex_e'] + s['ex_c']))
 
 
 def analyze(m, entries, hle=(), aliases=None):
@@ -184,23 +300,48 @@ def exchange(m, entries, hle, aliases, name, outdir):
         ex = lambda v: [(k, t) for k, t in v]
         return {'lo': j['lo'], 'hi': j['hi'], 'n_ent': j['n_ent'], 'n_cont': j['n_cont'],
                 'ent': {int(k, 16): ex(v) for k, v in j['ent'].items()}, 'cont': {int(k, 16): ex(v) for k, v in j['cont'].items()}}
-    tmp = os.path.join(d, f'abi-flags-{name}.json.part')
-    with open(tmp, 'w') as f:
-        json.dump(enc(own), f)
-    os.replace(tmp, os.path.join(d, f'abi-flags-{name}.json'))
+    mine = os.path.join(d, f'abi-flags-{name}.json')
+    try:   # [UIT 0496] one writer per file; a part file of its own, swapped in with retries (Windows: Defender, indexer)
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+        import fsutil
+        tmp = os.path.join(d, f'abi-flags-{name}.json.{os.getpid()}.part')
+        with open(tmp, 'w') as f:
+            json.dump(enc(own), f)
+        try:
+            fsutil.replace_retry(tmp, mine)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    except OSError as e:   # only a hand-over to the other modules: never fatal. They read it as it is written, or wait.
+        print(f'{name}: WARNING: the flags file could not be swapped in ({e}); writing it in place', file=sys.stderr, flush=True)
+        try:
+            with open(mine, 'w') as f:
+                json.dump(enc(own), f)
+        except OSError as e2:
+            print(f'{name}: WARNING: the flags file could not be written ({e2}): the other modules take the safe side after '
+                  f'{os.environ.get("TOTK_LIFT_ABI_WAIT", "1800")} s', file=sys.stderr, flush=True)
     wait = float(os.environ.get('TOTK_LIFT_ABI_WAIT', '1800'))
-    t0, got = time.time(), {}
+    t0, got, seen = time.time(), {}, {}
     while True:
         for p in peers:
             if p in got:
                 continue
+            path = os.path.join(d, f'abi-flags-{p}.json')
             try:
-                with open(os.path.join(d, f'abi-flags-{p}.json')) as f:
-                    j = json.load(f)
+                # [UIT 0496] an old run's file is read once, not every second (a reader holding it open blocked the
+                # writer's replace on Windows); read whole and closed at once
+                st_ = os.stat(path)
+                key = (st_.st_mtime_ns, st_.st_size)
+                if seen.get(p) == key:
+                    continue
+                seen[p] = key
+                with open(path, 'rb') as f:
+                    data = f.read()
+                j = json.loads(data)
                 if j.get('token') == token:
                     got[p] = dec(j)
             except (OSError, ValueError):
-                pass
+                seen.pop(p, None)
         if len(got) == len(peers) or time.time() - t0 > wait:
             break
         time.sleep(1)

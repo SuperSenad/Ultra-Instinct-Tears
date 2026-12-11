@@ -22,8 +22,15 @@ the installer, the same code the Windows installer runs. Needs no game files and
     pre-releases are followed only by an installer that is itself newer than Latest, a wrong or missing checksum, a version
     that is not the tag's, a server that is down, GitHub's rate limit and notes with non-ASCII text all end in the embedded
     package or the right one, and Stop ends a download at once.
+  - [UIT 0531] the game-package route (the base game NSP or XCI, the update NSP and prod.keys instead of extracted folders):
+    synthetic packages and keys made by tools/tests/gp_fixtures.py (made-up keys, never a game or a console's keys): the
+    choice between the two routes, each refusal (NSZ and XCZ, an update as XCI, a file that is not a package, keys without
+    header_key, the same file twice, a file inside the install folder), the Ready page with its space estimate, the whole
+    install with the stand-in build given --base, --update and --keys, keys that do not open the packages (a plain
+    message, nothing removed and no key in any log or in the report), and Remove everything leaving the player's files.
 """
 import argparse, hashlib, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, zipfile
+os.environ.pop('RECOMPLAUNCHER', None)   # [UIT 0541] set by RecompLauncher for its programs: it turns the update dialogs off, which these tests drive
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -361,6 +368,25 @@ def missing(d, *rels):
     return [f'{r} is missing' for r in rels if not (d / r).exists()]
 
 
+def prep_built_tree(d):
+    """a previous install that was built, but has no VERSION.txt at the root (a source tree after setup)."""
+    old = d / 'oldtree'
+    (old / 'tools').mkdir(parents=True)
+    (old / 'tools' / 'setup.py').write_text('# setup\n')
+    (old / 'data').mkdir()
+    (old / 'data' / 'setup.json').write_text('{}\n')
+    (old / 'UltraInstinctTearsLauncher.exe').write_bytes(b'stand-in')
+    (old / 'build').mkdir()
+
+
+def prep_cfg_only_tree(d):
+    """[UIT 0511] an older install known only by its settings file (no VERSION.txt, never built here)"""
+    old = d / 'cfgtree'
+    (old / 'tools').mkdir(parents=True)
+    (old / 'tools' / 'setup.py').write_text('# setup\n')
+    (old / 'ultrainstincttears.cfg').write_text('TOTK_FPS=120\nTOTK_LIFT_REGCACHE=1\n')
+
+
 def prep_installed(d):
     """an older install (not a git checkout) with a save and settings; remembered by the installer"""
     old = d / 'old'
@@ -469,6 +495,75 @@ def check_full(d):
     return p
 
 
+def prep_packages(d, inside=False):
+    """[UIT 0531] the player's own synthetic packages and keys, next to (not inside) the install folder"""
+    sys.path.insert(0, str(ROOT / 'tools' / 'tests'))
+    import gp_fixtures as F
+    pk = d / 'pk'
+    pk.mkdir()
+    (pk / 'base.nsp').write_bytes(F.pfs0(F.base_entries()))
+    (pk / 'base.xci').write_bytes(F.xci(F.base_entries()))
+    (pk / 'upd.nsp').write_bytes(F.pfs0(F.upd_entries()))
+    (pk / 'upd.xci').write_bytes(F.xci(F.upd_entries()))
+    (pk / 'prod.keys').write_bytes(F.KEYS_TEXT.encode())
+    (pk / 'wrong.keys').write_bytes(('header_key = ' + hashlib.sha256(b'another').hexdigest() + '\n').encode())
+    (pk / 'nohead.keys').write_text('titlekek_00 = ' + '11' * 16 + '\n')
+    (pk / 'base.nsz').write_bytes(b'NSZ stand-in')
+    (pk / 'base.xcz').write_bytes(b'XCZ stand-in')
+    (pk / 'notes.nsp').write_bytes(b'this is not a package' * 10)
+    if inside:   # a copy under the install folder, for the "inside" refusal (the folder then has files, so the install goes in its own subfolder)
+        (d / 'inst' / 'UltraInstinctTears' / 'mine').mkdir(parents=True)
+        (d / 'inst' / 'UltraInstinctTears' / 'mine' / 'base.nsp').write_bytes((pk / 'base.nsp').read_bytes())
+
+
+def secrets():
+    sys.path.insert(0, str(ROOT / 'tools' / 'tests'))
+    import gp_fixtures as F
+    return F.SECRETS
+
+
+def no_keys(d):
+    """no key (header key, key area key, title key) in any file the install made, nor inside the installer's report zip"""
+    bad = []
+    wants = {x for s in secrets() for x in (s, s.upper())}
+    for sub in ('inst', 'pref', 'desktop', 'start', 'exe-dir', 'home'):
+        for f in (d / sub).rglob('*') if (d / sub).exists() else []:
+            if not f.is_file():
+                continue
+            if f.suffix == '.zip':
+                try:
+                    with zipfile.ZipFile(f) as z:
+                        blob = b''.join(z.read(n) for n in z.namelist())
+                except zipfile.BadZipFile:
+                    blob = f.read_bytes()
+            else:
+                blob = f.read_bytes()
+            text = blob.decode('latin-1')
+            bad += [f'a key is in {f.relative_to(d)}' for w in wants if w in text][:1]
+    return bad
+
+
+def pk_kept(d):
+    return missing(d, 'pk/base.nsp', 'pk/upd.nsp', 'pk/prod.keys')
+
+
+def check_pkg(d):
+    p = missing(d, 'inst/UltraInstinctTearsLauncher.exe', 'inst/tools/update.py', 'desktop/Ultra Instinct Tears.lnk') + pk_kept(d) + no_keys(d)
+    args = d / 'inst' / 'logs' / 'stub-setup-args.txt'
+    t = args.read_text() if args.is_file() else ''
+    for want in (f'--base {d / "pk" / "base.nsp"}', f'--update {d / "pk" / "upd.nsp"}', f'--keys {d / "pk" / "prod.keys"}'):
+        if want not in t:
+            p.append(f'the build was not given {want!r}: {t}')
+    if '--dump' in t:
+        p.append('the build was given a game files folder too: ' + t)
+    return p
+
+
+def check_report_keys(d):
+    zs = list((d / 'desktop').glob('UltraInstinctTears-install-report-*.zip'))
+    return [] if len(zs) == 1 else [f'{len(zs)} reports on the desktop']
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('launcher')
@@ -500,6 +595,12 @@ def main():
         ('folder: not enough space', 'inext;ifolder:{D}/inst;ihas:enough free space;ihas:needs about 32 GB;inext;ipage:folder;shot:02c-folder-space.png', {'free_gb': '10'}),
         ('folder: a folder with files gets its own', 'inext;ifolder:{D}/busy;ihas:busy/UltraInstinctTears', {
             'prep': lambda d: ((d / 'busy').mkdir(), (d / 'busy' / 'x.txt').write_text('x'))}),
+        ('folder: an existing install without VERSION.txt is used, not nested',
+         'inext;ifolder:{D}/oldtree;ihas:already installed here;inot:oldtree/UltraInstinctTears',
+         {'prep': prep_built_tree}),
+        ('folder: an install known by its settings file is updated in place, not nested',
+         'inext;ifolder:{D}/cfgtree;ihas:already installed here;inot:cfgtree/UltraInstinctTears',
+         {'prep': prep_cfg_only_tree}),
         ('folder: the game files folder refused', 'inext;ifolder:{D}/inst;inext;igame:{GOOD};iback;ifolder:{GOOD};ihas:This is where your game files are;inext;ipage:folder', {}),
         ('game: nothing chosen', to_game + ';ihas:Where are your game files;inext;ipage:game;shot:03-game.png', {}),
         ('game: fine', to_game + ';igame:{GOOD};ihas:Tears of the Kingdom 1.4.3 found;ifocus:Next;shot:03b-game-ok.png;inext;ipage:ready;ihas:Ready to install;shot:04-ready.png', {}),
@@ -580,6 +681,40 @@ def main():
             + ([] if 'commit abc1234' in (d / 'old' / 'VERSION.txt').read_text() else ['VERSION.txt was not updated'])}),
         ('an install chosen as the folder: update', 'ipress:Install somewhere else;ifolder:{D}/old;ihas:already installed here;inext;ipage:ready', {
             'prep': prep_installed}),
+    ]
+    # [UIT 0531] the game-package route
+    P = {'prep': prep_packages}
+    pk3 = 'iroute:packages;ibase:{D}/pk/base.nsp;iupdate:{D}/pk/upd.nsp;ikeys:{D}/pk/prod.keys'
+    to_pk = 'inext;ifolder:{D}/inst;inext;ipage:game;'
+    cases += [
+        ('packages: the choice, folders again', to_game + ';ihas:Where are your game files;ipress:I have NSP or XCI files;ihas:base game;ihas:keys;shot:03f-game-packages.png;'
+         'ipress:Use extracted folders instead;ihas:Where are your game files;igame:{GOOD};ihas:1.4.3 found;inext;ipage:ready', P),
+        ('packages: three good files, Ready shows them and the space', to_pk + pk3 + ';ihas:A game package;ihas:A keys file;shot:03g-game-packages-ok.png;inext;ipage:ready;'
+         'ihas:Base game: ' + '{D}/pk/base.nsp;ihas:Update: ' + '{D}/pk/upd.nsp;ihas:Keys file: ' + '{D}/pk/prod.keys;ihas:Space needed: About 34 GB;shot:04b-ready-packages.png', P),
+        ('packages: an XCI as the base game', to_pk + 'iroute:packages;ibase:{D}/pk/base.xci;iupdate:{D}/pk/upd.nsp;ikeys:{D}/pk/prod.keys;ihas:A game package;inext;ipage:ready', P),
+        ('packages: an NSZ is refused with a plain message', to_pk + 'iroute:packages;ibase:{D}/pk/base.nsz;ihas:compressed file (NSZ or XCZ);shot:03h-game-nsz.png;inext;ipage:game', P),
+        ('packages: an XCZ is refused', to_pk + 'iroute:packages;ibase:{D}/pk/base.xcz;ihas:compressed file (NSZ or XCZ);inext;ipage:game', P),
+        ('packages: an update as XCI is refused', to_pk + 'iroute:packages;iupdate:{D}/pk/upd.xci;ihas:NSP file of its own;inext;ipage:game', P),
+        ('packages: a file that is not a package', to_pk + 'iroute:packages;ibase:{D}/pk/notes.nsp;ihas:doesn\'t look like a game package;inext;ipage:game', P),
+        ('packages: keys without header_key', to_pk + 'iroute:packages;ikeys:{D}/pk/nohead.keys;ihas:no header_key;shot:03i-game-keys.png;inext;ipage:game', P),
+        ('packages: the same file twice', to_pk + 'iroute:packages;ibase:{D}/pk/base.nsp;iupdate:{D}/pk/base.nsp;ihas:same file as the base game;inext;ipage:game', P),
+        ('packages: a file inside the install folder', 'inext;ifolder:{D}/inst;ihas:inst/UltraInstinctTears;inext;iroute:packages;ibase:{D}/inst/UltraInstinctTears/mine/base.nsp;ihas:inside the install folder;inext;ipage:game',
+         {'prep': lambda d: prep_packages(d, True)}),
+        ('packages: a folder that holds the packages gets its own subfolder', 'inext;ifolder:{D}/pk;ihas:pk/UltraInstinctTears;inext;iroute:packages;ibase:{D}/pk/base.nsp;ihas:A game package', P),
+        ('packages: not enough space is said on the page and Install is off', to_pk + pk3 + ';inext;ipage:ready;ihas:enough free space;shot:04c-ready-space.png;ipress:Install', dict(P, free_gb='33')),
+        ('packages: the whole way, the build gets --base --update --keys', to_pk + pk3 + ';inext;ipage:ready;inext;ipage:work;iwait:120;ipage:done;ihas:is installed;ipress:Play;istarted:play',
+         dict(P, check=check_pkg)),
+        ('packages: keys that do not open them, a plain message, files kept, no key anywhere',
+         to_pk + 'iroute:packages;ibase:{D}/pk/base.nsp;iupdate:{D}/pk/upd.nsp;ikeys:{D}/pk/wrong.keys;inext;ipage:ready;inext;iwait:120;ipage:failed;'
+         'ihas:Your game files couldn\'t be used;shot:07d-failed-keys.png;ipress:Report a problem;wait:1',
+         dict(P, check=lambda d: pk_kept(d) + no_keys(d) + check_report_keys(d))),
+        ('packages: Remove everything leaves the player\'s own files', 'inext;ifolder:{D}/new/inst;inext;' + pk3 + ';inext;inext;iwait:120;ipage:failed;'
+         'ipress:Close;iask:close;iaskpress:Remove everything;iwait:30', dict(P, env_extra={'UIT_STUB_FAIL': 'lift'},
+         check=lambda d: pk_kept(d) + ([f'{d / "new"} was left behind'] if (d / 'new').exists() else []))),
+        ('packages: Stop and remove leaves the player\'s own files', to_pk + pk3 + ';inext;inext;isleep:2;icancel;left;left;accept;iwait:60;ipage:stopped;igone:{D}/inst',
+         dict(P, env_extra={'UIT_STUB_SLOW': '30'}, check=pk_kept)),
+        ('packages: an unfinished install remembers them and picks up with them', to_pk + pk3 + ';inext;inext;isleep:2;icancel;left;accept;iwait:60;ipage:stopped;'
+         'ipress:Try again;iwait:120;ipage:done;ipress:Play;istarted:play', dict(P, env_extra={'UIT_STUB_SLOW': '4'}, check=check_pkg)),
     ]
     # [UIT 0435] the newest release, online. Embedded package: 1.0.4 (abc1234). A fake GitHub per case.
     fakes = []

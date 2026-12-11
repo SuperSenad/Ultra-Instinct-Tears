@@ -13,7 +13,7 @@
 #include "../runtime/logline.h"   // [UIT 0362] uit_logline: one write per line
 #define LOG(...) uit_logline("[overlay-vk] " __VA_ARGS__)
 #define SLOTS 2
-#define VIEWS 8
+#define VIEWS 10   // the swapchain's images, and [UIT 0492] HDR10's two 8-bit overlay images (8 + slot)
 
 static int g_state;                  // 0 not tried, 1 ready, -1 failed (the overlay is not drawn this run)
 static VkFormat g_format;            // the pipeline's colour format
@@ -221,6 +221,10 @@ void ovk_swapchain_gone(void) {
 
 int ovk_record(VkCommandBuffer cb, VkImage img, uint32_t idx, VkFormat format, VkExtent2D size, unsigned slot,
                const VkFence *fences, unsigned nfences) {
+    return ovk_record_to(cb, img, idx, format, size, slot, fences, nfences, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+int ovk_record_to(VkCommandBuffer cb, VkImage img, uint32_t idx, VkFormat format, VkExtent2D size, unsigned slot,
+                  const VkFence *fences, unsigned nfences, VkImageLayout final_layout) {
     if (g_state < 0 || slot >= SLOTS || !size.width || !size.height) return 0;
     if (!g_state) {
         g_state = init() ? 1 : -1;
@@ -273,7 +277,8 @@ int ovk_record(VkCommandBuffer cb, VkImage img, uint32_t idx, VkFormat format, V
     vk.vkCmdBindVertexBuffers2(cb, 0, 1, &g_inst[slot].buf, &off, NULL, NULL);
     vk.vkCmdDraw(cb, 4, (uint32_t)n, 0, 0);   // every quad in one draw
     vk.vkCmdEndRendering(cb);
-    barrier(cb, img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, CA, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    int sampled = final_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;   // [UIT 0492] HDR10 blends it over next
+    barrier(cb, img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, final_layout, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            sampled ? VK_ACCESS_SHADER_READ_BIT : 0, CA, sampled ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     return 1;
 }

@@ -21,7 +21,11 @@
 extern "C" {
 #endif
 
-enum { UPSCALER_LEGACY = -1, UPSCALER_OFF = 0, UPSCALER_FSR = 1, UPSCALER_DLSS = 2 };
+enum { UPSCALER_LEGACY = -1, UPSCALER_OFF = 0, UPSCALER_FSR = 1, UPSCALER_DLSS = 2, UPSCALER_FSR3 = 3 };   // [UIT 0487] fsr3
+// [UIT 0487] with TOTK_UPSCALER=fsr3 the "DLSS" state below (available, active, F10, the scene size, the modes) is FSR 3.1's:
+// the same point in the frame, the same inputs, another engine (src/vk/vk_fsr3.cpp instead of Streamline)
+int dlss_engine_fsr3(void);
+const char *dlss_engine_name(void);   // "DLSS" or "FSR 3.1"
 enum { DLSS_DLAA, DLSS_QUALITY, DLSS_BALANCED, DLSS_PERFORMANCE, DLSS_ULTRAPERF };
 
 int dlss_upscaler(void);          // TOTK_UPSCALER (UPSCALER_LEGACY when unset: TOTK_FSR alone decides, as before)
@@ -33,8 +37,11 @@ const char *dlss_mode_name(int mode);
 PFN_vkGetInstanceProcAddr dlss_vk_loader(PFN_vkGetInstanceProcAddr loader);
 void dlss_device_created(VkPhysicalDevice gpu);   // after vkCreateDevice: is DLSS supported on this GPU?
 int dlss_available(void);         // Streamline is up and DLSS is supported (fixed after device creation)
+float vkb_dl_sharpness(void);          // [UIT 0483] sharpening after DLSS, 0..1 (src/gfx/vkb_dlss.c)
+void vkb_dl_set_sharpness(float v);   // live (the overlay)
 int dlss_active(void);            // available and not turned off with F10
 void dlss_toggle(void);           // F10
+void dlss_note_failure_final(void);   // [UIT 0487] FSR 3.1 could not be set up: off for the run at once
 void dlss_note_failure(void);     // an evaluate failed: the replay falls back to the game's EASU for a while
 
 // The scene (render) size asked for: 0 = the game's own (DLAA, or DLSS not available). Decided once, the first time

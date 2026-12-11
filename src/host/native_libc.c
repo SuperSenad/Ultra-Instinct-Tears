@@ -6,7 +6,7 @@
 // memory directly. The contract kept (see native_libc.py): the C standard's results in x0 (32-bit int for the compares,
 // the sign exact, the value the difference of the first differing bytes), memcpy done as memmove, no other register
 // changed (AAPCS64 lets the guest routine change x1..x18 and v0..v7, so no caller relies on them).
-//   TOTK_NATIVE_LIBC=1      the PC routines (Performance > CPU+ > PC versions of memory and text routines)
+//   TOTK_NATIVE_LIBC=1      the PC routines (Performance > Expert tuning > Game code > PC versions of memory and text routines)
 //   TOTK_NATIVE_LIBC=check  the game's routines run as before; each call's result is also worked out the PC's way and
 //                           every difference is logged ("[totk] libc: ..."), a few lines per routine
 //   unset / 0               the game's routines (the front costs one load and branch per call)

@@ -12,6 +12,8 @@
 
 #include "host.h"
 #include "mouse_aim.h"   /* [UIT 0451] the mouse camera */
+#include "mouse_direct.h"   /* [UIT 0510] the direct mouse camera */
+#include "mouse_direct_math.h"
 #include "../runtime/hle.h"
 
 typedef struct { int64_t sampling; uint64_t buttons; int32_t lx, ly, rx, ry; uint32_t attributes, pad; } NpadState;
@@ -76,11 +78,16 @@ static uint64_t mouse_frame_seen;
 static _Atomic uint64_t mouse_frame;   /* presents so far */
 #define MOUSE_ZR 512u                  /* drawing a bow: Switch ZR held */
 void runtime_input_frame(void) { atomic_fetch_add_explicit(&mouse_frame, 1, memory_order_relaxed); }
+/* [UIT 0510] the counts wait in mouse_direct.c: the game's camera takes them there (the direct camera), or the stick
+   below does (classic, or a camera the direct path does not reach), never both */
+static int mouse_pickers = 1;   /* [UIT 0510] the mouse picks from the ability wheel and the quick-select strips */
 void runtime_mouse_motion(float dx, float dy) {
     pthread_mutex_lock(&input_lock);
-    if (mouse_on) uit_mouse_add(&mouse_aim, dx, dy);
+    int on = mouse_on;
     pthread_mutex_unlock(&input_lock);
+    if (on) uit_md_add(dx, dy);
 }
+void runtime_mouse_pickers(int on) { pthread_mutex_lock(&input_lock); mouse_pickers = !!on; pthread_mutex_unlock(&input_lock); }
 /* [UIT 0454] what the player holds right now, for the window thread (the bow drawn: ZR) */
 uint64_t runtime_input_held(void) {
     pthread_mutex_lock(&input_lock);
@@ -91,7 +98,7 @@ uint64_t runtime_input_held(void) {
 }
 void runtime_mouse_setup(int on, double sens, double aim_mult, int invert_y, double min_push, double curve) {
     pthread_mutex_lock(&input_lock);
-    if (!on && mouse_on) uit_mouse_reset(&mouse_aim);
+    if (!on && mouse_on) uit_mouse_reset(&mouse_aim), uit_md_clear();
     mouse_on = on;
     mouse_cfg.sens = sens;
     mouse_cfg.invert_y = invert_y;
@@ -100,16 +107,53 @@ void runtime_mouse_setup(int on, double sens, double aim_mult, int invert_y, dou
     mouse_aim_mult = aim_mult;
     pthread_mutex_unlock(&input_lock);
 }
-/* under input_lock: the mouse's stick for this read (buttons: what the game gets this read, for the bow's ZR) */
+/* under input_lock: the mouse's stick for this read (buttons: what the game gets this read, for the bow's ZR)
+   [UIT 0510] - while the ability wheel (L) or a quick-select strip (d-pad left, up, right) is held, the mouse picks from
+   it (mouse_direct_math.h: a point on the wheel that stays where the mouse put it; one step along a strip per stretch
+   of movement, not a stick that snaps back);
+   - the direct camera has the mouse: no stick from it at all (the game's camera takes the counts);
+   - else the stick from the counts, as before. */
 static void mouse_stick(uint64_t buttons, int32_t *rx, int32_t *ry) {
     *rx = *ry = 0;
+    int pick = mouse_on && mouse_pickers ? uit_md_picker(buttons) : 0;
+    uit_md_set_buttons(buttons, pick);
     if (!mouse_on) return;
-    uint64_t f = atomic_load_explicit(&mouse_frame, memory_order_relaxed);
     int64_t now = (int64_t)runtime_now_ns();
+    uint64_t f = atomic_load_explicit(&mouse_frame, memory_order_relaxed);
+    static int was_pick;
+    static float wheel[2];
+    static UitMdRow row;
+    static int32_t pick_out[2];
+    if (pick) {
+        if (pick != was_pick) wheel[0] = wheel[1] = 0, row = (UitMdRow){0}, pick_out[0] = pick_out[1] = 0;
+        was_pick = pick;
+        uit_mouse_reset(&mouse_aim);
+        double dx, dy;
+        uit_md_take((uint64_t)now, &dx, &dy);
+        if (pick == 1) uit_md_radial(dx, dy, mouse_cfg.sens, wheel, pick_out);
+        else pick_out[0] = uit_md_row(&row, dx, mouse_cfg.sens, (uint64_t)now), pick_out[1] = 0;
+        *rx = pick_out[0];
+        *ry = pick_out[1];
+        return;
+    }
+    if (was_pick) {   /* let go of the picker: its last movement does not turn the camera */
+        double dx, dy;
+        was_pick = 0;
+        uit_md_take((uint64_t)now, &dx, &dy);
+    }
+    if (uit_md_shake()) { *rx = uit_md_shake() * 32767; return; }   /* [UIT 0510] Ultrahand: a shake of the mouse */
+    if (!uit_md_stick_owns((uint64_t)now)) {
+        uit_mouse_reset(&mouse_aim);
+        mouse_aim.last_ns = now;
+        return;
+    }
     if (f != mouse_frame_seen || now - mouse_aim.last_ns > UIT_MOUSE_IDLE_NS) {
         mouse_frame_seen = f;
         UitMouseCfg c = mouse_cfg;
         if ((buttons & MOUSE_ZR) && mouse_aim_mult > 0) c.sens *= mouse_aim_mult;
+        double dx, dy;
+        uit_md_take((uint64_t)now, &dx, &dy);
+        uit_mouse_add(&mouse_aim, dx, dy);
         uit_mouse_latch(&mouse_aim, now, &c);
     }
     *rx = mouse_aim.rx;
@@ -126,6 +170,7 @@ void runtime_input_clear(void) {
     pending = 0;
     memset(&g_pad, 0, sizeof g_pad);
     uit_mouse_reset(&mouse_aim);   /* [UIT 0451] the window lost the focus: no turning left over */
+    uit_md_clear();                /* [UIT 0510] nor in the direct camera's counts */
     pthread_mutex_unlock(&input_lock);
 }
 

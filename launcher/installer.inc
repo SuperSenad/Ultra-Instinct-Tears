@@ -19,6 +19,7 @@
     // Included inside struct App (launcher/main.cpp); the OS calls are in install_os.cpp, the zip reading in unzip.cpp.
     enum InstPage { IP_Welcome, IP_Folder, IP_Game, IP_Ready, IP_Work, IP_Done, IP_Failed, IP_Stopped };
     static constexpr int64_t kInstNeed = 32ll << 30;      // README: about 32 GB free for the build
+    static constexpr int64_t kInstNeedPkg = 34ll << 30;   // [UIT 0531] from game packages: tools/game_package.py space_needed (the larger of the merge, the packing and the build, plus 2 GB); it measures the real files when the install starts
     static constexpr const char *kInstMark = ".uit-setup";  // in a folder this installer is filling (removable)
     struct Inst {
         bool on = false;
@@ -34,6 +35,12 @@
         mini::string newest_zip;               // a newer package downloaded for this try (removed when the install has used it)
         bool used_newest = false;
         mini::string folder, game;             // the chosen install folder and game files
+        // [UIT 0531] the second route: the game as it is on the Switch dump. route 0: the exefs and romfs folders (above);
+        // route 1: gp_file[0] the base game (NSP or XCI), [1] the 1.4.3 update (NSP), [2] the prod.keys. tools/setup.py takes
+        // the game out of them itself (tools/game_package.py); here only the quick checks of what the files are
+        int route = 0;
+        mini::string gp_file[3], gp_note[3], typed_gp[3];
+        int gp_ok[3] = {0, 0, 0};              // as game_ok: 0 nothing yet, 1 fine, -1 not usable
         mini::string folder_note, game_note;   // what the check found, in plain words
         int folder_ok = 0, game_ok = 0;        // 0 nothing yet, 1 fine, -1 not usable, 2 (game) checking
         bool repair = false;                   // an install is already in the folder: update / repair it
@@ -73,6 +80,7 @@
         bool cancel_keep = false;              // [UIT 0448] the stop asked for keeps the files
         bool close_after = false;              // [UIT 0448] the window's close button started it: close once it has stopped
         mini::string unfinished, unfinished_game;   // [UIT 0448] an install that was kept unfinished (the installer's own settings)
+        mini::string unfinished_gp[3];         // [UIT 0531] the three files of one that was started from game packages
         mini::string started;                  // the launcher started at the end (tests)
         mini::string repair_zip, commit_had;   // the package written out for tools/update.py install; the commit installed before
         mini::string typed_folder, typed_game; // the typed paths last applied (the Type a path dialog)
@@ -111,9 +119,18 @@
         return cut == mini::string::npos ? q : q.substr(cut + 1);
     }
     static mini::string inst_lower(const mini::string &s) { mini::string o; for (char c : s) o += (char)SDL_tolower((unsigned char)c); return o; }
-    static bool inst_is_root(const mini::string &p) {
-        mini::string q = trim_slash(p);
-        return q.empty() || q == "/" || (q.size() == 2 && q[1] == ':');
+    static bool inst_is_root(const mini::string &p) { return ut::is_drive_root(p); }
+    // An existing install we can update in place: the tools are there, and either VERSION.txt
+    // or a previous build (the launcher, the game, or setup's state) so a source tree that was
+    // already built is recognized even if VERSION.txt was never written.
+    static bool inst_is_ours(const mini::string &f) {
+        if (!inst_has(f, "tools/setup.py")) return false;
+        return inst_has(f, "VERSION.txt") || inst_has(f, "UltraInstinctTearsLauncher.exe")
+            || inst_has(f, "UltraInstinctTears.exe") || inst_has(f, "data/setup.json")
+            // [UIT 0511] an install from before the rename or one never built: its settings file says it is ours, so
+            // it is updated in place (settings kept) instead of getting a fresh install in a folder inside it
+            || inst_has(f, "ultrainstincttears.cfg") || inst_has(f, "ultratears.cfg") || inst_has(f, "UltraTears.exe")
+            || inst_has(f, "UltraTearsLauncher.exe");
     }
     static bool inst_inside(const mini::string &inner, const mini::string &outer) {   // inner is outer or below it
         mini::string a = inst_lower(inst_native(trim_slash(inner))), b = inst_lower(inst_native(trim_slash(outer)));
@@ -192,13 +209,20 @@
         SDL_SetAtomicInt(&inst.rm_done, 0);
         inst.remembered = trim_slash(read_shared(join(inst_pref(), "install.txt")));
         while (!inst.remembered.empty() && (inst.remembered.back() == '\n' || inst.remembered.back() == '\r')) inst.remembered.pop_back();
-        if (!inst.remembered.empty() && !(inst_has(inst.remembered, "tools/setup.py") && inst_has(inst.remembered, "VERSION.txt"))) inst.remembered.clear();
+        if (!inst.remembered.empty() && !inst_is_ours(inst.remembered)) inst.remembered.clear();
         {   // [UIT 0448] an unfinished install that was kept: its folder (still carrying the mark) and the game files chosen for it
             auto ls = split(read_shared(join(inst_pref(), "unfinished.txt")), '\n');
             mini::string f = ls.size() > 0 ? trim_slash(ls[0]) : mini::string(), g = ls.size() > 1 ? ls[1] : mini::string();
             while (!f.empty() && f.back() == '\r') f.pop_back();
             while (!g.empty() && g.back() == '\r') g.pop_back();
-            if (!f.empty() && file_exists(join(f, kInstMark)) && inst_has(f, "tools/setup.py")) inst.unfinished = f, inst.unfinished_game = g;
+            if (!f.empty() && file_exists(join(f, kInstMark)) && inst_has(f, "tools/setup.py")) {
+                inst.unfinished = f, inst.unfinished_game = g;
+                for (int k = 0; k < 3; k++) {   // [UIT 0531] lines 3 to 5: base game, update, keys (only when it was a game-package install)
+                    mini::string v = ls.size() > (size_t)(2 + k) ? ls[2 + k] : mini::string();
+                    while (!v.empty() && v.back() == '\r') v.pop_back();
+                    inst.unfinished_gp[k] = v;
+                }
+            }
         }
         return true;
     }
@@ -210,7 +234,9 @@
         if (!on) { SDL_RemovePath(path.c_str()); inst.unfinished.clear(); return; }
         if (inst.folder.empty() || !file_exists(join(inst.folder, kInstMark))) return;
         SDL_CreateDirectory(pref.c_str());
-        inst_write(path, inst.folder + "\n" + inst.game + "\n", &e);
+        mini::string pk;   // [UIT 0531]
+        if (inst.route == 1) pk = inst.gp_file[0] + "\n" + inst.gp_file[1] + "\n" + inst.gp_file[2] + "\n";
+        inst_write(path, inst.folder + "\n" + (inst.route == 1 ? mini::string() : inst.game) + "\n" + pk, &e);
     }
 
     // the folder to suggest: <drive>\Games\UltraInstinctTears on the system drive, or the fixed drive with the most room
@@ -237,21 +263,26 @@
         inst.repair = false, inst.have_version.clear();
         if (f.empty()) { inst.folder.clear(); inst.folder_ok = 0; inst.folder_note = "Choose a folder for the game."; return; }
         // a folder that has other things in it gets a new folder of its own inside
-        bool ours = inst_has(f, "tools/setup.py") && inst_has(f, "VERSION.txt");
+        bool ours = inst_is_ours(f);
         if (!ours && (inst_is_root(f) || (is_dir(f) && !inst_empty_dir(f)))) f = join(f, "UltraInstinctTears");
         inst.folder = f;
         inst_check_folder();
+    }
+    // [UIT 0540] the install folder's rule (also checked by --prepare): no spaces, no letters outside ASCII
+    static bool inst_plain_path(const mini::string &f) {
+        for (char c : f)
+            if (c == ' ' || (unsigned char)c >= 128) return false;
+        return true;
     }
     void inst_check_folder() {
         const mini::string &f = inst.folder;
         inst.free = free_bytes(f);
         inst.folder_ok = -1;
-        for (char c : f)
-            if (c == ' ' || (unsigned char)c >= 128) {
-                inst.folder_note = "Please choose a folder whose path has no spaces or special letters, for example "
-                                   + inst_default_folder() + ".";
-                return;
-            }
+        if (!inst_plain_path(f)) {
+            inst.folder_note = "Please choose a folder whose path has no spaces or special letters, for example "
+                               + inst_default_folder() + ".";
+            return;
+        }
 #ifdef _WIN32
         for (const char *ev : {"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"}) {
             const char *v = SDL_getenv(ev);
@@ -265,7 +296,13 @@
             inst.folder_note = "This is where your game files are. Choose a separate folder for Ultra Instinct Tears.";
             return;
         }
-        if (inst_has(f, "tools/setup.py") && inst_has(f, "VERSION.txt")) {
+        if (inst.route == 1)   // [UIT 0531] the same for the player's own files: they must not be where an install can be removed
+            for (int k = 0; k < 3; k++)
+                if (!inst.gp_file[k].empty() && inst_inside(inst.gp_file[k], f)) {
+                    inst.folder_note = "One of your game files is in this folder. Choose a separate folder for Ultra Instinct Tears.";
+                    return;
+                }
+        if (inst_is_ours(f)) {
             if (file_exists(join(f, kInstMark))) {   // an install this installer started and did not finish: continue it
                 inst.folder_ok = 1, inst.fresh = true;
                 inst.folder_note = "An unfinished install is in this folder. It will pick up where it stopped.";
@@ -410,6 +447,110 @@
         if (inst.game_ok == 1 && inst.page == IP_Game) inst.want_primary = true;   // on to Next
     }
 
+    // ---------------------------------------------------------------- [UIT 0531] the game as packages: the quick checks
+    // What can be told at once without any key: the file is there, the kind of file (a compressed NSZ / XCZ is not read), the
+    // package's magic (PFS0 at 0 for an NSP, HEAD at 0x100 for an XCI), and that the keys file has a header_key line. Which
+    // game and which version it is can only be told by decrypting: tools/update.py firstbuild does that first, before
+    // anything is written, and says what is wrong in plain words. No key value is read into a note, a log or a message.
+    static mini::string inst_ext(const mini::string &p) {
+        mini::string base = inst_base(p);
+        size_t dot = base.rfind('.');
+        return dot == mini::string::npos ? mini::string() : inst_lower(base.substr(dot));
+    }
+    static mini::string inst_head(const mini::string &path, int64_t at, int n) {
+        mini::string out;
+        SDL_IOStream *io = SDL_IOFromFile(path.c_str(), "rb");
+        if (!io) return out;
+        if (SDL_SeekIO(io, at, SDL_IO_SEEK_SET) == at) {
+            char buf[8] = {0};
+            size_t got = SDL_ReadIO(io, buf, (size_t)n);
+            for (size_t i = 0; i < got; i++) out += buf[i];
+        }
+        SDL_CloseIO(io);
+        return out;
+    }
+    static const char *inst_gp_name(int k) { return k == 0 ? "base game" : k == 1 ? "update" : "keys file"; }
+    void inst_gp_check(int k) {
+        mini::string f = inst.gp_file[k];
+        inst.gp_ok[k] = -1;
+        if (f.empty()) { inst.gp_ok[k] = 0, inst.gp_note[k].clear(); return; }
+        if (!file_exists(f)) { inst.gp_note[k] = is_dir(f) ? "This is a folder. Choose the file itself." : "That file doesn't exist any more. Choose it again."; return; }
+        if (!inst.folder.empty() && inst_inside(f, inst.folder)) {
+            inst.gp_note[k] = "This file is inside the install folder. Keep it somewhere else, or go back and choose another install folder.";
+            return;
+        }
+        for (int j = 0; j < k; j++)
+            if (!inst.gp_file[j].empty() && inst_lower(inst_native(inst.gp_file[j])) == inst_lower(inst_native(f))) {
+                inst.gp_note[k] = "This is the same file as the " + mini::string(inst_gp_name(j)) + ". Choose a different one.";
+                return;
+            }
+        mini::string e = inst_ext(f);
+        if (k < 2) {
+            if (e == ".nsz" || e == ".xcz") {
+                inst.gp_note[k] = "This is a compressed file (NSZ or XCZ). The installer reads NSP and XCI files. Turn it back into an NSP or XCI with the tool "
+                                  "that compressed it, then choose that file.";
+                return;
+            }
+            if (k == 1 && e == ".xci") { inst.gp_note[k] = "The update is an NSP file of its own, not a game card image (XCI)."; return; }
+            if (e != ".nsp" && !(k == 0 && e == ".xci")) {
+                inst.gp_note[k] = k == 0 ? "The base game is an NSP or XCI file." : "The update is an NSP file.";
+                return;
+            }
+            if (inst_head(f, 0, 4) != "PFS0" && inst_head(f, 0x100, 4) != "HEAD") {
+                inst.gp_note[k] = "This doesn't look like a game package. Choose the file you dumped from your own Switch.";
+                return;
+            }
+            inst.gp_ok[k] = 1;
+            inst.gp_note[k] = k == 0 ? "A game package. Which game it is gets checked when the install starts."
+                                     : "A game package. Whether it is update 1.4.3 gets checked when the install starts.";
+            return;
+        }
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(f.c_str(), &info) || info.type != SDL_PATHTYPE_FILE || info.size > (1 << 20)) {
+            inst.gp_note[k] = "This doesn't look like a keys file. Choose the prod.keys you dumped from your own Switch.";
+            return;
+        }
+        bool has = false;
+        for (auto &line : split(read_shared(f), '\n')) {   // a header_key line with 32 bytes in hex: its value is not kept
+            mini::string t = line;
+            while (!t.empty() && (t[0] == ' ' || t[0] == '\t')) t = t.substr(1);
+            if (t.substr(0, 10) != "header_key") continue;
+            size_t eq = t.find('=');
+            if (eq == mini::string::npos) continue;
+            int digits = 0;
+            bool hex = true;
+            for (size_t i = eq + 1; i < t.size(); i++) {
+                char c = t[i];
+                if (c == ' ' || c == '\t' || c == '\r') continue;
+                if (!SDL_isxdigit((unsigned char)c)) { hex = false; break; }
+                digits++;
+            }
+            has = hex && digits == 64;
+            break;
+        }
+        if (!has) {
+            inst.gp_note[k] = "This keys file has no header_key. Dump the keys from your Switch again and choose that prod.keys file.";
+            return;
+        }
+        inst.gp_ok[k] = 1;
+        inst.gp_note[k] = "A keys file. They stay on this PC and are only read, never copied or sent.";
+    }
+    void inst_set_gp(int k, const mini::string &path) {
+        inst.gp_file[k] = trim_slash(path);
+        inst_gp_check(k);
+        for (int j = k + 1; j < 3; j++) if (!inst.gp_file[j].empty()) inst_gp_check(j);   // "the same file" is told for the later one
+        if (inst.page == IP_Game && inst.route == 1 && inst_gp_all_ok()) inst.want_primary = true;
+    }
+    bool inst_gp_all_ok() const { return inst.gp_ok[0] == 1 && inst.gp_ok[1] == 1 && inst.gp_ok[2] == 1; }
+    bool inst_game_ready() const { return inst.route == 1 ? inst_gp_all_ok() : inst.game_ok == 1; }
+    int64_t inst_need() const { return inst.route == 1 ? kInstNeedPkg : kInstNeed; }
+    void inst_set_route(int r) {
+        if (inst.route == r) return;
+        inst.route = r;
+        if (!inst.folder.empty()) inst_check_folder();   // the files of the other route may be in the way of the folder, or not
+        inst.want_primary = false;
+    }
+
     // ---------------------------------------------------------------- the work: copy the files, get the build tools
     void inst_log(const mini::string &t) {   // into the installer's log and the last lines (Show details); any thread
         SDL_LockMutex(inst.mu);
@@ -423,6 +564,7 @@
         SDL_Log("setup: %s", t.c_str());
     }
     void inst_progress(int at, const mini::string &title, float pct, long long done, long long total, const mini::string &unit) {
+        if (prep_on) prep_say(pct / 100.0f, title);   // [UIT 0540]
         SDL_LockMutex(inst.mu);
         inst.w_at = at, inst.w_title = title, inst.w_pct = pct, inst.w_done = done, inst.w_total = total, inst.w_unit = unit;
         SDL_UnlockMutex(inst.mu);
@@ -749,7 +891,8 @@
         App *a = (App *)ud;
         mini::string err;
         int r = 1;
-        a->inst_log("Ultra Instinct Tears setup " + a->inst.version + " (" + a->inst.commit + "): " + a->inst.folder + ", game files " + a->inst.game);
+        a->inst_log("Ultra Instinct Tears setup " + a->inst.version + " (" + a->inst.commit + "): " + a->inst.folder + (a->inst.route == 1 ? ", game files from packages: " + inst_base(a->inst.gp_file[0]) + ", " + inst_base(a->inst.gp_file[1]) + ", " + inst_base(a->inst.gp_file[2])
+                                                                                                                                                   : ", game files " + a->inst.game));
         int nw = a->inst_try_newest();   // [UIT 0435] never fails the install: the installer's own copy is the fallback
         if (nw == -2) { r = -2; err = "stopped"; }
         else if (!a->inst.repair) {      // (an update over an install keeps the package for tools/update.py install)
@@ -855,7 +998,9 @@
         task_prog = inst.prog;
         double t0 = busy.t0;
         mini::vector<mini::string> plan = busy.plan;
-        mini::string args = " firstbuild --dump " + quote(inst.game) + " --progress " + quote(inst.prog) + (inst.dlss ? " --get-dlss" : "");
+        mini::string given = inst.route == 1 ? " firstbuild --base " + quote(inst.gp_file[0]) + " --update " + quote(inst.gp_file[1]) + " --keys " + quote(inst.gp_file[2])
+                                             : " firstbuild --dump " + quote(inst.game);   // [UIT 0531]
+        mini::string args = given + " --progress " + quote(inst.prog) + (inst.dlss ? " --get-dlss" : "");
         if (!run_helper(T_Setup, "update.py", args, "Installing Ultra Instinct Tears", "Getting ready")) {
             inst_fail("The game couldn't be installed", "The build couldn't be started. View details shows what happened.", true);
             return;
@@ -883,6 +1028,11 @@
             inst_fail(inst_same_version(inst.commit_had) ? "The game couldn't be repaired" : "The update couldn't be installed",
                       st == "rolled_back" ? "Your game is back to how it was. View details shows what happened."
                                           : "Something went wrong before it finished. View details shows what happened.", false);
+            return;
+        }
+        mini::string det = json_get(t, "detail");   // [UIT 0531] a problem with the player's packages or keys: tools/update.py says it in plain words
+        if (inst.route == 1 && !det.empty() && det.substr(0, 17) != "tools/setup.py fa") {
+            inst_fail("Your game files couldn't be used", det, true);
             return;
         }
         inst_fail("The game couldn't be installed", "Something went wrong while building the game. View details shows what happened.", true);
@@ -1011,7 +1161,9 @@
     // Only a folder carrying this installer's mark, never a drive, never one holding the game files.
     bool inst_removable() const {
         return inst.fresh && !inst.repair && !inst.folder.empty() && !inst_is_root(inst.folder) && file_exists(join(inst.folder, kInstMark)) &&
-               (inst.game.empty() || !inst_inside(inst.game, inst.folder));
+               (inst.game.empty() || !inst_inside(inst.game, inst.folder)) &&
+               (inst.gp_file[0].empty() || !inst_inside(inst.gp_file[0], inst.folder)) && (inst.gp_file[1].empty() || !inst_inside(inst.gp_file[1], inst.folder)) &&
+               (inst.gp_file[2].empty() || !inst_inside(inst.gp_file[2], inst.folder));   // [UIT 0531] never one holding the player's packages or keys
     }
     void inst_remove(bool quit_after) {
         if (modal.busy) close_modal(true);
@@ -1208,13 +1360,16 @@
     }
 
     // ---------------------------------------------------------------- choosing folders: the dialog, typing, dropping
-    enum { kInstSetFolder = 0, kInstSetGame = 1 };
-    static constexpr const char *kInstKeys[2] = {"UIT_SETUP_FOLDER", "UIT_SETUP_GAME"};
+    enum { kInstSetFolder = 0, kInstSetGame = 1, kInstSetBase = 2, kInstSetUpdate = 3, kInstSetKeys = 4 };   // [UIT 0531] the last three: the game packages
+    static constexpr const char *kInstKeys[5] = {"UIT_SETUP_FOLDER", "UIT_SETUP_GAME", "UIT_SETUP_BASE", "UIT_SETUP_UPDATE", "UIT_SETUP_KEYS"};
     void inst_settings() {   // two text "settings" so the launcher's own typing dialog (and its on-screen keyboard) can be used
-        const char *names[2] = {"Install folder", "Game files folder"};
-        const char *hints[2] = {"Type the folder to install into, for example C:\\Games\\UltraInstinctTears",
-                                "Type the folder that holds your exefs and romfs folders"};
-        for (int k = 0; k < 2; k++) {
+        const char *names[5] = {"Install folder", "Game files folder", "Base game file", "Update file", "Keys file"};
+        const char *hints[5] = {"Type the folder to install into, for example C:\\Games\\UltraInstinctTears",
+                                "Type the folder that holds your exefs and romfs folders",
+                                "Type the path of the base game file (NSP or XCI)",
+                                "Type the path of the 1.4.3 update file (NSP)",
+                                "Type the path of your prod.keys file"};
+        for (int k = 0; k < 5; k++) {
             Setting st;
             st.key = kInstKeys[k], st.name = names[k], st.type = Type::Text, st.hint = hints[k], st.applies = Applies::Launcher;
             S.push_back(st);
@@ -1224,23 +1379,35 @@
     void inst_type(int which) {
         int i = idx(kInstKeys[which]);
         if (i < 0) return;
-        cfg.set(S[i].key, mini::optional<mini::string>(which == kInstSetFolder ? inst.folder : inst.game));
-        (which == kInstSetFolder ? inst.typed_folder : inst.typed_game) = which == kInstSetFolder ? inst.folder : inst.game;
+        mini::string cur = which == kInstSetFolder ? inst.folder : which == kInstSetGame ? inst.game : inst.gp_file[which - kInstSetBase];
+        cfg.set(S[i].key, mini::optional<mini::string>(cur));
+        (which == kInstSetFolder ? inst.typed_folder : which == kInstSetGame ? inst.typed_game : inst.typed_gp[which - kInstSetBase]) = cur;
         edit(i);
     }
     void inst_typed_poll() {   // a typed path is applied once the dialog closes with Save
         if (modal.kind != Modal::None) return;
-        for (int k = 0; k < 2; k++) {
+        for (int k = 0; k < 5; k++) {
             auto v = cfg.get(kInstKeys[k]);
             mini::string t = v ? *v : mini::string();
-            mini::string &last = k == kInstSetFolder ? inst.typed_folder : inst.typed_game;
+            mini::string &last = k == kInstSetFolder ? inst.typed_folder : k == kInstSetGame ? inst.typed_game : inst.typed_gp[k - kInstSetBase];
             if (t == last) continue;
             last = t;
-            if (k == kInstSetFolder) inst_set_folder(t); else inst_set_game(t);
+            if (k == kInstSetFolder) inst_set_folder(t); else if (k == kInstSetGame) inst_set_game(t); else inst_set_gp(k - kInstSetBase, t);
         }
     }
     void inst_browse(int which) {
         if (!pick_mu) pick_mu = SDL_CreateMutex();
+        if (which >= kInstSetBase) {   // [UIT 0531] a file: the dialog opens where the last one was chosen (or its neighbour)
+            static const SDL_DialogFileFilter pk[] = {{"Game package (NSP or XCI)", "nsp;xci"}, {"All files", "*"}};
+            static const SDL_DialogFileFilter up[] = {{"Update (NSP)", "nsp"}, {"All files", "*"}};
+            static const SDL_DialogFileFilter ky[] = {{"Keys (prod.keys)", "keys"}, {"All files", "*"}};
+            pick_kind = which == kInstSetBase ? P_InstBase : which == kInstSetUpdate ? P_InstUpdate : P_InstKeys;
+            mini::string at = inst_parent(!inst.gp_file[which - kInstSetBase].empty() ? inst.gp_file[which - kInstSetBase]
+                                          : !inst.gp_file[0].empty() ? inst.gp_file[0] : inst.gp_file[1]);
+            if (!at.empty() && !is_dir(at)) at.clear();
+            SDL_ShowOpenFileDialog(picked_cb, this, win, which == kInstSetKeys ? ky : which == kInstSetUpdate ? up : pk, 2, at.empty() ? nullptr : at.c_str(), false);
+            return;
+        }
         pick_kind = which == kInstSetFolder ? P_InstFolder : P_InstGame;
         mini::string at = which == kInstSetFolder ? inst_parent(inst.folder) : inst.game;
         if (!at.empty() && !is_dir(at)) at.clear();
@@ -1248,12 +1415,25 @@
     }
     void inst_picked(PickKind k, const mini::string &f) {
         if (k == P_InstFolder) inst_set_folder(f);
+        else if (k == P_InstBase) inst_set_gp(0, f);
+        else if (k == P_InstUpdate) inst_set_gp(1, f);
+        else if (k == P_InstKeys) inst_set_gp(2, f);
         else inst_set_game(f);
     }
     bool inst_drop(const mini::vector<mini::string> &paths) {   // a folder dropped on the window: the page's own folder
         if (paths.empty()) return false;
         if (inst.page == IP_Folder) { inst_set_folder(is_dir(paths[0]) ? paths[0] : inst_parent(paths[0])); return true; }
-        if (inst.page == IP_Game) { inst_set_game(paths[0]); return true; }
+        if (inst.page == IP_Game) {
+            if (inst.route == 1 && !is_dir(paths[0])) {   // [UIT 0531] a file dropped: its kind says which one it is
+                mini::string e = inst_ext(paths[0]);
+                int k = e == ".keys" ? 2 : e == ".xci" ? 0 : inst.gp_file[0].empty() || !inst.gp_file[1].empty() ? 0 : 1;
+                inst_set_gp(k, paths[0]);
+                return true;
+            }
+            if (inst.route == 1) { flash("Drop the game files here one at a time, or use Browse"); return true; }
+            inst_set_game(paths[0]);
+            return true;
+        }
         flash("Drop a folder on the Install folder or Game files page");
         return true;
     }
@@ -1282,6 +1462,13 @@
             inst_go(inst.repair ? IP_Ready : IP_Game);
             break;
         case IP_Game:
+            if (inst.route == 1) {   // [UIT 0531]
+                int bad = -1;
+                for (int k = 2; k >= 0; k--) if (inst.gp_ok[k] != 1) bad = k;
+                if (bad >= 0) { flash(inst.gp_file[bad].empty() ? "Choose your " + mini::string(inst_gp_name(bad)) + " first" : inst.gp_note[bad]); break; }
+                inst_go(IP_Ready);
+                break;
+            }
             if (inst.game_ok == 2) { flash("Still checking your game files"); break; }
             if (inst.game_ok != 1) { flash(inst.game.empty() ? mini::string("Choose the folder with your game files first") : inst.game_note); break; }
             inst_go(IP_Ready);
@@ -1303,7 +1490,10 @@
     }
     void inst_continue_unfinished() {   // [UIT 0448] its folder, and the game files chosen for it when they are still there
         inst_set_folder(inst.unfinished);
-        if (inst.game.empty() && !inst.unfinished_game.empty() && is_dir(inst.unfinished_game)) inst_set_game(inst.unfinished_game);
+        if (!inst.unfinished_gp[0].empty() && !inst.unfinished_gp[1].empty() && !inst.unfinished_gp[2].empty()) {   // [UIT 0531]
+            inst.route = 1;
+            for (int k = 0; k < 3; k++) if (file_exists(inst.unfinished_gp[k])) inst_set_gp(k, inst.unfinished_gp[k]);
+        } else if (inst.game.empty() && !inst.unfinished_game.empty() && is_dir(inst.unfinished_game)) inst_set_game(inst.unfinished_game);
         inst_go(IP_Game);
     }
     void inst_try_again() {
@@ -1471,8 +1661,8 @@
         return mini::max(th, ic * 2) + d.px(6);
     }
     // the folder box: a caption, the path, Browse and Type a path
-    float inst_path_box(float x, float y, float w, const char *caption, const mini::string &path, const char *empty, int which) {
-        float h = d.px(92);
+    float inst_path_box(float x, float y, float w, const char *caption, const mini::string &path, const char *empty, int which, float hpx = 92) {
+        float h = d.px(hpx);
         inst.shown += mini::string(" | ") + caption + ": " + (path.empty() ? mini::string(empty) : path);
         d.rect({x, y}, {x + w, y + h}, pal::panel, d.px(12));
         d.outline({x, y}, {x + w, y + h}, pal::line, d.px(12));
@@ -1480,11 +1670,12 @@
         mini::string b1 = "Browse\xE2\x80\xA6", b2 = "Type a path";
         for (auto &t : {b1, b2}) bw += mini::max(d.px(132), d.measure(d.semi, d.fs(16), t).x + d.px(52)) + d.px(12);
         float tx = x + d.px(24), tw = w - d.px(48) - bw;
-        d.text_spaced(d.semi, d.fs(12), {tx, y + d.px(20)}, pal::faint, caption, d.px(1.6f));
-        d.text_fit(path.empty() ? d.reg : d.semi, d.fs(18), {tx, y + d.px(44)}, path.empty() ? pal::faint : pal::text, path.empty() ? mini::string(empty) : path, tw, true);
-        float bx = x + w - d.px(24) - bw + d.px(12), by = y + (h - d.px(52)) / 2;
-        bx += inst_button({bx, by}, d.px(52), b1, 0, [this, which] { inst_browse(which); }) + d.px(12);
-        inst_button({bx, by}, d.px(52), b2, 0, [this, which] { inst_type(which); });
+        d.text_spaced(d.semi, d.fs(12), {tx, y + d.px(hpx < 90 ? 14 : 20)}, pal::faint, caption, d.px(1.6f));
+        d.text_fit(path.empty() ? d.reg : d.semi, d.fs(hpx < 90 ? 16 : 18), {tx, y + d.px(hpx < 90 ? 38 : 44)}, path.empty() ? pal::faint : pal::text, path.empty() ? mini::string(empty) : path, tw, true);
+        float bh = hpx < 90 ? 42 : 52;
+        float bx = x + w - d.px(24) - bw + d.px(12), by = y + (h - d.px(bh)) / 2;
+        bx += inst_button({bx, by}, d.px(bh), b1, 0, [this, which] { inst_browse(which); }) + d.px(12);
+        inst_button({bx, by}, d.px(bh), b2, 0, [this, which] { inst_type(which); });
         return h;
     }
     float inst_row(float x, float y, float w, const mini::string &name, const mini::string &value, bool fit_end = true) {
@@ -1558,8 +1749,9 @@
             d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, "YOU'LL NEED", d.px(1.6f));
             y += d.px(30);
             int64_t ram = (int64_t)SDL_GetSystemRAM();
-            y += inst_status(x, y, cw, 0, "Your own game files: the exefs and romfs folders of Tears of the Kingdom, dumped from your Switch with update 1.4.3.") + d.px(8);
-            y += inst_status(x, y, cw, 0, "About " + gb(kInstNeed) + " of free space.") + d.px(8);
+            y += inst_status(x, y, cw, 0, "Your own game files from your Switch: either the exefs and romfs folders of Tears of the Kingdom with update 1.4.3 applied, "
+                                          "or the base game as an NSP or XCI file, the 1.4.3 update NSP and your prod.keys.") + d.px(8);
+            y += inst_status(x, y, cw, 0, "About " + gb(kInstNeed) + " of free space (about " + gb(kInstNeedPkg) + " when the game is taken out of NSP or XCI files).") + d.px(8);
             y += inst_status(x, y, cw, 0, "An internet connection for the first part (about 150 MB).") + d.px(8);
             if (ram > 0 && ram < 15000) y += inst_status(x, y, cw, -1, "This PC has " + num((ram + 512) / 1024) + " GB of memory. 16 GB or more is recommended.") + d.px(8);
             y += d.px(18);
@@ -1568,19 +1760,35 @@
             break;
         }
         case IP_Folder: {
-            head("Where should it go?", "Pick a folder for the game. It needs about " + gb(kInstNeed) + " of space.");
+            head("Where should it go?", "Pick a folder for the game. It needs about " + gb(kInstNeed) + " of space (a little more when the game comes from NSP or XCI files).");
             y += inst_path_box(x, y, cw, "INSTALL FOLDER", inst.folder, "No folder chosen yet", kInstSetFolder) + d.px(18);
             y += inst_status(x + d.px(4), y, cw - d.px(8), inst.folder_ok, inst.folder_note);
             inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true}, {"Next", 1, [this] { inst_next(); }, true, inst.folder_ok == 1}});
             break;
         }
         case IP_Game: {
+            if (inst.route == 1) {   // [UIT 0531] the game as it is on the Switch dump
+                head("Where are your game files?", "Choose the three files from your own Switch: the base game (version 1.0.0), the 1.4.3 update and your prod.keys. "
+                                                   "The installer takes the game out of them itself.");
+                static const char *cap[3] = {"BASE GAME (NSP OR XCI)", "UPDATE 1.4.3 (NSP)", "YOUR PROD.KEYS"};
+                static const char *none[3] = {"No base game chosen yet", "No update chosen yet", "No keys file chosen yet"};
+                for (int k = 0; k < 3; k++) {
+                    y += inst_path_box(x, y, cw, cap[k], inst.gp_file[k], none[k], kInstSetBase + k, 72) + d.px(4);
+                    y += inst_status(x + d.px(4), y, cw - d.px(8), inst.gp_file[k].empty() ? 0 : inst.gp_ok[k], inst.gp_file[k].empty() ? mini::string() : inst.gp_note[k]) + d.px(2);
+                }
+                y += d.px(4);
+                y += inst_status(x + d.px(4), y, cw - d.px(8), 0, "Your files and keys stay where they are. They are only read, and nothing is uploaded.");
+                inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true}, {"Use extracted folders instead", 0, [this] { inst_set_route(0); }, false, true},
+                                          {"Next", 1, [this] { inst_next(); }, true, inst_gp_all_ok()}});
+                break;
+            }
             head("Where are your game files?", "Choose the folder that holds the exefs and romfs folders you dumped from your own Switch, "
                                                "with update 1.4.3 applied.");
             y += inst_path_box(x, y, cw, "GAME FILES", inst.game, "No folder chosen yet", kInstSetGame) + d.px(18);
             y += inst_status(x + d.px(4), y, cw - d.px(8), inst.game.empty() ? 0 : inst.game_ok,
                              inst.game.empty() ? mini::string("Your game files stay where they are. Nothing is changed or uploaded.") : inst.game_note);
-            inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true}, {"Next", 1, [this] { inst_next(); }, true, inst.game_ok == 1}});
+            inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true}, {"I have NSP or XCI files", 0, [this] { inst_set_route(1); }, false, true},
+                                      {"Next", 1, [this] { inst_next(); }, true, inst.game_ok == 1}});
             break;
         }
         case IP_Ready: {
@@ -1589,15 +1797,25 @@
                  inst.repair ? "Your saves and settings are kept, and the game is put back as it was if anything goes wrong."
                              : "Building the game takes a while. You can keep using your PC while it works.");
             y += inst_row(x, y, cw, "Install folder", inst.folder);
-            if (!inst.repair) y += inst_row(x, y, cw, "Game files", inst.game);
-            if (!inst.repair) y += inst_row(x, y, cw, "Space needed", "About " + gb(kInstNeed) + (inst.free >= 0 ? " (" + gb(inst.free) + " free)" : mini::string()));
+            if (!inst.repair && inst.route == 1) {   // [UIT 0531]
+                y += inst_row(x, y, cw, "Base game", inst.gp_file[0]);
+                y += inst_row(x, y, cw, "Update", inst.gp_file[1]);
+                y += inst_row(x, y, cw, "Keys file", inst.gp_file[2]);
+            }
+            if (!inst.repair && inst.route == 0) y += inst_row(x, y, cw, "Game files", inst.game);
+            if (!inst.repair) y += inst_row(x, y, cw, "Space needed", "About " + gb(inst_need()) + (inst.free >= 0 ? " (" + gb(inst.free) + " free)" : mini::string()));
+            if (!inst.repair && inst.route == 1)
+                y += inst_status(x + d.px(4), y + d.px(6), cw - d.px(8), inst.free >= 0 && inst.free < inst_need() ? -1 : 0,
+                                 inst.free >= 0 && inst.free < inst_need()
+                                     ? "There isn't enough free space for taking the game out of your files. Go back and choose a folder on a drive with more room."
+                                     : "The game is taken out of your files first. That needs room for a copy of the game while it works, and is cleaned up afterwards.") + d.px(6);
             else y += inst_row(x, y, cw, "Version", (inst.have_version.empty() ? mini::string("?") : inst.have_version) + "  \xE2\x86\x92  " + inst.version, false);
             y += d.px(20);
             if (inst.nvidia && !inst.repair)
                 y += inst_toggle(x + d.px(16), y, cw - d.px(32), "Also get DLSS for your NVIDIA card",
                                  "Downloads about 280 MB from NVIDIA. NVIDIA's license applies.", &inst.dlss) + d.px(10);
             inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true},
-                                      {inst.repair ? (same ? "Repair" : "Update") : "Install", 1, [this] { inst_next(); }, true, true}});
+                                      {inst.repair ? (same ? "Repair" : "Update") : "Install", 1, [this] { inst_next(); }, true, inst.repair || inst.route == 0 || inst.free < 0 || inst.free >= inst_need()}});
             break;
         }
         case IP_Work: {
@@ -1730,6 +1948,10 @@
         else if (c == "inot") ok(inst.cmd_note.find(arg) == mini::string::npos, inst.cmd_note);
         else if (c == "ifolder") inst_set_folder(arg);
         else if (c == "igame") { inst_set_game(arg); for (int k = 0; k < 6000 && inst.chk; k++) { SDL_Delay(10); inst_check_poll(); } }
+        else if (c == "iroute") { inst_set_route(arg == "packages" ? 1 : 0); }   // [UIT 0531]
+        else if (c == "ibase") inst_set_gp(0, arg);
+        else if (c == "iupdate") inst_set_gp(1, arg);
+        else if (c == "ikeys") inst_set_gp(2, arg);
         else if (c == "inext") inst_next();
         else if (c == "iback") inst_back();
         else if (c == "ipress") {
@@ -1752,4 +1974,148 @@
         else if (c == "inote") ok(inst.end_body.find(arg) != mini::string::npos || inst.end_title.find(arg) != mini::string::npos, inst.end_title + " / " + inst.end_body);
         else return false;
         return true;
+    }
+
+    // ---------------------------------------------------------------- [UIT 0540] --prepare: RecompLauncher's setup step
+    // UltraInstinctTearsLauncher.exe --prepare [--game=<folder with exefs and romfs | base game .nsp/.xci>] [--update=<.nsp>]
+    // [--prod-keys=<prod.keys>] [--get-dlss --accept-nvidia-license]. No window and no question. Prints "progress <0..1> text"
+    // lines, ends on its last line with the reason when it fails, "wrong-input <id> <reason>" for a file that is not usable,
+    // "progress 1 Already built" (exit 0) when this version is already built here. Exit 0 = done, 1 = failed. It builds with the
+    // installer's own pieces: the build tools (inst_get_tools), the file checks (inst_game_check, inst_gp_check) and
+    // tools/update.py firstbuild (with the files) or rebuild (without: the game files already taken into data\). The files
+    // are written as one argument each (--game=...), so the step can leave one out when it runs without the player's copy.
+    bool prep_on = false;
+    int prep_pct = -1;
+    double prep_t = 0;
+    static void prep_line(const mini::string &t) { write_stdout_line(t); }   // [UIT 0541] see platform.h
+    void prep_say(float f, const mini::string &text, bool force = false) {   // one progress line; the same percent again only every 30 s
+        int p = (int)(f * 100 + 0.5f);
+        p = p < 0 ? 0 : p > 100 ? 100 : p;
+        double n = SDL_GetTicksNS() / 1e9;
+        if (!force && p == prep_pct && n - prep_t < 30) return;
+        if (!force && p < prep_pct) p = prep_pct;   // never back
+        prep_pct = p, prep_t = n;
+        char b[32];
+        snprintf(b, sizeof b, "progress %.2f ", p / 100.0);
+        prep_line(mini::string(b) + text);
+    }
+    static mini::string prep_trim(mini::string s) {
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+        return s;
+    }
+    static const char *prep_gp_id(int k) { return k == 0 ? "game" : k == 1 ? "update" : "prod"; }
+    int prepare_run(const mini::string &game, const mini::string &update, const mini::string &keys, bool get_dlss, bool accept_dlss, bool test_run = false) {
+        prep_on = true;
+        inst.folder = dir;
+        inst.mu = SDL_CreateMutex();
+        mini::string logs = join(dir, "logs");
+        SDL_CreateDirectory(logs.c_str());
+        inst.log_path = join(logs, "prepare-" + timestamp() + ".log");
+        inst.t0 = SDL_GetTicksNS() / 1e9;
+        bool dlss = get_dlss && accept_dlss;
+        if (get_dlss && !accept_dlss) prep_line("DLSS is left out: NVIDIA's license was not accepted.");
+        // the same version, already built here: nothing to do (RecompLauncher runs this again after every release)
+        mini::string ver = prep_trim(read_shared(join(dir, "VERSION.txt")));
+        mini::string stamp = join(join(dir, "data"), "recomplauncher-built.txt"), have = read_shared(stamp);
+        if (!ver.empty() && file_exists(join(dir, "UltraInstinctTears.exe")) && have.substr(0, ver.size() + 1) == ver + "\n" &&
+            (!dlss || have.find("dlss=1") != mini::string::npos)) {
+            prep_line("progress 1 Already built");
+            return 0;
+        }
+        SDL_RemovePath(stamp.c_str());   // removed before anything is written: a build cut short never looks finished
+        if (!inst_plain_path(dir)) {      // the installer's own rule (inst_check_folder): the build tools can't work in such a path
+            prep_line("Ultra Instinct Tears can't be set up in " + dir);
+            prep_line("The folder's path has a space or a special letter in it. Move your RecompLauncher library to a folder whose path has none, for example C:\\Games, then set up again.");
+            return 1;
+        }
+        // the player's files
+        int route = 0;   // 0: the build already holds the game files (rebuild), 1: exefs and romfs folders, 2: packages
+        mini::string given, folder;
+        if (!game.empty()) {
+            if (is_dir(trim_slash(game))) {
+                mini::string note;
+                const char *th = test_run ? SDL_getenv("UIT_SETUP_TEST_EXEFS") : nullptr;   // the tests' stand-in hashes: only in a test run (--script given), as in the installer (inst_check_thread)
+                if (inst_game_check(game, &folder, &note, th ? mini::string(th) : mini::string()) != 1) {
+                    prep_line("wrong-input game " + note);
+                    return 1;
+                }
+                route = 1;
+            } else {
+                inst.gp_file[0] = trim_slash(game), inst.gp_file[1] = trim_slash(update), inst.gp_file[2] = trim_slash(keys);
+                for (int k = 0; k < 3; k++) {
+                    if (inst.gp_file[k].empty()) {
+                        prep_line(mini::string("wrong-input ") + prep_gp_id(k) + (k == 1 ? " The base game needs its 1.4.3 update (.nsp): choose it." : " The base game needs your prod.keys: choose it."));
+                        return 1;
+                    }
+                    inst_gp_check(k);
+                    if (inst.gp_ok[k] != 1) {
+                        prep_line(mini::string("wrong-input ") + prep_gp_id(k) + " " + inst.gp_note[k]);
+                        return 1;
+                    }
+                }
+                route = 2;
+            }
+        } else if (!file_exists(join(join(dir, "data"), "setup.json"))) {
+            prep_line("wrong-input game Choose your copy of Tears of the Kingdom 1.4.3: the folder with exefs and romfs, or the base game file.");
+            return 1;
+        }
+        // the build tools (about 150 MB the first time); a path with the files already here is quick
+        prep_say(0, "Getting ready", true);
+        mini::string err;
+        if (!inst_get_tools(&err)) {
+            prep_line(err.substr(0, 9) == "download:" ? "The build tools couldn't be downloaded. Check your internet connection, then set up again."
+                                                      : "The build tools couldn't be unpacked (" + err + "). Set up again.");
+            return 1;
+        }
+        // tools/update.py: firstbuild with the files, or rebuild from what the last build kept in data/
+        mini::string py = SDL_getenv("TOTK_LAUNCHER_PYTHON") ? mini::string(SDL_getenv("TOTK_LAUNCHER_PYTHON")) : mini::string();
+#ifdef _WIN32
+        mini::string bundled = join(join(join(dir, "deps"), "python"), "python.exe");
+        if (py.empty()) py = file_exists(bundled) ? ut::quote(bundled) : mini::string("py -3");
+#else
+        if (py.empty()) py = "python3";
+#endif
+        mini::string prog = join(logs, "prepare-progress.json"), out = join(logs, "prepare-run.txt");
+        SDL_RemovePath(prog.c_str());
+        mini::string args = route == 0 ? " rebuild" : route == 1 ? " firstbuild --dump " + ut::quote(folder)
+                          : " firstbuild --base " + ut::quote(inst.gp_file[0]) + " --update " + ut::quote(inst.gp_file[1]) + " --keys " + ut::quote(inst.gp_file[2]);
+        args += " --progress " + ut::quote(prog);
+        if (dlss && route != 0) args += " --get-dlss";
+        else if (dlss) prep_line("DLSS is added when the game is built from your copy: it is not added to a rebuild without it.");
+        mini::string cmd = py + " " + ut::quote(join(join(dir, "tools"), "update.py")) + args;
+        inst_log("running " + cmd);
+        Game proc;
+        if (!start_process(cmd, dir, out, &proc, &err)) {
+            prep_line("The build couldn't be started (" + err + ").");
+            return 1;
+        }
+        mini::string last_text;
+        while (proc.running()) {
+            SDL_Delay(500);
+            mini::string t = read_shared(prog);
+            if (t.empty()) continue;
+            mini::string title = json_get(t, "title"), line = json_get(t, "line");
+            mini::string text = title.empty() ? mini::string("Building") : title;
+            if (!line.empty()) text += ": " + (line.size() > 100 ? line.substr(0, 100) : line);
+            float f = (float)atoi(json_get(t, "pct").c_str()) / 100.0f;
+            prep_say(f, text, text != last_text && (int)(f * 100 + 0.5f) == prep_pct);
+            last_text = text;
+        }
+        mini::string t = read_shared(prog), st = json_get(t, "state");
+        if (proc.exit_code == 0 && st == "done") {
+            mini::string e;
+            SDL_CreateDirectory(join(dir, "data").c_str());
+            if (!inst_write(stamp, ver + "\ndlss=" + (dlss ? "1" : "0") + "\n", &e)) inst_log("could not write " + stamp + ": " + e);
+            prep_line("progress 1 Built");
+            return 0;
+        }
+        mini::string det = json_get(t, "detail");
+        inst_log("failed: exit " + num(proc.exit_code) + ", state " + st + ", " + det);
+        // a problem with the player's packages or keys is told in plain words by tools/update.py (as the installer shows it)
+        if (route == 2 && !det.empty() && det.substr(0, 17) != "tools/setup.py fa") {
+            prep_line("wrong-input game " + det);
+            return 1;
+        }
+        prep_line(det.empty() ? "The build stopped (code " + num(proc.exit_code) + "). The log is " + out + "." : det + " The log is in " + join(dir, "logs") + ".");
+        return 1;
     }

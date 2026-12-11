@@ -67,6 +67,8 @@ void runtime_mouse_motion(float dx, float dy);
 uint64_t runtime_input_held(void);
 void runtime_mouse_setup(int on, double sens, double aim_mult, int invert_y, double min_push, double curve);
 void runtime_input_frame(void);
+// [UIT 0510] the mouse picks from the ability wheel and the quick-select strips while they are held (overrides_input.c)
+void runtime_mouse_pickers(int on);
 
 // ---- window (window_sdl.c): SDL3 on the main thread
 int window_init(void);              // 1 = window up (presentation may still be missing: logged)

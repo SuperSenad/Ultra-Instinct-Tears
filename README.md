@@ -7,6 +7,8 @@ A native Windows PC port of *The Legend of Zelda: Tears of the Kingdom* (version
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey.svg)
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A native Windows PC version of *The Legend of Zelda: Tears of the Kingdom* (version 1.4.3), built around performance, customization, and giving you control over how the game runs.
 
 If you want to play at higher frame rates, tune the graphics to your hardware, use your preferred controller layout, install mods, or change settings without digging through config files, that's what I've been building UIT for.
@@ -65,7 +67,7 @@ A lot of the work has gone into the CPU side of the game: improving translated g
 
 If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**.
 
-Most of the performance options are under **Performance > CPU** and **Performance > Stutter**. Nearly every tweak can be switched off individually.
+Most of the performance options are under **Performance > Shaders**, **Performance > Textures** and the folded **Performance > Expert tuning** section. Nearly every tweak can be switched off individually.
 
 ### Graphics, upscaling, and visual fixes
 
@@ -184,8 +186,13 @@ The updater backs up files it replaces and attempts to roll back if the build fa
 - 16 GB of RAM. 32 GB is what I use.
 - About 32 GB free for the build, plus about 16 GB for your game dump.
 - Python and Git aren't needed for the installer. Only the [advanced route](#advanced-install-from-the-source-zip) needs Python 3 (tick "Add python.exe to PATH" when installing) and, to clone, Git.
-- Your own dump of Tears of the Kingdom with update 1.4.3, as two plain folders: `exefs` and `romfs`. Encrypted
-  packages (.nsp, .xci, .nca) won't work. UIT doesn't decrypt anything and doesn't read keys.
+- Your own copy of Tears of the Kingdom with update 1.4.3, in one of two forms:
+  - two plain extracted folders, `exefs` and `romfs` (nothing is decrypted or read from keys on this route), or
+  - the files you dumped from your own Switch: the base game 1.0.0 (`.nsp` or `.xci`), the 1.4.3 update (`.nsp`) and your
+    `prod.keys`. Setup then takes the game out of them itself with [hactool](third_party/README.md), built on your PC
+    (about 34 GB of free space is needed while it works; the copy is removed afterwards). Your files and keys are
+    only read: they are not copied, uploaded or written to any log. Compressed `.nsz` / `.xcz` files are not accepted;
+    turn them back into `.nsp` / `.xci` first.
 
 > **Tested hardware.** I've only ever tested this on one PC: an Intel Core i9-12900K, an NVIDIA RTX 3080 Ti and 32 GB
 > of RAM. If you're on an AMD CPU, an AMD GPU or Intel Arc, honestly, I don't know how it'll behave. It might be fine
@@ -197,12 +204,16 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
 ## First-time setup
 
 1. **Download** [UltraInstinctTears-Setup.exe](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases/download/installer/UltraInstinctTears-Setup.exe).
-   It looks up the newest release on GitHub when it starts, so you always get the current version.
+   It looks up the newest release on GitHub when it starts, so you always get the current version. Every release
+   from now on also has `UltraInstinctTears-Setup.exe` as its first download on the
+   [Releases](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases) page: the installer made from that release.
+   A test build's installer installs the newest test build.
 2. **Run it.** Windows may warn about an unknown publisher, because the installer isn't code-signed. Choose
    **More info**, then **Run anyway**.
 3. **Pick an install folder.** Use a path without spaces. You need about 32 GB free.
-4. **Point it at your game files:** the folder that holds `exefs` and `romfs` from your own dump of Tears of the
-   Kingdom 1.4.3. It checks they're the right version before it does anything.
+4. **Point it at your game files:** either the folder that holds `exefs` and `romfs` from your own dump of Tears of the
+   Kingdom 1.4.3, or the three files (base game `.nsp`/`.xci`, 1.4.3 update `.nsp`, `prod.keys`). It checks they're the
+   right version before it does anything.
 5. **Wait.** It downloads the build tools (about 150 MB) and builds the game on your PC, which takes about half an
    hour on an 8-core PC. You can keep using your PC meanwhile.
 6. **Press Play.**
@@ -210,6 +221,21 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
 If something goes wrong, it says so plainly. Try again picks up where it stopped, and Close removes everything it put
 on your PC. Updates come through the launcher (see [Updating](#updating)). Running the installer again repairs an
 install and keeps your saves and settings. No Python or Git is needed. The installer brings what it needs.
+
+## Using RecompLauncher
+
+If you already use [RecompLauncher](https://recomplauncher.com), it can install and update UIT for you instead of the
+installer above. Each release has `UltraInstinctTears-v<version>-Windows-x64.zip` for it. You still give it your own
+game files: the folder that holds `exefs` and `romfs`, or the base game `.nsp`/`.xci` with the 1.4.3 update `.nsp` and
+your `prod.keys`. RecompLauncher then runs this project's setup on your PC, the same build as the installer does (about
+32 GB free, about half an hour on an 8-core PC), with the same check that the files are Tears of the Kingdom 1.4.3.
+NVIDIA DLSS is an option it offers; it downloads NVIDIA's Streamline SDK under NVIDIA's license, as in the
+[source zip setup](#advanced-install-from-the-source-zip).
+
+Two things differ. RecompLauncher must install UIT in a folder whose path has no spaces or special letters (for
+example `C:\Games`), or the setup stops and says so. And RecompLauncher does the updating: the update check and
+**About > Install update** are off in the launcher (it says so), because RecompLauncher sets `RECOMPLAUNCHER=1` for the
+game. Saves, logs and mods stay in the install folder (`userdata`, `logs`, `mods`), which RecompLauncher can open for you.
 
 ## Advanced: install from the source zip
 
@@ -226,7 +252,8 @@ For when you'd rather not use the installer, or you want to build from a Git clo
    and extract it to its own folder.
 
 2. Put your dump where the build can find it. You can copy it into the folder as `game\exefs` and `game\romfs`, or
-   leave it where it is and pass the folder that contains `exefs` and `romfs` with `--dump`.
+   leave it where it is and pass the folder that contains `exefs` and `romfs` with `--dump`. Or give your own
+   files instead: `--base base.nsp --update update.nsp --keys prod.keys` (all three together, not with `--dump`).
 
 3. Build:
 
@@ -320,5 +347,7 @@ third-party code keeps its own license (MIT for the Ryujinx shader translator, D
 and the SIL Open Font License for the Inter font). The full list is in
 [third_party/README.md](third_party/README.md). NVIDIA Streamline and DLSS aren't included here; `setup.py --get-dlss`
 downloads them from NVIDIA under NVIDIA's own license.
+
+The launcher's Saves tab uses the save layout and item names from Marc Robledo's savegame editors (MIT, copyright 2017-2023 Marc Robledo); see [NOTICE-savegame-editor.md](NOTICE-savegame-editor.md). No images or saves from that project are included.
 
 There's also a [Russian README](README.ru.md). It started as upstream's and is older than this one, so trust the English version if they disagree.

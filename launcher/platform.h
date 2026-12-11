@@ -22,6 +22,8 @@ bool start_process(const mini::string &cmdline, const mini::string &dir, const m
 void stop_process(Game *proc);
 void open_path(const mini::string &path);           // Explorer / the default editor
 bool file_exists(const mini::string &path);
+// [UIT 0475] Is a program with this file name (UltraInstinctTears.exe) running on the PC, started by the launcher or not? Windows only; false elsewhere.
+bool process_running(const char *exe_name);
 // [UIT 0046] The whole file, opened so another process may rename over it or write it meanwhile ("" if missing).
 mini::string read_shared(const mini::string &path);
 // [UIT 0431] The whole PC's CPU use in percent since the last call (-1 on the first call or when unknown): the update
@@ -39,6 +41,10 @@ void keep_awake(bool on);
 void notify_sound(bool ok);
 // [UIT 0431] The last max_bytes of a file at most (the whole file when smaller), opened as read_shared does.
 mini::string read_tail(const mini::string &path, long long max_bytes);
+// [UIT 0541] One line (plus a newline) to this process's standard output, for --prepare (RecompLauncher reads it). On Windows
+// the launcher is a GUI-subsystem exe, so the CRT's stdout can't be relied on: WriteFile on GetStdHandle(STD_OUTPUT_HANDLE).
+// A null or invalid handle (no standard handles) writes nowhere and returns false; it never crashes.
+bool write_stdout_line(const mini::string &line);
 mini::string timestamp();                            // 20261029-181502
 mini::string join(const mini::string &dir, const mini::string &name);
 // Writes launcher-crash.txt (exception, address, module+offset backtrace) next to the launcher if it crashes.

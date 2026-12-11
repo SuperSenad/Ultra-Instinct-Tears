@@ -16,7 +16,38 @@
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page);
 
 #define MAX_RANGE 16384   // MacNativeGames: about 3,900 live pools in TOTK's world
-typedef struct { uintptr_t base, end; _Atomic uint64_t *gen; _Atomic int live, watched; _Atomic uint64_t epoch; } range_t;   // watched: the OS reports its writes
+typedef struct { uintptr_t base, end; _Atomic uint64_t *gen; _Atomic int live, watched; _Atomic uint64_t epoch;
+                 _Atomic uint64_t maxgen; } range_t;   // watched: the OS reports its writes; maxgen: [UIT 0532] its pages' highest generation
+// [UIT 0532] TOTK_DIRTY_GEN_SKIP (Performance > Expert tuning > Memory pool copies > Skip unchanged memory pools at once, default On; 0 = as before).
+// A pool copy at a submission's start (backend_vk.c sync_gather) asks for the runs of pages written since its stamp and
+// went through every page's generation even when none was newer: ~440 pools a submission, most of them unchanged. Every
+// generation is given under the range's lock (scan_pages, nvn_dirty_gpu_write's race case) or before the range is
+// published (nvn_dirty_add_range), and maxgen is raised with it, so under the lock "maxgen <= stamp" means no page is
+// newer than stamp: the same answer (no runs, not written) without the walk. Lock-free readers do not use it.
+static _Atomic int gen_skip_v = -1;
+static int gen_skip_on(void) {
+    _Atomic int *const v_ = &gen_skip_v;
+    int x = atomic_load_explicit(v_, memory_order_relaxed);
+    if (x < 0) {
+        const char *e = getenv("TOTK_DIRTY_GEN_SKIP");
+        x = !(e && *e == '0');
+        int old = -1;
+        if (atomic_compare_exchange_strong(v_, &old, x))
+            LOG("dirty tracking: [UIT 0532] TOTK_DIRTY_GEN_SKIP=%d: %s", x, x ? "pools with no page written since the last look are skipped at once"
+                                                                      : "every page's generation is read, as before");
+    }
+    return x;
+}
+static inline void gen_raise(range_t *r, uint64_t g) {   // r_lock(r) held (or r not published yet)
+    if (atomic_load_explicit(&r->maxgen, memory_order_relaxed) < g) atomic_store(&r->maxgen, g);
+}
+static _Atomic uint64_t g_gen_skipped, g_gen_walked;   // [UIT 0532] runs / since answered by maxgen, and by the walk
+// [UIT 0535] where the "write-watch scans" layer's time goes (the per-frame line in backend_vk.c): the write-watch system
+// calls (GetWriteWatch, and ResetWriteWatch after a full one), split into those made by the looks themselves (runs /
+// since: the epoch's scan not done yet, or a thread that is not the epoch thread) and all others (the prescan on the
+// recording threads, uploads, the GPU-write path), and the page pass of the looks. Always on: two clock reads a call.
+static _Atomic uint64_t g_ww_calls, g_ww_ns, g_ww_look_calls, g_ww_look_ns, g_pass_ns, g_pass_written;
+static inline uint64_t dw_now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static range_t g_r[MAX_RANGE];
 static _Atomic int g_nr, g_live, g_live_peak;
 // [UIT 0025] A scan resets the pages' watch bits and only then gives them their generation: between the two, a reader
@@ -150,6 +181,13 @@ static void ix_remove(int slot) {   // g_slot_mu held
     ix_maxend_from(pos, n - 1);
     ix_write_end();
 }
+void nvn_dirty_cost_stats(uint64_t v[6]) {   // [UIT 0535]
+    v[0] = atomic_load(&g_ww_calls); v[1] = atomic_load(&g_ww_ns); v[2] = atomic_load(&g_ww_look_calls);
+    v[3] = atomic_load(&g_ww_look_ns); v[4] = atomic_load(&g_pass_ns); v[5] = atomic_load(&g_pass_written);
+}
+void nvn_dirty_genskip_stats(uint64_t *skipped, uint64_t *walked) {   // [UIT 0532]
+    *skipped = atomic_load(&g_gen_skipped); *walked = atomic_load(&g_gen_walked);
+}
 void nvn_dirty_index_stats(uint64_t *hits, uint64_t *none, uint64_t *slow) {
     *hits = atomic_load(&g_ix_hits); *none = atomic_load(&g_ix_none); *slow = atomic_load(&g_ix_slow);
 }
@@ -168,19 +206,66 @@ static range_t *find(uintptr_t a) {
 // look at a range scans all of it, later looks in the epoch use the generations gathered then. The game writes what a
 // submission uses before submitting it, so one look per submission sees those writes; per-texture and per-pool scans
 // were hundreds of GetWriteWatch calls a submission (~9% of the recording thread, Great Sky Island, 2026-10-24).
-// Other threads (the retire thread's copy back of GPU writes) scan every time.
+// Other threads (the retire thread's copy back of GPU writes) scan every time; the recording threads: [UIT 0537] below.
 static _Atomic uint64_t g_epoch;
 static _Thread_local int t_epoch_thread;
 void nvn_dirty_epoch_begin(void) { t_epoch_thread = 1; atomic_fetch_add(&g_epoch, 1); }
+// [UIT 0537] TOTK_DIRTY_REC_EPOCH (Performance > Expert tuning > Memory pool copies > Recording threads use the submission's write-watch scan, default
+// On; 0 = as before). The recording threads (backend_vk.c mt_thread) record chunks of the submission the translation
+// thread began (nvn_dirty_epoch_begin), but were "other threads" above: each of their looks made a write-watch call of
+// its own - the texture checks (vkb_tex.c vkb_tex_stale, one per texture a submission, made by whichever recording
+// thread draws it first), cpu_rewrote, and the pool syncs from their draws. Test build 20's log line "[UIT 0535]
+// write-watch calls" put ~1000 calls a frame (1.55 ms) on the looks although the 0249 prescan had scanned the pools
+// first. With it on, a recording thread's look follows the translation thread's rule: the first look at a range in the
+// epoch scans all of it (under the range's lock, marked after the scan, exactly as nvn_dirty_epoch_prescan), later
+// looks of any of these threads use the generations gathered then - the same answers a single recording thread (the
+// translation thread alone) gets. Writes after that scan are found by the next submission's, as for the translation
+// thread's own looks. The retire thread and the game's threads still scan every time; nvn_dirty_runs_fresh too.
+static _Atomic int rec_epoch_v = -1;
+static int rec_epoch_on(void) {
+    int x = atomic_load_explicit(&rec_epoch_v, memory_order_relaxed);
+    if (x < 0) {
+        const char *e = getenv("TOTK_DIRTY_REC_EPOCH");
+        x = !(e && *e == '0');
+        int old = -1;
+        if (atomic_compare_exchange_strong(&rec_epoch_v, &old, x))
+            LOG("dirty tracking: [UIT 0537] TOTK_DIRTY_REC_EPOCH=%d: %s", x, x ? "the recording threads' looks use the submission's write-watch scan of each range, as the translation thread's"
+                                                                       : "the recording threads' looks scan every time (as before)");
+    }
+    return x;
+}
+// [UIT 0537] which kind of thread looks (the per-frame line's split): 0 the translation thread (the epoch thread), 1 a
+// recording thread, 2 any other (the retire thread's copy backs, game threads, texture streaming)
+enum { LK_TRANS, LK_REC, LK_OTHER, LK_N };
+static _Thread_local int t_recorder;
+static _Thread_local int t_lk_cls = LK_OTHER, t_lk_scanned;
+static _Atomic uint64_t g_lk_looks[LK_N], g_lk_scanned[LK_N], g_lk_calls[LK_N], g_lk_ns[LK_N];
+void nvn_dirty_thread_recorder(void) { t_recorder = 1; (void)rec_epoch_on(); }
+static _Thread_local int t_in_look;
+static inline int epoch_rule(void) { return t_epoch_thread || (t_recorder && t_in_look && rec_epoch_on()); }   // looks only (nvn_dirty_protect's scan as before)
+static inline void look_begin(void) {   // [UIT 0537] (t_in_look set)
+    t_lk_cls = t_epoch_thread ? LK_TRANS : t_recorder ? LK_REC : LK_OTHER;
+    t_lk_scanned = 0;
+}
+static inline void look_end(void) {
+    atomic_fetch_add_explicit(&g_lk_looks[t_lk_cls], 1, memory_order_relaxed);
+    if (t_lk_scanned) atomic_fetch_add_explicit(&g_lk_scanned[t_lk_cls], 1, memory_order_relaxed);
+}
+void nvn_dirty_look_stats(uint64_t v[12]) {   // [UIT 0537] per kind (translation, recording, other): looks, looks that called, calls, ns
+    for (int k = 0; k < LK_N; k++) {
+        v[4 * k] = atomic_load(&g_lk_looks[k]); v[4 * k + 1] = atomic_load(&g_lk_scanned[k]);
+        v[4 * k + 2] = atomic_load(&g_lk_calls[k]); v[4 * k + 3] = atomic_load(&g_lk_ns[k]);
+    }
+}
 
 // Pages of [a, a+len) written since the last scan get a new generation; their watch bits are reset.
 static void scan_pages(range_t *r, uintptr_t a, size_t len, int count);
 static void scan(range_t *r, uintptr_t a, size_t len, int count) {   // the caller holds r_lock(r)
     uint64_t e = 0;
-    if (count && t_epoch_thread) {
+    if (count && epoch_rule()) {
         e = atomic_load(&g_epoch);
-        if (atomic_load(&r->epoch) == e) return;
-        a = r->base; len = r->end - r->base;
+        if (e && atomic_load(&r->epoch) == e) return;   // (e 0: no submission begun yet, nothing scanned in it)
+        if (e) { a = r->base; len = r->end - r->base; }
     }
     scan_pages(r, a, len, count);
     if (e) atomic_store(&r->epoch, e);   // [UIT 0025] after the scan, not before
@@ -226,7 +311,17 @@ static void scan_pages(range_t *r, uintptr_t a, size_t len, int count) {
     }
     uint64_t *pages = t_pages;
     while (lo < hi) {
+        uint64_t w0 = dw_now();
         int n = plat_written_pages(lo, hi - lo, pages, (int)need, &pg);
+        {   // [UIT 0535]
+            uint64_t d = dw_now() - w0;
+            atomic_fetch_add_explicit(&g_ww_calls, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_ww_ns, d, memory_order_relaxed);
+            if (t_in_look) {
+                atomic_fetch_add_explicit(&g_ww_look_calls, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_ww_look_ns, d, memory_order_relaxed);
+                atomic_fetch_add_explicit(&g_lk_calls[t_lk_cls], 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_lk_ns[t_lk_cls], d, memory_order_relaxed);   // [UIT 0537]
+                t_lk_scanned = 1;
+            }
+        }
         if (n < 0) {   // this range only (it used to switch tracking off for every pool, silently)
             if (atomic_exchange(&r->watched, 0)) {
                 static _Atomic int said;
@@ -243,6 +338,7 @@ static void scan_pages(range_t *r, uintptr_t a, size_t len, int count) {
         }
         atomic_fetch_add(&g_scans, 1);
         uint64_t g = n && count ? atomic_fetch_add(&g_now, 1) + 1 : 0;
+        if (count && n) gen_raise(r, g);   // [UIT 0532] before the pages: a locked reader never sees a newer page than maxgen
         for (int i = 0; i < n; i++) {
             uintptr_t p = (pages[i] - r->base) / 4096;
             if (count) atomic_store(&r->gen[p], g);
@@ -291,9 +387,11 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     }
     range_t *r = &g_r[slot];
     free(r->gen);
+    atomic_store(&r->maxgen, 0);   // [UIT 0532] the slot's earlier pool's
     if (new_pool_written()) {   // [UIT 0201] (gen is not published yet: plain stores)
         uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
         for (size_t i = 0; i < npages; i++) atomic_store_explicit(&gen[i], g, memory_order_relaxed);
+        atomic_store(&r->maxgen, g);
     }
     __atomic_store_n(&r->base, base, __ATOMIC_RELAXED); __atomic_store_n(&r->end, end, __ATOMIC_RELAXED); r->gen = gen;   // [UIT 0242] see RBASE
     atomic_store(&r->watched, 1);
@@ -330,10 +428,15 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
     range_t *r = find((uintptr_t)addr);
     if (!r || g_watch <= 0 || !atomic_load(&r->watched)) return 1;   // untracked: always treat as changed
     r_lock(r);
+    t_in_look = 1;   // [UIT 0535]
+    look_begin();
     scan(r, (uintptr_t)addr, len, 1);
+    look_end();
+    t_in_look = 0;
     t_stamp = atomic_load(&g_now);
     int w = 0;
     uintptr_t lo = ((uintptr_t)addr - r->base) / 4096, hi = ((uintptr_t)addr + len - r->base + 4095) / 4096;
+    if (gen_skip_on() && atomic_load(&r->maxgen) <= stamp) { atomic_fetch_add_explicit(&g_gen_skipped, 1, memory_order_relaxed); r_unlock(r); return 0; }   // [UIT 0532]
     for (uintptr_t p = lo; p < hi && !w; p++) w = atomic_load(&r->gen[p]) > stamp;
     r_unlock(r);
     return w;
@@ -360,13 +463,25 @@ static int runs(const void *addr, size_t len, uint64_t stamp, size_t gap, void (
     range_t *r = find((uintptr_t)addr);
     if (!r || g_watch <= 0 || !atomic_load(&r->watched) || (uintptr_t)addr + len > r->end) return -1;
     r_lock(r);
+    t_in_look = 1;   // [UIT 0535]
+    look_begin();
     if (fresh) scan_pages(r, (uintptr_t)addr, len, 1);   // [UIT 0310] this span now, even if the epoch's scan was earlier
     else scan(r, (uintptr_t)addr, len, 1);
+    look_end();
+    t_in_look = 0;
     t_stamp = atomic_load(&g_now);
+    if (gen_skip_on() && atomic_load(&r->maxgen) <= stamp) {   // [UIT 0532] no page newer than stamp: no runs
+        atomic_fetch_add_explicit(&g_gen_skipped, 1, memory_order_relaxed);
+        r_unlock(r);
+        return 0;
+    }
+    atomic_fetch_add_explicit(&g_gen_walked, 1, memory_order_relaxed);
+    uint64_t p0 = dw_now(), nwr = 0;   // [UIT 0535] the page pass (with the callers' run callbacks, timed apart by them)
     uintptr_t a = (uintptr_t)addr, first = (a - r->base) / 4096, last = (a + len - r->base + 4095) / 4096;
     uintptr_t run_lo = 0, run_hi = 0;   // pages, relative to the range base; run_hi 0: none open
     for (uintptr_t p = first; p < last; p++) {
         if (atomic_load(&r->gen[p]) <= stamp) continue;
+        nwr++;
         if (run_hi && (p - run_hi) * 4096 <= gap) { run_hi = p + 1; continue; }
         if (run_hi) {
             uintptr_t lo = r->base + run_lo * 4096 < a ? a : r->base + run_lo * 4096, hi = r->base + run_hi * 4096 > a + len ? a + len : r->base + run_hi * 4096;
@@ -378,6 +493,8 @@ static int runs(const void *addr, size_t len, uint64_t stamp, size_t gap, void (
         uintptr_t lo = r->base + run_lo * 4096 < a ? a : r->base + run_lo * 4096, hi = r->base + run_hi * 4096 > a + len ? a + len : r->base + run_hi * 4096;
         fn(ctx, lo - a, hi - lo);
     }
+    atomic_fetch_add_explicit(&g_pass_ns, dw_now() - p0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_pass_written, nwr, memory_order_relaxed);
     r_unlock(r);
     return 0;
 }
@@ -432,7 +549,12 @@ int nvn_dirty_gpu_write(void *dst, const void *src, size_t n) {
                 memcpy(pre + off, s, c);
                 memcpy((void *)d, s, c);
                 scan_pages(r, pg, 4096, 0);
-                if (memcmp((void *)pg, pre, 4096)) atomic_store(&r->gen[(pg - r->base) / 4096], atomic_fetch_add(&g_now, 1) + 1), atomic_fetch_add(&g_gpu_raced, 1);
+                if (memcmp((void *)pg, pre, 4096)) {
+                    uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
+                    gen_raise(r, g);   // [UIT 0532]
+                    atomic_store(&r->gen[(pg - r->base) / 4096], g);
+                    atomic_fetch_add(&g_gpu_raced, 1);
+                }
                 r_unlock(r);
             }
         }

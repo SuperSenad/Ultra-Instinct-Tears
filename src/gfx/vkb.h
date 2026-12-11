@@ -11,6 +11,8 @@
 // ---- backend_vk.c
 const p_set_rt *vkb_rt(void);    // current render targets
 uint64_t vkb_frame(void);         // presents so far
+double vkb_uptime_s(void);        // [UIT 0523] seconds since this process started (as the [long frame] lines)
+int vkb_fu_class(int astc, int gathered, int streamed);   // [UIT 0523] a first upload's path (vkb_tex.c)
 int vkb_rt_count(void);           // colour targets of the current pass
 VkExtent2D vkb_rt_extent(void);   // the current pass's render area
 int vkb_slot(void);               // the command slot of the submission being replayed (per-slot rings / pools)
@@ -24,7 +26,7 @@ uint32_t vkb_pass_fb(void);   // the current pass's feedback targets
 uint64_t vkb_pass_serial(void);   // changes with every pass begun
 void vkb_pass_end(void);
 enum { PE_OTHER, PE_SET_RT, PE_BARRIER, PE_COPY, PE_UPDATE, PE_CLEAR_TEX, PE_SUBMIT, PE_STORES, PE_SNAP, PE_FEEDBACK, PE_IMAGES,
-       PE_MIRROR, PE_DISPATCH, PE_TEXCOPY, PE_SHADOW, PE_COUNT };   // why a pass ended (counted, the per-frame log line)
+       PE_MIRROR, PE_DISPATCH, PE_TEXCOPY, PE_SHADOW, PE_UB_EARLY /* [UIT 0520] a draw reads a kept update */, PE_COUNT };   // why a pass ended (counted, the per-frame log line)
 void vkb_pass_end_r(int why);
 int vkb_stores_take(void);
 int vkb_scissor(VkRect2D *r);
@@ -223,6 +225,31 @@ uint64_t mtl_done(void);   // backend_vk.c: the last submission the GPU complete
 int vkb_ucap_range(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);   // the copy of a bound uniform range
 void vkb_ucap_read(uint64_t addr, void *out, size_t n);   // CPU read of uniform memory, from the copy where there is one
 void vkb_ucap_drop(uint64_t addr, uint64_t len);
+void vkb_ucap_drop_own(uint64_t addr, uint64_t len);   // [UIT 0518] an update made an overlay: the copy only
+// [UIT 0518] uniform update overlays (backend_vk.c, vkb_ubov.h)
+int vkb_ubov_on(void);
+void vkb_ubov_foreign(uint64_t addr, uint64_t len);   // another GPU write at this position
+int vkb_ubov_pending(void);                            // this thread's overlays not yet copied into their buffers
+int vkb_ubov_pend_touch(uint64_t addr, uint64_t len);  // one of them overlaps the range
+int vkb_ubov_kind(uint64_t addr, uint64_t len);        // UBOV_NONE / UBOV_HIT / UBOV_MISS (vkb_ubov.h) at this position
+int vkb_ubov_range(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // a binding served from an overlay
+void vkb_ubov_early(void);                             // counted: a reader of pending bytes ended the pass
+// [UIT 0520] CPU time of the overlay work (the periodic report): a tick, and the time since t0 to one of UBT_*
+enum { UBT_READS, UBT_LOOKUP, UBT_FLUSH, UBT_MAKE, UBT_FOREIGN, UBT_N };
+int vkb_ubt_sample(int what);                          // counts the call; whether to time it (every call; every 16th of UBT_READS, UBT_LOOKUP)
+uint64_t vkb_ubt_tick(void);
+void vkb_ubt_add(int what, uint64_t t0);
+// [UIT 0523] CPU time of a draw's descriptors (vkb_draw.c resolve_set / bind_set, vkb_desc.c vkb_db_set): every 16th
+// resolve_set of a thread is timed whole (vkb_dst_begin), its parts added; the per-frame line scales by calls / timed.
+// DST_HASH: hashing the writes and the lookup; DST_WRITE: writing a new set (descriptor memory, cache lookups), less
+// DST_GET; DST_GET: the driver (vkGetDescriptorEXT; with descriptor sets, vkAllocateDescriptorSets + vkUpdateDescriptorSets);
+// DST_BIND: bind_set (vkCmdSetDescriptorBufferOffsetsEXT / vkCmdBindDescriptorSets, or the skip when bound already).
+enum { DST_HASH, DST_WRITE, DST_GET, DST_BIND, DST_N };
+int vkb_dst_begin(void);                    // counts the call; whether this one is timed (then vkb_dst_on() until the next)
+int vkb_dst_on(void);
+void vkb_dst_add(int what, uint64_t t0);    // the time since t0 (vkb_ubt_tick) to `what`
+uint64_t vkb_dst_get_take(void);            // DST_GET ticks added since vkb_dst_begin or the last take (DST_WRITE excludes them)
+int vkb_mirror_touch(uint64_t addr, uint64_t len);     // vkb_draw.c: a mirror overlaps the range
 // [UIT 0335] GPU writes to memory in the submission (inline updates, buffer copies), at this position: later CPU reads
 // (vkb_ucap_read) see their bytes. Several recording threads: the walk notes them (recording threads are ignored)
 void vkb_ucap_note_write(uint64_t dst, uint64_t n, const void *data);
@@ -264,12 +291,14 @@ void vkb_bc7_stats(uint64_t *hits, uint64_t *misses, uint64_t *encoded, uint64_t
 
 // ---- vkb_desc.c: descriptors in buffers (VK_EXT_descriptor_buffer)
 int vkb_db_on(void);
-void vkb_db_layouts(const VkDescriptorSetLayout layout[2]);
+void vkb_db_layouts(const VkDescriptorSetLayout *layout, int n);   // [UIT 0525] n 3: graphics uniform buffer set too
 void vkb_db_slot_reset(int slot);
 uint64_t vkb_db_gen(void);   // changes when offsets made before are void (descriptor memory replaced)
-VkDeviceSize vkb_db_set(VkCommandBuffer cb, int slot, uint64_t rec, const VkWriteDescriptorSet *w, int n, int compute);
+VkDeviceSize vkb_db_set(VkCommandBuffer cb, int slot, uint64_t rec, const VkWriteDescriptorSet *w, int n, int layout);   // layout: vkb_set_layout's index
 void vkb_db_bind(VkCommandBuffer cb, int slot, uint64_t rec);   // the memory offsets refer to, bound to this command buffer
 void vkb_db_stats(uint64_t *get_calls, uint64_t *cache_hits);
+void vkb_uboset_stats(uint64_t v[7]);   // [UIT 0525] vkb_draw.c: draws, set 0 made/reused, set 1 made/reused, looked up again, check failures
+void vkb_sets_stats(uint64_t *made, uint64_t *reused);   // [UIT 0525] all descriptor sets (draws and dispatches)
 
 // ---- vkb_copy.c: NVN copies between game memory and textures (outside a pass; they end one)
 void vkb_copy_stride(int64_t stride);                       // SetCopyRowStride
@@ -332,7 +361,11 @@ int vkb_layout_is(vkb_image *im, VkImageLayout l);   // the image is in l as rec
 VkImageLayout vkb_layout(vkb_image *im);              // its layout as recorded so far
 
 // ---- vkb_dlss.c: DLSS in place of the game's upscale draw (src/vk/dlss.h); the draw state's part of it
-typedef struct { int gb_seen, has_gdepth, has_comp, jit_on; float jx, jy; tex_t gdepth, comp; } vkb_dl_state;
+typedef struct {
+    int gb_seen, has_gdepth, has_comp, jit_on; float jx, jy; tex_t gdepth, comp;
+    int ncand; tex_t cand[6];    // [UIT 0464] this frame's render targets that could hold motion (vkb_mvfit.h)
+    uint32_t dmv_stamp;          // [UIT 0473] this frame's per-draw motion stamp (0: none this frame)
+} vkb_dl_state;
 typedef struct {
     int role;                    // 1: the walk (vkb_draw_prescan), 0: a chunk's recording, 2: both (one thread)
     const uint8_t *a;            // the draw's payload (identifies the draw between the walk and the recording)
@@ -352,4 +385,20 @@ int vkb_dl_easu(const char *key);            // the game's upscale shader: 2 HDR
 int vkb_dl_draw(vkb_dl_state *st, const vkb_dl_in *d);   // 1: DLSS replaced this draw (skip it)
 int vkb_dl_jittered(const vkb_dl_state *st, const p_set_rt *rt, int count);   // jitter this draw's viewport
 void vkb_dl_failed(void);
+void vkb_dl_sampled(const vkb_image *im);   // [UIT 0485] a draw samples this image (after DLSS: counted)
+// [UIT 0473] TOTK_DLSS_DRAW_MV (vkb_dlss.c, vkb_dmv.h): motion vectors of each draw. The walk gives each jittered
+// draw whose vertex shader stores its positions a slot (vkb_dmv_walk); every graphics draw then pushes the 32 bytes
+// vkb_dmv_push gives (zeros: no store), as the shaders read them whenever the setting is on.
+int vkb_dmv_on(void);                        // decided once: the setting, DLSS available, the GPU's features
+const VkPushConstantRange *vkb_dmv_push_range(void);   // the graphics layout's push range (NULL when off)
+typedef struct {
+    uint64_t vs, fs, ibuf, vbuf0;            // shader identities, guest addresses (0: none)
+    uint32_t count, itype;                   // indices (itype 0..2: u8, u16, u32) or vertices (itype 3)
+    int32_t first;                           // base vertex (indexed) or first vertex
+    uint32_t base_instance, ninst, vb_elems; // vb_elems: vertices in the per-vertex streams the shader reads (0: unknown)
+    int32_t topo, restart;                   // VkPrimitiveTopology, primitive restart as drawn
+    float vp[6];                             // the viewport as drawn (jittered, flipped: x, y, w, h, min, max)
+} vkb_dmv_draw;
+void vkb_dmv_walk(const vkb_dl_state *st, const uint8_t *a, const vkb_dmv_draw *d);
+void vkb_dmv_push(const vkb_dl_state *st, const uint8_t *a, uint32_t pc[8]);
 void vkb_rec_invalidate(void);               // vkb_draw.c: forget the bound pipeline / sets (foreign commands were recorded)

@@ -268,14 +268,25 @@ static int mf_name_says_fpsres(const ModfsMod *mod) {
 const char *modfs_unsupported_text(unsigned u) {
     if (u & MODFS_U_FPSRES)
         return "A frame rate / resolution code patch. Ultra Instinct Tears has these built in (Performance > Frame rate > "
-               "Frame rate target, and Graphics > Image quality > Scene resolution), so the patch is not needed and cannot apply.";
+               "Frame rate target, and Graphics > More upscaling settings > Scene resolution), so the patch is not needed and cannot apply.";
     if (u & MODFS_CODE)
-        return "Has code patches (exefs: .ips, .pchtxt or NSO). They change the Switch program's machine code; Ultra Instinct "
-               "Tears runs the game recompiled for PC, so that code is not there and they cannot apply. Only its RomFS files load.";
+        return "Has replacement program code (exefs: main, subsdk or .nso). Ultra Instinct Tears runs the game recompiled "
+               "for PC, so a whole replaced program cannot load. Its .ips / .pchtxt patches and RomFS files still do.";
     if (u & MODFS_U_CHEATS) return "Has cheat codes (cheats/). Cheats patch the Switch program's memory, which the recompiled PC game does "
                                         "not have, so they cannot apply. Only its RomFS files load.";
     if (u & MODFS_U_DLL) return "Has a .dll or .exe: a PC tool or another game's mod, not something this game loads.";
     if (u & MODFS_U_EMPTY) return "No RomFS files found (no romfs folder and none of the game's folders), so nothing loads.";
+    return "";
+}
+
+const char *modfs_patches_text(unsigned p) {
+    if (p & MODFS_U_FPSRES)
+        return "Has code patches (.ips / .pchtxt) for frame rate or resolution. Ultra Instinct Tears has these built in "
+               "(Performance > Frame rate, Graphics > Image quality); a patch that changes the same code is left out at the "
+               "rebuild, others are built in. Rebuild after turning it on or off: About > Rebuild the game.";
+    if (p & MODFS_PATCHES)
+        return "Has code patches (.ips / .pchtxt). They are built into the game when it is rebuilt, if they are made for "
+               "this game version (1.4.3); after turning the mod on or off: About > Rebuild the game.";
     return "";
 }
 
@@ -427,9 +438,14 @@ int modfs_load(Modfs *m, const char *dir, int walk_disabled, modfs_canon_fn cano
         mod->nnew = canon ? 0 : -1;
         mf_read_info(mod, folder);
         int kind = mf_root(mod, folder, is_game_dir, ud);
-        mod->unsupported = mf_unsupported(folder, 0, kind == 1 ? mod->root : NULL);
-        if ((mod->unsupported & MODFS_CODE) && mf_name_says_fpsres(mod)) mod->unsupported |= MODFS_U_FPSRES;
-        if (!kind) { mod->unsupported |= MODFS_U_EMPTY; continue; }
+        unsigned u = mf_unsupported(folder, 0, kind == 1 ? mod->root : NULL);
+        mod->patches = u & MODFS_PATCHES;   /* [UIT 0479] built in at the rebuild */
+        mod->unsupported = u & ~(MODFS_PATCHES | (u & MODFS_U_NSO ? 0u : (unsigned)MODFS_U_EXEFS));
+        if ((u & (MODFS_CODE | MODFS_PATCHES)) && mf_name_says_fpsres(mod)) {
+            if (u & MODFS_CODE) mod->unsupported |= MODFS_U_FPSRES;
+            else mod->patches |= MODFS_U_FPSRES;
+        }
+        if (!kind) { if (!mod->patches) mod->unsupported |= MODFS_U_EMPTY; continue; }
         if (!mod->enabled && !walk_disabled) continue;
         size_t before = all.n;
         mf_walk(mod->root, "", 0, i, &all, kind == 2);
@@ -442,7 +458,7 @@ int modfs_load(Modfs *m, const char *dir, int walk_disabled, modfs_canon_fn cano
             if (g && (g[m->nrestbls] = mf_strdup(all.v[k].host))) m->restbls = g, m->nrestbls++;
             else if (g) m->restbls = g;
         }
-        if (!mod->nfiles) mod->unsupported |= MODFS_U_EMPTY;
+        if (!mod->nfiles && !mod->patches) mod->unsupported |= MODFS_U_EMPTY;
         if (!mod->enabled) {   /* counted only */
             for (size_t k = before; k < all.n; k++) free(all.v[k].path), free(all.v[k].host);
             all.n = before;

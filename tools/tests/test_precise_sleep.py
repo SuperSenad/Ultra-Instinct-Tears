@@ -158,7 +158,7 @@ check('guest_sleep_ns(backoff);' in thr, 'threads.c: the yield back-off uses gue
 check('getenv("TOTK_PRECISE_SLEEP")' in thr and "e[0] == '0' && !e[1]" in thr, 'threads.c: =0 turns it off')
 check('int plat_sleep_ns_precise(uint64_t ns);' in (ROOT / 'src/runtime/platform.h').read_text(), 'platform.h declaration')
 ini = (ROOT / 'launcher/settings.ini').read_bytes()
-check(b'[TOTK_PRECISE_SLEEP]' in ini and b'\r\n' not in ini, 'settings.ini key (LF)')
+check(b'\r\n' not in ini and 'TOTK_PRECISE_SLEEP = - |' in (ROOT / 'launcher/fixed-settings.ini').read_text(), 'settings.ini LF; fixed setting (UIT 0513)')
 check(b'\r\n' in (ROOT / 'src/host/threads.c').read_bytes() and thr.count('\n') == (ROOT / 'src/host/threads.c').read_bytes().count(b'\r\n'),
       'threads.c stays CRLF throughout')
 

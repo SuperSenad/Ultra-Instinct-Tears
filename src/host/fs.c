@@ -274,6 +274,9 @@ static void mods_init(void) {
         for (int i = 0; i < n; i++)
             if (mods.mods[i].enabled && mods.mods[i].unsupported)
                 fprintf(stderr, "[totk] mods:   %s is on but NOT LOADED: %s\n", mods.mods[i].name, modfs_unsupported_text(mods.mods[i].unsupported));
+        for (int i = 0; i < n; i++)
+            if (mods.mods[i].enabled && mods.mods[i].patches)
+                fprintf(stderr, "[totk] mods:   %s: code patches only, built in at the rebuild\n", mods.mods[i].name);
         fprintf(stderr, "[totk] mods: none active, playing the unmodified game (%d installed, %s)\n", n,
                 !non ? "all off" : "the ones on have no game files");
         modfs_free(&mods);
@@ -301,6 +304,7 @@ static void mods_init(void) {
         fprintf(stderr, "[totk] mods: %2d. %s%s%s: %d files (%.1f MB), %d used, %d new to the game, %d taken by a higher mod\n", i + 1, m->name,
                 m->version[0] ? " " : "", m->version, m->nfiles, m->bytes / 1048576.0, won, m->nnew, m->nlost);
         if (m->unsupported) fprintf(stderr, "[totk] mods:     NOT LOADED from it: %s\n", modfs_unsupported_text(m->unsupported));
+        if (m->patches) fprintf(stderr, "[totk] mods:     code patches: built in at the rebuild (the loader's \"ExeFS code patches\" line says how many bytes)\n");
         if (m->nnew > 0) {
             int shown = 0;
             for (size_t k = 0; k < mods.nfiles && shown < 5; k++)
@@ -509,6 +513,61 @@ static uint8_t *rom_slurp(const char *p, size_t *n) {
     *n = (size_t)e.size;
     return d;
 }
+/* [UIT 0480] HD texture packs (uit_display.c uit_tex_heap_extra_kib): how much the HeapDef the game would get from
+   the mods grows the world texture heap over the shipped size, in KiB (0: none, or no mod ships a HeapDef). Read before
+   the application pool is sized (svc.c), so the files are opened here, not when the game asks for them. */
+static uint64_t mod_tex_heap_kib(void) {
+    runtime_fs_init();
+    const ModfsFile *mf = mods_n ? modfs_find(&mods, ROMFIX_HEAPDEF) : NULL;
+    if (!mf) return 0;
+    size_t n = 0;
+    uint8_t *in = host_slurp(mf->host, 16u << 20, &n);
+    int32_t th = in ? romfix_heapdef_file_tex_kib(in, n, rom_slurp) : 0;
+    free(in);
+    const char *who = mods.mods[mf->mod].name;
+    if (th <= 0) {
+        fprintf(stderr, "[totk] mods: %s ships a HeapDef with no texture heap size this reads: no extra texture heap for it\n", who);
+        return 0;
+    }
+    int64_t grow = (int64_t)th - ROMFIX_TEX_HEAP_KIB;
+    fprintf(stderr, "[totk] mods: %s ships a HeapDef with TextureHeap %d KiB (the game's %d KiB)%s\n", who, th, ROMFIX_TEX_HEAP_KIB,
+            grow > 0 ? ": the texture heap and the application pool grow by the difference" : "");
+    return grow > 0 ? (uint64_t)grow : 0;
+}
+__attribute__((constructor)) static void mod_tex_heap_hook_set(void) { uit_mod_tex_heap_hook = mod_tex_heap_kib; }
+
+/* [UIT 0480] The HeapDef to grow when the texture heap grows: a mod's table whose TextureHeap is grown already (an HD
+   pack's, sized for emulators' memory) is not the base, since its growth is counted in the extra. In its place: the
+   table of the highest mod on below it that leaves TextureHeap at the shipped size (a content mod may need its other
+   heaps bigger), else the game's own. NULL: keep the usual base. *from_mod: the table is a mod's. */
+static uint8_t *heapdef_base(const ModfsFile *mf, const uint8_t *in, size_t n, size_t *on, int *from_mod) {
+    if (!mf || !uit_tex_heap_extra_kib() || romfix_heapdef_file_tex_kib(in, n, rom_slurp) <= ROMFIX_TEX_HEAP_KIB) return NULL;
+    const char *pack = mods.mods[mf->mod].name;
+    for (int i = mf->mod + 1; i < mods.nmods; i++) {
+        const ModfsMod *m = &mods.mods[i];
+        char path[4400];
+        if (!m->enabled || !m->root[0] || snprintf(path, sizeof path, "%s/%s", m->root, ROMFIX_HEAPDEF) >= (int)sizeof path) continue;
+        size_t k = 0;
+        uint8_t *t = host_slurp(path, 16u << 20, &k);
+        if (!t) continue;
+        int32_t th = romfix_heapdef_file_tex_kib(t, k, rom_slurp);
+        if (th > 0 && th <= ROMFIX_TEX_HEAP_KIB) {
+            fprintf(stderr, "[totk] mods: %s: the HeapDef of %s with the texture heap growth, in place of the pack's table\n", pack, m->name);
+            *on = k, *from_mod = 1;
+            return t;
+        }
+        free(t);
+    }
+    uint64_t gi = file_index(ROMFIX_HEAPDEF);
+    Entry e = gi != UINT64_MAX ? entry(gi) : (Entry){0};
+    uint8_t *g = e.size && e.size <= (16u << 20) ? malloc((size_t)e.size) : NULL;
+    if (g && game_pread(gi, 0, g, e.size) != (int64_t)e.size) free(g), g = NULL;
+    if (!g) return NULL;
+    fprintf(stderr, "[totk] mods: %s: the game's own HeapDef with the texture heap growth, in place of the pack's table\n", pack);
+    *on = (size_t)e.size, *from_mod = 0;
+    return g;
+}
+
 /* the slot of path's edited file (made the first time), -1: the usual file */
 static int fix_slot(const char *p, const ModfsFile *mf) {
     unsigned k = 0;
@@ -528,6 +587,11 @@ static int fix_slot(const char *p, const ModfsFile *mf) {
             size_t n = 0;
             uint8_t *in = mf ? host_slurp(mf->host, 512u << 20, &n) : NULL;
             int from_mod = in != NULL;
+            if (in && k == 1) {   /* [UIT 0480] the HeapDef: an HD pack's own table is swapped for one to grow */
+                size_t bn = 0;
+                uint8_t *base = heapdef_base(mf, in, n, &bn, &from_mod);
+                if (base) free(in), in = base, n = bn;
+            }
             if (!in) {
                 uint64_t gi = file_index(p);
                 Entry e = gi != UINT64_MAX ? entry(gi) : (Entry){0};

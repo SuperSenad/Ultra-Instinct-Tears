@@ -28,7 +28,7 @@ BASE = 0x800100000
 POOL = list(range(0, 24))      # registers random code may write (x24/x25/x28: loop counts, x26: blr target, x27: buffer)
 READ = list(range(0, 29))
 r = random.Random(1)
-def rr(pool=POOL): return r.choice(pool)
+def rr(pool=None): return r.choice(POOL if pool is None else pool)   # (POOL read at the call: program(aapcs) narrows it)
 
 def alu():
     k = r.randrange(16); sf = r.random() < 0.75; S = 1 << 31 if sf else 0
@@ -60,20 +60,26 @@ def block(n, calls):
                  0x36000000 | r.randrange(32) << 19 | (off // 4) << 5 | rr(READ)][r.randrange(3)]
     return ws, calls
 
-def program():
-    """F0 (loops, may call F1 by bl, F2 by blr through the dispatcher, svc), F1 and F2 (leaf loops)."""
+def program(aapcs=False):
+    """F0 (loops, may call F1 by bl, F2 by blr through the dispatcher, svc), F1 and F2 (leaf loops). [UIT 0512]
+    aapcs: the leaves keep X19-X29 as AAPCS64 asks (they write X0-X17 only and count in X9 / X10), the case the
+    callee-saved trust is for."""
+    global POOL
     def leaf(cnt_reg):
+        global POOL
         ws = [0xA9BE7BFD]   # stp x29, x30, [sp, #-32]!
         ws += [0xD2800000 | r.randrange(1, 12) << 5 | cnt_reg]
+        keep, POOL = POOL, ([x for x in range(18) if x not in (9, 10)] if aapcs else POOL)
         body, _ = block(r.randrange(4, 30), [])
+        POOL = keep
         top = len(ws)
         ws += body
         ws += [0xF1000400 | cnt_reg << 5 | cnt_reg]   # subs xc, xc, #1
         ws += [0x54000001 | ((top - len(ws)) & 0x7FFFF) << 5]   # b.ne top
-        ws += [0xF9000FE0 | rr(READ), 0xF9400FE0 | rr()]   # str/ldr [sp, #24]
+        ws += [0xF9000FE0 | rr(READ), 0xF9400FE0 | (rr(list(range(9))) if aapcs else rr())]   # str/ldr [sp, #24]
         ws += [0xA8C27BFD, 0xD65F03C0]   # ldp x29, x30, [sp], #32; ret
         return ws
-    f1, f2 = leaf(25), leaf(24)
+    f1, f2 = (leaf(10), leaf(9)) if aapcs else (leaf(25), leaf(24))
     ncall = r.random()
     f0 = [0xA9BE7BFD, 0xD2800000 | r.randrange(1, 9) << 5 | 28]
     top = len(f0)
@@ -117,8 +123,10 @@ def program():
     words += f1 + f2
     return words, [(a0, a0 + 4 * f0n), (a0 + 4 * f0n, a0 + 4 * (f0n + len(f1))), (a0 + 4 * (f0n + len(f1)), a0 + 4 * len(words))]
 
-def lift(words, fns, on, fl=False, rst=False):
-    regcache.ON, regcache.FLAGS = on, on and fl
+def lift(words, fns, on, fl=False, rst=False, trust=False, la=False, wide=False):
+    restrict.LOOP_ADDR = la   # [UIT 0527] TOTK_LIFT_LOOP_ADDR
+    regcache.WIDE = on and wide   # [UIT 0529] TOTK_LIFT_REGCACHE_WIDE (more registers where no loop has a barrier)
+    regcache.ON, regcache.FLAGS, regcache.TRUST = on, on and fl, on and trust   # [UIT 0512]
     restrict.ON = rst   # [UIT 0190] Cpu *__restrict c; loop barriers whenever it or the cache is on, as gen.py does
     mod = gen.Module.__new__(gen.Module)
     mod.name, mod.base, mod.lo, mod.hi, mod.words = 'main', BASE, BASE, BASE + 4 * len(words), words
@@ -235,18 +243,33 @@ check(r5 is None or 'RCOND_LT(rc_nz)' in r5[1], 'operand flags: after a ccmp (mi
 # ---------------------------------------------------------------- differential programs
 regcache.STATS.clear()
 mism, runs, compiled, cached_any, bad_exit = 0, 0, 0, 0, 0
-kinds, last_new, last_fl, last_rst, flags_any = Counter(), '', '', '', 0
+kinds, last_new, last_fl, last_rst, flags_any, trust_any = Counter(), '', '', '', 0, 0
+la_any, last_la = 0, ''
+wide_any, last_wide = 0, ''   # [UIT 0529]
 with tempfile.TemporaryDirectory() as d:
     t = pathlib.Path(d)
     for pi in range(NPROG):
-        words, fns = program()
+        aapcs = pi % 2 == 1   # [UIT 0512] every other program has AAPCS64 leaves and also runs with the trust
+        words, fns = program(aapcs)
         before = regcache.STATS['cached']
         old, new = lift(words, fns, False), lift(words, fns, True)
         fb = regcache.STATS['flags_operands']
         fln = lift(words, fns, True, True)   # [UIT 0084] TOTK_LIFT_REGCACHE_FLAGS=1
         rst = lift(words, fns, False, False, True)   # [UIT 0190] TOTK_LIFT_RESTRICT=1 alone
         rfr = lift(words, fns, True, True, True)   # [UIT 0190] with the cache and the operand flags
+        la0 = restrict.STATS['loop_addr_headers']
+        lad = lift(words, fns, True, True, True, False, True)   # [UIT 0527] and the lighter loop barriers
+        la_any += restrict.STATS['loop_addr_headers'] > la0
         last_rst = rfr
+        last_la = lad
+        wd0 = regcache.STATS['wide']
+        wid = lift(words, fns, True, True, True, aapcs, False, True)   # [UIT 0529] wider register cache (the user's set)
+        wide_any += regcache.STATS['wide'] > wd0
+        if regcache.STATS['wide'] > wd0:
+            last_wide = wid
+        tr0 = regcache.STATS['trust_calls']
+        tru = lift(words, fns, True, True, True, True) if aapcs else None   # [UIT 0512] TOTK_LIFT_CALLEE_TRUST=1 too
+        trust_any += aapcs and regcache.STATS['trust_calls'] > tr0
         flags_any += regcache.STATS['flags_operands'] > fb
         if fln != new:
             last_fl = fln
@@ -255,7 +278,7 @@ with tempfile.TemporaryDirectory() as d:
         last_new = new
         cached_any += regcache.STATS['cached'] > before
         res = []
-        for tag, src in (('old', old), ('new', new), ('fl', fln), ('rst', rst), ('rfr', rfr)):
+        for tag, src in (('old', old), ('new', new), ('fl', fln), ('rst', rst), ('rfr', rfr), ('lad', lad), ('wid', wid)) + ((('tru', tru),) if tru else ()):
             (t / f'{tag}.c').write_text(src)
             h = HARNESS.replace('FN0', gen.fname(fns[0][0])).replace('FN2', gen.fname(fns[2][0])).replace('A2', hex(fns[2][0]) + 'ull')
             (t / 'h.c').write_text(h)
@@ -284,8 +307,15 @@ with tempfile.TemporaryDirectory() as d:
             bad_exit += 1
             print(f'  program {pi}: both exit {res[0][0]} {res[0][1][:60]!r}')
 st = regcache.STATS
-check(mism == 0, f'{compiled} random programs x {NSTATE} states: old, register-cached, operand-flags, restrict (0190) and all-three code end in the same registers, flags, memory '
+check(mism == 0, f'{compiled} random programs x {NSTATE} states: old, register-cached, operand-flags, restrict (0190), all-three, lighter-loop-barrier (0527) and wider-register-cache (0529) code end in the same registers, flags, memory '
       f'({mism} differ)')
+check(wide_any >= NPROG // 10, f'wider register cache (0529, {regcache.WIDE_N} registers where no loop has a barrier): used in {wide_any} '
+      f'programs ({regcache.STATS["wide"]} functions; run and compared with the rest)')
+check(la_any >= NPROG // 10, f'lighter loop barriers (0527): call-free loops in {la_any} programs, '
+      f'{restrict.STATS["loop_addr_headers"]} headers without the clobber, {restrict.STATS["loop_addr_volatile"]} volatile accesses, '
+      f'{restrict.STATS["loop_addr_opaque"]} opaque addresses (run and compared with the rest)')
+check(trust_any >= NPROG // 10, f'callee-saved trust (0512): {regcache.STATS["trust_calls"]} calls read back fewer registers, in {trust_any} '
+      f'programs with AAPCS64 leaves (run with it and compared too)')
 check(all(kinds[k] for k in ('bl', 'blr', 'svc')), f'calls are covered: programs with bl {kinds["bl"]}, blr {kinds["blr"]}, svc {kinds["svc"]}')
 check(bad_exit == 0, f'every program ran to the end ({bad_exit} stopped early)')
 check(cached_any >= compiled // 2 and st['flags'] > 0 and st['regs'] > 0,
@@ -300,7 +330,7 @@ check(flags_any >= compiled // 4 and st['flags_reads_direct'] > 0 and st['flags_
       f'from the operands, {st["flags_pack_at_spill"]} packed at a write-back; {st["flags_no_gain"]} no gain, '
       f'{st["flags_order"]} odd order, {st["flags_multi_def"]} multi-def; structural check failed {st["flags_verify_failed"]}')
 zw = HERE.parent / 'ltools' / 'zwcc'
-for tag, code in (('register cache', last_new), ('operand flags', last_fl), ('restrict + loop barriers (0190)', last_rst),
+for tag, code in (('register cache', last_new), ('operand flags', last_fl), ('restrict + loop barriers (0190)', last_rst), ('lighter loop barriers (0527)', last_la), ('wider register cache (0529)', last_wide),
                   ('FP-rounding-in-the-FP-unit (0085, SIMD_FPCR_HOST)', last_new and '#define SIMD_FPCR_HOST 1\n' + last_new)):
     if not (zw.exists() and code):   # the Windows build's compiler (musttail, -O2 x86-64-v3) takes the new code too
         continue

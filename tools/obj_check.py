@@ -24,6 +24,10 @@ import os
 import pathlib
 import re
 import struct
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import fsutil  # noqa: E402   [UIT 0496]
 
 RECORDS = 'obj-records.json'
 COFF_MACHINES = (0x8664, 0xAA64, 0x14C)
@@ -121,7 +125,7 @@ def save_records(build, rec):
         json.dump(rec, f, separators=(',', ':'))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, p)
+    fsutil.replace_retry(tmp, p)
 
 
 def _stamp(st):

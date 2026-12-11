@@ -328,6 +328,160 @@ def _aspect(gen, addr):
 ASPECT = [(MAIN + off, _aspect) for off in _ASPECT_SITES]
 
 
+# ---------------------------------------------------------------- field of view (TOTK_FOV, src/host/uit_fov.c)
+# [UIT 0482] The two camera routines that hand the camera's vertical view angle (radians) to the perspective projection
+# load it a few words before the aspect ratio (1.4.3; the sites as totk-pc-recomp's patches-v143.txt lists them, MIT):
+#   main+0x628c3c ldr s0, [x19, #0x13c] (camera update), main+0xb4342c ldr s0, [x22, #0x64] (camera setup).
+# The load runs as shipped and then, when totk_fov_on(), s<d> is multiplied by totk_fov_factor (live: the overlay may
+# change it). Zooms the game makes itself (the bow, the scope) scale with it. Any other word warns and keeps the
+# original code (main_fov_patch = 0).
+_FOV_SITES = ((0x628c3c, 0xbd413e60), (0xb4342c, 0xbd4066c0))
+_fov_state = []
+
+
+def fov_ok(gen):
+    if not _fov_state:
+        bad = [(off, gen.word(MAIN + off)) for off, w in _FOV_SITES if gen.lo <= MAIN + off < gen.hi and gen.word(MAIN + off) != w]
+        _fov_state.append(not bad)
+        for off, got in bad:
+            print(f'WARNING: optional patch fov at {MAIN + off:#x}: found {got:#010x}, not the 1.4.3 word: skipped '
+                  '(the game\'s own field of view)', file=sys.stderr, flush=True)
+    return _fov_state[0]
+
+
+def _fov(gen, addr):
+    APPLIED.add(addr)
+    orig = _orig(gen, addr)
+    if not fov_ok(gen):
+        return orig
+    d = gen.word(addr) & 31
+    mul = (f'{{ extern float totk_fov_factor; float f_; __builtin_memcpy(&f_, &c->v[{d}], 4); f_ *= totk_fov_factor; '
+           f'c->v[{d}] = 0; __builtin_memcpy(&c->v[{d}], &f_, 4); }}')
+    return _switched('totk_fov_on', orig + ' ' + mul, orig)
+
+
+FOV = [(MAIN + off, _fov) for off, _ in _FOV_SITES]
+
+
+# ---------------------------------------------------------------- camera jitter (TOTK_DLSS_CAM_JITTER, src/host/uit_camjit.c)
+# [UIT 0491] From totk-pc-recomp (runtime/vk_dlaa.c, "jitter in the game's camera (1.4.3)", MIT): main+0xe31d4 copies
+# each camera's projection (rows 7-10, block offset 0x70) and view-projection (rows 3-6, offset 0x30) into its uniform
+# block with two 64-byte memcpy calls, the BLs at main+0xe3684 and main+0xe36f0 (x0 the destination, x8 the member's
+# offset in the block). Each call still runs as shipped (through the import stub, by dispatch), then hands its
+# destination and offset to uit_camjit_copied, which adds the upscaler's jitter to a scene camera when the setting is
+# on. Checked: both words are BLs to the same import stub (adrp x16 ... br x17); anything else warns and keeps the
+# original calls (main_camjit_patch = 0: the setting then says it is not in this build).
+_CAMJIT_SITES = (0xe3684, 0xe36f0)
+_camjit_state = []
+
+
+def _bl_target(gen, addr):
+    w = gen.word(addr)
+    if w >> 26 != 0x25:
+        return None
+    d = w & 0x03FFFFFF
+    return addr + ((d - 0x04000000 if d & 0x02000000 else d) << 2)
+
+
+def camjit_ok(gen):
+    if not _camjit_state:
+        why = None
+        ts = []
+        for off in _CAMJIT_SITES:
+            if not gen.lo <= MAIN + off < gen.hi:
+                why = 'not in this module'; break
+            t = _bl_target(gen, MAIN + off)
+            if t is None:
+                why = f'{gen.word(MAIN + off):#010x} at {MAIN + off:#x} is not a call'; break
+            ts.append(t)
+        if not why and ts[0] != ts[1]:
+            why = 'the two calls go to different functions'
+        if not why:
+            t = ts[0]
+            # in the text: an import stub; outside it: an import resolved elsewhere (dispatched either way)
+            if gen.in_text(t) and (not gen.in_text(t + 12) or (gen.word(t) & 0x9f00001f) != 0x90000010 or gen.word(t + 12) != 0xd61f0220):
+                why = f'the call target {t:#x} is not an import stub'
+        _camjit_state.append(why is None)
+        if why:
+            print(f'WARNING: optional patch camjit: {why}: skipped (the upscaler moves the viewport instead)', file=sys.stderr, flush=True)
+    return _camjit_state[0]
+
+
+def _camjit(gen, addr):
+    APPLIED.add(addr)
+    t = _bl_target(gen, addr)
+    call = f'c->x[30] = {addr + 4:#x}ull; c->pc = {t:#x}ull; rt_dispatch(c);' if t is not None else None
+    if not camjit_ok(gen) or call is None:   # the word as the lift has it: a call (dispatched), else the instruction itself
+        return call if call is not None else _orig(gen, addr)
+    which = _CAMJIT_SITES.index(addr - MAIN)
+    return (f'{{ uint64_t d_ = c->x[0], o_ = c->x[8]; {call} '
+            f'{{ extern int uit_camjit_on(void); extern void uit_camjit_copied(int, uint64_t, uint64_t); '
+            f'if (uit_camjit_on()) uit_camjit_copied({which}, d_, o_); }} }}')
+
+
+CAMJIT = [(MAIN + off, _camjit) for off in _CAMJIT_SITES]
+
+
+# ---------------------------------------------------------------- direct mouse camera (src/host/mouse_direct.c)
+# [UIT 0510] Where TotK 1.4.3's camera code reads its input and keeps its angles (found by totk-pc-recomp's direct mouse
+# mode, MIT; the hooks are this port's own). The list is src/host/mouse_direct_sites.h, shared with the runtime:
+#   MD_HOOK(offset, word, function): function(c) runs before the instruction, which then runs unchanged;
+#   MD_SITE(offset, word, ...): a camera mode's float load runs, then uit_md_load(c, n) (n: the site's place in the
+#   list) may change the register it loaded.
+# Every word must be the 1.4.3 one or nothing is hooked (a warning; main_mouse_direct_patch = 0 and the mouse keeps
+# moving the right stick, as before).
+import os as _os
+import re as _re
+
+
+def _mouse_list():
+    path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', '..', 'src', 'host', 'mouse_direct_sites.h')
+    hooks, sites = [], []
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            m = _re.match(r'MD_HOOK\((0x[0-9a-f]+), (0x[0-9a-f]+), (\w+)\)', line)
+            if m:
+                hooks.append((int(m[1], 16), int(m[2], 16), m[3]))
+            m = _re.match(r'MD_SITE\((0x[0-9a-f]+), (0x[0-9a-f]+),', line)
+            if m:
+                sites.append((int(m[1], 16), int(m[2], 16)))
+    return hooks, sites
+
+
+_MOUSE_HOOKS, _MOUSE_LOADS = _mouse_list()
+_mouse_state = []
+
+
+def mouse_ok(gen):
+    if not _mouse_state:
+        bad = []
+        for off, w in [(o, w) for o, w, _ in _MOUSE_HOOKS] + _MOUSE_LOADS:
+            if not gen.lo <= MAIN + off < gen.hi:
+                bad.append(f'{MAIN + off:#x} is not in this module')
+            elif gen.word(MAIN + off) != w:
+                bad.append(f'found {gen.word(MAIN + off):#010x} at {MAIN + off:#x}, not {w:#010x}')
+        _mouse_state.append(not bad)
+        if bad:
+            print(f'WARNING: optional patch mouse_direct: {bad[0]} ({len(bad)} place(s)): skipped (the mouse moves '
+                  'the right stick)', file=sys.stderr, flush=True)
+    return _mouse_state[0]
+
+
+def _mouse(gen, addr):
+    APPLIED.add(addr)
+    orig = _orig(gen, addr)
+    if not mouse_ok(gen):
+        return orig
+    for off, _, fn in _MOUSE_HOOKS:
+        if MAIN + off == addr:
+            return f'{{ extern void {fn}(struct Cpu *); {fn}(c); }} {orig}'
+    n = [MAIN + off for off, _ in _MOUSE_LOADS].index(addr)
+    return f'{orig} {{ extern void uit_md_load(struct Cpu *, int); uit_md_load(c, {n}); }}'
+
+
+MOUSE = [(MAIN + off, _mouse) for off, _, _ in _MOUSE_HOOKS] + [(MAIN + off, _mouse) for off, _ in _MOUSE_LOADS]
+
+
 # ---------------------------------------------------------------- cheats (src/host/cheats.c, overlay / launcher Cheats)
 # [UIT 0175] Instruction words from the TotK 1.4.3 (build ID 277178B7DBA1B6D4) entries of TKMM's Cheats.json (MIT,
 # credits @Arch9SK7 / MyNXCheats); only the addresses and words are taken. Each site checks the shipped word; any
@@ -417,6 +571,9 @@ def table_flags(lo, hi):
     on = int(bool(_rr_state and _rr_state[0] and MAIN + 0x585e50 in APPLIED and MAIN + 0x585e60 in APPLIED))
     out = int(bool(_or_state and _or_state[0] and all(a in APPLIED for a, _ in OUTPUT_RES)))
     asp = int(bool(_as_state and _as_state[0] and all(a in APPLIED for a, _ in ASPECT)))
+    fov = int(bool(_fov_state and _fov_state[0] and all(a in APPLIED for a, _ in FOV)))   # [UIT 0482]
+    cj = int(bool(_camjit_state and _camjit_state[0] and all(a in APPLIED for a, _ in CAMJIT)))   # [UIT 0491]
+    md = int(bool(_mouse_state and _mouse_state[0] and all(a in APPLIED for a, _ in MOUSE)))   # [UIT 0510]
     import scan   # [UIT 0070] the sites tools/lifter/scan.py found in this main (0 = not found: unavailable)
     dur = int(bool(_dur_state and _dur_state[0] and all(MAIN + o in APPLIED for o, _ in _DUR_WORDS)))
     ami = int(bool(_amiibo_state and _amiibo_state[0] and MAIN + 0x1f87e08 in APPLIED))
@@ -430,6 +587,9 @@ def table_flags(lo, hi):
     return (f'const int main_render_res_patch = {on};\n'
             f'const int main_output_res_patch = {out};\n'
             f'const int main_aspect_patch = {asp};\n'
+            f'const int main_fov_patch = {fov};\n'
+            f'const int main_camjit_patch = {cj};\n'
+            f'const int main_mouse_direct_patch = {md};\n'   # [UIT 0510]
             f'const int main_cheat_durability_patch = {dur};\n'   # [UIT 0175]
             f'const int main_cheat_amiibo_patch = {ami};\n'
             f'const int main_cheat_stamina_patch = {sta};\n'   # [UIT 0344]
@@ -442,7 +602,10 @@ PATCHES = {
     **dict(RENDER_RES),
     **dict(OUTPUT_RES),
     **dict(ASPECT),
+    **dict(FOV),
+    **dict(CAMJIT),
+    **dict(MOUSE),
     **dict(CHEATS),
 }
-OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
-assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(CHEATS), 'a patch site is listed twice'
+OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + FOV + CAMJIT + MOUSE + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
+assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(FOV) + len(CAMJIT) + len(MOUSE) + len(CHEATS), 'a patch site is listed twice'

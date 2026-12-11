@@ -56,6 +56,31 @@ check('main_tid = tids[main_th]' in rep and 'tids[th] == main_tid' in rep, 'the 
 check('!strncmp(name, "f_", 2)) game_samples[' in rep, 'the main thread is picked by recompiled game code samples')
 check('thread_samples[th] - thread_wait[th] >\n' not in rep, 'the old busiest-thread pick is gone')
 
+# [UIT 0521] hot source lines, DLL time by call site, and the benchmark window on its own
+check('hot_lines(f, proc, e, nall, raw, n, busy, px);' in rep and 'dll_sites(f, proc, S, busy, px);' in rep, 'reports list hot lines and DLL call sites')
+samp = prof[prof.index('static void sample_all(void)'):]; samp = samp[:samp.index('\n}\n')]
+check('if (!waiting && callee) pair_add(callee, rip);' in samp and 'if (!d) callee = fe ? base + fe->BeginAddress : rip;' in samp,
+      'a call-site pair only for running samples in a DLL, with the DLL function from its unwind table')
+check('count_sample(t, waiting);' in samp and 'samples_total++' not in samp, 'every sample counted once per set (count_sample)')
+for fn in ('static void add_to(', 'static void pair_to('):
+    body_ = prof[prof.index(fn):]; body_ = body_[:body_.index('\n}\n')]
+    check('for (unsigned k = 0; k < ' in body_ and 'k++' in body_, fn + ' is bounded (runs with a thread suspended)')
+cs = prof[prof.index('static void count_sample('):]; cs = cs[:cs.index('\n}\n')]
+check('if (g_bench_on)' in cs, 'benchmark samples only while a benchmark runs')
+bt = prof[prof.index('static void bench_track('):]; bt = bt[:bt.index('\n}\n')]
+check(all(x in bt for x in ('memset(g_bench.table, 0,', 'memset(g_bench.pairs, 0,', 'g_bench.samples_total = g_bench.samples_lost = 0;',
+                            'memset(g_bench.thread_samples, 0,', 'memset(g_bench.thread_wait, 0,')), 'a new benchmark window starts empty')
+check('else if (!b && g_bench_on) bench_report(now, 0);' in bt, 'the window is written when the benchmark ends')
+check(sampler.index('bench_track(now);') < sampler.index('sample_all();'), 'the window is tracked before each pass')
+check(sampler.index('report(&g_all, out_path, sampled, 0);') < sampler.index('if (g_bench_on) bench_report(closed_at, 1);'),
+      'closing during a benchmark: the session report first, then the window so far')
+check('SymGetLineFromAddr64(proc, P[i].site - 1,' in prof, 'the call site is the line of the call (return address - 1)')
+check('if (!bench) reports_written++;' in rep, 'benchmark windows are not counted as session reports')
+st = prof[prof.index('void runtime_profiler_start(void)'):]; st = st[:st.index('\n}\n')]
+check(st.index('bench_path(k, bp, sizeof bp);') < st.index('CreateThread('), "an earlier run's benchmark reports are removed before sampling")
+rp = (root / 'tools/report.py').read_text()
+check("glob('profile-bench*.txt')" in rp, 'the report zip takes the benchmark windows')
+
 for f in fails: print('FAIL:', f)
 print('all ok' if not fails else f'{len(fails)} failure(s)')
 sys.exit(1 if fails else 0)

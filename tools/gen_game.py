@@ -49,6 +49,18 @@ def rank(ph):
     return next((k for k, p in enumerate(PHASES) if ph and ph.startswith(p)), -1)
 
 
+def stop_if_failed(procs):
+    """[UIT 0496] A module that has failed stops the others at once. The modules hand each other their facts about the
+    flags around calls and wait for them (up to 30 minutes): with one gone, the others only sat waiting, and a failed
+    lift cost half an hour for nothing."""
+    bad = [n for n, _, p in procs if p.poll() not in (None, 0)]
+    if bad:
+        for n, _, p in procs:
+            if p.poll() is None:
+                print(f'  translating the code: {bad[0]} failed, stopping {n}', flush=True)
+                p.terminate()
+
+
 def watch_progress(out, procs, every=2.0):
     """[UIT 0430] While the modules are lifted, for the update screen (tools/update.py COUNT_LINES): what the
     slowest module is doing ("translating the code: now finding the functions (pass 1, 40%) in main") and, while the
@@ -56,6 +68,7 @@ def watch_progress(out, procs, every=2.0):
     states = {name: (None, None) for name, _, _ in procs}
     shown_ph = shown_cnt = None
     while any(p.poll() is None for _, _, p in procs):
+        stop_if_failed(procs)
         time.sleep(every)
         for name, _, p in procs:
             states[name] = module_state(out / f'{name}.log', states[name])
@@ -79,6 +92,11 @@ def main():
     procs = []
     # [UIT 0462] tools/lifter/abi_flags.py: the modules hand each other what their code does with the flags around calls
     env = dict(os.environ, TOTK_LIFT_ABI_PEERS=','.join(MODULES), TOTK_LIFT_ABI_RUN=f'{time.time_ns()}-{os.getpid()}')
+    for stale in out.glob('abi-flags-*.json*'):   # [UIT 0496] an earlier run's files: nobody reads or replaces them now
+        try:
+            stale.unlink()
+        except OSError:
+            pass
     for name, base in MODULES.items():
         (out / name).mkdir(parents=True, exist_ok=True)
         log = open(out / f'{name}.log', 'w')

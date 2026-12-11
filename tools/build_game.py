@@ -22,18 +22,19 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 from toolchain import CLANG64, env as tool_env  # noqa: E402
 import version  # noqa: E402
+import fsutil  # noqa: E402   [UIT 0496]
 
 RUNTIME = ['src/runtime/dispatch.c', 'src/runtime/loader.c', 'src/runtime/platform/windows.c']
 TARGETS = {'probe_cpu': ['src/probe/probe_cpu.c'],
            'ultratears': ['src/host/boot.c', 'src/host/guest.c', 'src/host/svc.c', 'src/host/threads.c', 'src/host/preempt_win.c', 'src/host/ipc.c',
                     'src/host/services_lm.c', 'src/host/overrides_oe.c',
                     'src/host/overrides_time.c',
-                    'src/host/fs.c', 'src/host/modfs.c', 'src/host/restbl.c', 'src/host/uit_display.c', 'src/host/uit_lift.c', 'src/host/romfix.c', 'src/host/prompts.c', 'src/host/zstd_native.c', 'src/host/native_libc.c', 'src/host/rowcache.c', 'src/host/save_txn.c', 'src/host/account.c',
+                    'src/host/fs.c', 'src/host/modfs.c', 'src/host/restbl.c', 'src/host/uit_display.c', 'src/host/uit_lift.c', 'src/host/uit_playtime.c', 'src/host/uit_fov.c', 'src/host/romfix.c', 'src/host/prompts.c', 'src/host/zstd_native.c', 'src/host/native_libc.c', 'src/host/rowcache.c', 'src/host/save_txn.c', 'src/host/account.c',
                     'src/host/overrides_applet.c', 'src/host/overrides_input.c',
                     'src/host/audio_renderer.c', 'src/host/audio_mixer.c', 'src/host/audio_effects.c',
                     'src/host/audio_reverb.c', 'src/host/opus_codec.c', 'src/host/movie_host.c', 'src/host/hid_feedback.c',
                     'src/host/shared_font.c',
-                    'src/host/window_sdl.c', 'src/vk/vk.c', 'src/vk/present.c', 'src/vk/present_fsr.c', 'src/vk/dlss.c', 'src/host/motion_fusion.c',
+                    'src/host/window_sdl.c', 'src/vk/vk.c', 'src/vk/present.c', 'src/vk/present_fsr.c', 'src/vk/present_color.c', 'src/vk/present_hdr.c', 'src/vk/latency.c', 'src/vk/dlss.c', 'src/host/motion_fusion.c', 'src/host/mouse_direct.c',
                     'src/host/profiler.c', 'src/host/watch.c', 'src/host/fps_unlock.c', 'src/host/pgo.c',
                     'src/host/uit_overlay.c', 'src/host/overlay_live.c', 'src/vk/overlay_vk.c',
                     'src/host/uit_bench.c', 'src/host/bench_live.c',   # [UIT 0302] the benchmark
@@ -48,7 +49,11 @@ GFX = ['src/gfx/nvn/hle_nvn.c', 'src/gfx/nvn/nvn_tex.c', 'src/gfx/nvn/totk_nvn_e
        'src/gfx/front_win.c', 'src/gfx/nvn/totk_vpool_win.c', 'src/gfx/backend_vk.c', 'src/gfx/vkb_tex.c', 'src/gfx/vkb_shader.c', 'src/gfx/vkb_spv.c', 'src/gfx/vkb_audit.c', 'src/gfx/vkb_copy.c', 'src/gfx/vkb_desc.c', 'src/gfx/vkb_shadow.c', 'src/gfx/vkb_ucap.c', 'src/gfx/vkb_gpuw.c', 'src/gfx/uit_prof.c', 'src/gfx/uit_frametime.c',
        'src/gfx/vkb_draw.c', 'src/gfx/tex/nvn_deswizzle.c', 'src/gfx/tex/astc.c', 'src/gfx/vkb_bc7.c',
        'src/gfx/tex/bc7.cpp', 'src/gfx/tex/bc7enc/bc7enc.cpp', 'src/gfx/tex/bc7enc/rgbcx.cpp', 'src/gfx/tex/bc7key.c',
-       'src/gfx/vkb_dlss.c', 'src/vk/dlss_sl.c',
+       'src/gfx/vkb_dlss.c', 'src/gfx/uit_camjit.c', 'src/gfx/vkb_hdr.c', 'src/gfx/vkb_hdr_spv.c', 'src/gfx/vkb_fogprobe.c', 'src/vk/dlss_sl.c',
+       'src/vk/vk_fsr3.cpp',   # [UIT 0487] AMD FSR 3.1, and below the FidelityFX SDK 1.1.4 subset it drives (MIT)
+       'third_party/FidelityFX/sdk/src/backends/vk/ffx_vk.cpp', 'third_party/FidelityFX/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp',
+       'third_party/FidelityFX/sdk/src/shared/ffx_assert.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_object_management.cpp',
+       'third_party/FidelityFX/sdk/src/shared/ffx_breadcrumbs_list.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_message.cpp',
        'src/gfx/vkb_mem.c', 'src/gfx/vkb_pfor.c']   # [UIT 0075] texture memory ([UIT 0104] our own suballocator, src/gfx/vkb_suballoc.h)
 GFX_INCLUDES = '-Isrc/gfx -Isrc/gfx/nvn -Isrc/gfx/nvn/include -Isrc/gfx/compat'
 # [UIT 0235] the graphics code compiles without warnings (-Wno-everything, was -w), except the few that are always a bug:
@@ -70,21 +75,38 @@ LIBS += ' -Wl,--stack,67108864'
 # ran smoother). main() still runs: MinGW's WinMainCRTStartup calls it with argc / argv. The helper programs built by
 # --target (probes, tests) stay console programs: their output is read from the console.
 GUI_SUBSYSTEM = '-Wl,--subsystem,windows'
-CFLAGS = '-O2 -march=x86-64-v3 -g -gcodeview -fno-strict-aliasing -D_FILE_OFFSET_BITS=64'
-GAME_CFLAGS = CFLAGS + ' -w -Isrc/runtime'
+# Host/runtime keeps full CodeView types. Generated game C is line tables only: those
+# files are huge, and a full type stream makes the PDB (and the mostly serial type-merge
+# at the link) very large. -gcodeview-ghash writes .debug$H so the link can use GHASH.
+HOST_DEBUG = '-g -gcodeview -gcodeview-ghash'
+GAME_DEBUG = '-gline-tables-only -gcodeview -gcodeview-ghash'
+CFLAGS = f'-O2 -march=x86-64-v3 {HOST_DEBUG} -fno-strict-aliasing -D_FILE_OFFSET_BITS=64'
+
+
+def with_game_debug(cflags):
+    """Line-table CodeView for generated game C (and the same ghash hashes as the host)."""
+    return cflags.replace(HOST_DEBUG, GAME_DEBUG) + ' -w -Isrc/runtime'
+
+
+GAME_CFLAGS = with_game_debug(CFLAGS)
 
 
 def speed_flags(a):
     """[UIT 0019] --opt / --lto / --pgo: added to every compile (and the link); the huge -O0 game files stay as they
     are (no LTO, no instrumentation: their -O0 is about compile time, see below)."""
     global CFLAGS, GAME_CFLAGS, GAME_O0_FLAGS, LINK_EXTRA
-    GAME_O0_FLAGS = GAME_CFLAGS.replace('-O2', '-O0') + O0_OUTLINE
+    GAME_O0_FLAGS = with_game_debug(CFLAGS).replace('-O2', '-O0') + O0_OUTLINE
     extra, link = [], []
     if a.opt == 'O3':
         CFLAGS = CFLAGS.replace('-O2', '-O3')
     if a.lto == 'thin':
+        # The Windows build invokes MinGW ld.lld (clang -fuse-ld=lld, -m i386pep), not lld-link.
+        # GNU-style flags are the ones that driver accepts; it rewrites them for the COFF linker
+        # (--thinlto-jobs=N -> /opt:lldltojobs=N, --thinlto-cache-dir= -> /lldltocache:).
         extra.append('-flto=thin')
-        link += ['-flto=thin', '-Wl,--thinlto-cache-dir=build/lto-cache', '-Wl,--thinlto-cache-policy=cache_size_bytes=16g',
+        link += ['-flto=thin',
+                 '-Wl,--thinlto-cache-dir=build/lto-cache',
+                 '-Wl,--thinlto-cache-policy=cache_size_bytes=16g:prune_after=336h:prune_interval=24h',
                  '-Wl,--thinlto-jobs=$ltojobs', f'-O{a.opt[1]}']
     if a.pgo == 'gen':
         extra += ['-fprofile-generate', '-DUIT_PGO_GEN']
@@ -97,7 +119,7 @@ def speed_flags(a):
         extra += [f'-fprofile-use={pathlib.Path(a.profile).as_posix()}', '-Wno-profile-instr-unprofiled',
                   '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-missing', '-Wno-backend-plugin']
     CFLAGS = ' '.join([CFLAGS] + extra)
-    GAME_CFLAGS = CFLAGS + ' -w -Isrc/runtime'
+    GAME_CFLAGS = with_game_debug(CFLAGS)
     LINK_EXTRA = ' '.join(link)
     if a.opt != 'O2' or a.lto != 'off' or a.pgo != 'off':
         print(f'speed options: {a.opt}, LTO {a.lto}, PGO {a.pgo}' + (f' ({a.profile})' if a.pgo == 'use' else ''), flush=True)
@@ -170,6 +192,14 @@ def version_files(build):
     v, commit = version.current()
     n = ','.join(str(x) for x in version.numbers(v))
     write_if_changed(build / 'version.h', f'#define ULTRS_VERSION "{v}"\n#define ULTRS_COMMIT "{commit}"\n')
+    try:   # [UIT 0511] the defaults the settings file does not hold (src/host/boot.c)
+        import uit_defaults
+        text = uit_defaults.header(uit_defaults.implied(), uit_defaults.fixed().keys())   # [UIT 0513] and the fixed ones
+    except (ImportError, OSError) as e:
+        print(f'warning: launcher/settings.ini defaults not read ({e}): the game gets none', flush=True)
+        text = ('static const char *const uit_default_env[][2] = {\n    {0, 0}\n};\n'
+                'static const char *const uit_fixed_keys[] = {\n    0\n};\n')
+    write_if_changed(build / 'uit_defaults.h', text)
     write_if_changed(build / 'uit.rc', f'''1 ICON "assets/uit.ico"
 1 VERSIONINFO
 FILEVERSION {n}
@@ -219,6 +249,8 @@ def main():
     gen = ROOT / a.generated
     build = ROOT / 'build'
     build.mkdir(exist_ok=True)
+    if a.lto == 'thin':
+        (build / 'lto-cache').mkdir(exist_ok=True)   # under build/: the updater never replaces this folder
     lines = [
         'builddir = build',   # ninja's own state (.ninja_log, .ninja_deps) in build/, not beside the sources
         f'cflags = {CFLAGS} -Wall -Wno-unused-function -Werror=infinite-recursion -Ibuild',   # build/version.h (the game's code: not, so a new version rebuilds nothing of it)
@@ -253,8 +285,12 @@ def main():
            '  pool = o0try'] if a.o0_try > 0 else []),
         'rule rc',   # ([UIT 0370] the split rule goes in here when a file needs it: split_rule)
         '  command = llvm-windres --target=pe-x86-64 -I . $in -o $out',
+        # --threads matches the CPU mask. -Xlink,-debug:ghash is how MinGW ld.lld
+        # takes /DEBUG:GHASH (faster PDB type merging); --pdb already turns debug on.
         'rule link',
-        f'  command = clang -fuse-ld=lld -g {LINK_EXTRA + " " if LINK_EXTRA else ""}-Wl,--pdb=$pdb -o $out @$out.rsp {LIBS} $subsystem',
+        f'  command = clang -fuse-ld=lld -g {LINK_EXTRA + " " if LINK_EXTRA else ""}'
+        '-Wl,--threads=$ltojobs -Wl,-Xlink,-debug:ghash -Wl,--pdb=$pdb '
+        f'-o $out @$out.rsp {LIBS} $subsystem',
         '  rspfile = $out.rsp',
         '  rspfile_content = $in',
         '',
@@ -281,6 +317,12 @@ def main():
             cxx = src.endswith('.cpp')
             obj = f'build/obj/{src.rsplit(".", 1)[0].replace("/", "_")}.o'
             lines.append(f'build {obj}: {"gfxcxx" if cxx else "gfxcc"} {src}')
+            if src == 'src/vk/vk_fsr3.cpp' or src.startswith('third_party/FidelityFX/'):
+                # [UIT 0487] the SDK's own include layout; ffx_compat.h force-included so AMD's sources build with clang
+                # unchanged; -w: AMD's code is not ours to fix
+                ffx = 'third_party/FidelityFX'
+                lines.append(f'  gfxflags = {CFLAGS} -w -I{ffx}/stdshim {GFX_INCLUDES} -Isrc/vk -include {ffx}/ffx_compat.h -I{ffx}/sdk/include '
+                             f'-I{ffx}/sdk/src/shared -I{ffx}/sdk/src/backends/shared -I{ffx}/spirv -I{ffx}')
             if src == 'src/host/window_sdl.c':
                 lines.append(f'  gfxflags = {CFLAGS} {GFX_WARN} {GFX_INCLUDES} -Ibuild')   # build/uit_icon.h
             if src == 'src/vk/dlss_sl.c':
@@ -529,7 +571,7 @@ def write_atomic(path, text):
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    fsutil.replace_retry(tmp, path)
 
 
 def damaged_sources(build, sources):

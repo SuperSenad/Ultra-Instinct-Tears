@@ -61,6 +61,62 @@ VREG_USE = re.compile(r'c->v\[|\bV(?:S|SF|Q|W|REG|HI)\d*\(|\b(?:fp|sv|sl|simd)_\
 SPLIT_MARK = '/* [UIT 0370] fast part of a split function: optimized (tools/build_game.py) */'   # = gen.py's
 
 
+# [UIT 0527] TOTK_LIFT_LOOP_ADDR=1 (launcher: Performance > CPU+ > Lighter loop barriers): a loop whose lines make no call
+# gets no memory clobber at its header; each guest address computed inside it (`uint64_t ea = ...;`, the only form the
+# lifter writes for a guest load or store other than literal loads from read-only code and the atomics, which the
+# compiler never moves out of a loop) goes through an empty volatile asm instead, so the compiler cannot prove the
+# address is the same on every pass and loads (and stores) it again each time, as the Switch does. The registers it
+# keeps in PC registers or C locals then stay there across the loop instead of being written to the Cpu struct and
+# read back on every pass. A loop with any call (a lifted function ThinLTO may inline, whose loads would carry no such
+# asm), DC ZVA's memset, inline asm, a return, L_dispatch or a switch keeps the memory clobber at its header, and so
+# does a header that any such loop shares. Why every cycle stays covered: each cycle has a backward goto s -> t with
+# t <= x <= s for each of its lines x (the first jump back at or below x on the way round from x), so every line of a
+# cycle lies in the range of one of its own back edges; that range is either call-free (its addresses are opaque) or
+# its header t, which is on the cycle, keeps the clobber. tools/tests/test_lift_restrict.py (spin waits, the edits)
+# and tools/tests/test_lift_loop_addr.py (random programs against the clobber-only code) test it.
+LOOP_ADDR = os.environ.get('TOTK_LIFT_LOOP_ADDR', '') == '1'
+OPAQUE = '__asm__ volatile("" : "+r"(ea));'
+EA_DECL = re.compile(r'(\buint64_t ea = [^;{}]*;)')
+CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
+C_WORDS = {'if', 'else', 'switch', 'case', 'while', 'for', 'do', 'return', 'sizeof', 'goto', 'default', 'break'}
+
+
+def _safe_names():
+    """the runtime headers' inline helpers and macros (regcache.SAFE without the host functions it allows)"""
+    try:
+        import regcache
+    except ImportError:
+        return set()
+    return set(regcache._safe_names()) - set(getattr(regcache, 'HOST_SAFE', ()))
+
+
+_SAFE = None
+
+
+def _call_free(l):
+    """True if line l makes no call: only the runtime headers' inline helpers and macros, no asm, return, switch"""
+    global _SAFE
+    if _SAFE is None:
+        _SAFE = _safe_names() - {'memset', 'memcpy', 'memmove'}
+    if '__asm__' in l or re.search(r'\breturn\b|\bswitch\b|L_dispatch', l):
+        return False
+    return all(n in _SAFE or n in C_WORDS for n in CALL.findall(l))
+
+
+MEM = re.compile(r'\b(LD|ST)(8|16|32|64|128)\(')
+
+
+def _loop_access(l):
+    """[UIT 0527] a line of a call-free loop that computes a guest address: its loads and stores through volatile
+    (LDV / STV: the compiler keeps their addressing, but neither moves them out of the loop nor drops them) when they
+    are all plain LD / ST of ea, else the address made opaque (the helpers that take ea, e.g. sl_ldm)"""
+    if not re.search(r'\bsl_\w+\(', l):
+        STATS['loop_addr_volatile'] += len(MEM.findall(l))
+        return MEM.sub(lambda m: f'{m.group(1)}V{m.group(2)}(', l)
+    STATS['loop_addr_opaque'] += len(EA_DECL.findall(l))
+    return EA_DECL.sub(lambda m: m.group(1) + ' ' + OPAQUE, l)
+
+
 def loop_barriers(lines):
     """[UIT 0190] A memory clobber at every loop header: L_dispatch and each label that a goto at or after it jumps
     to (the lines are in address order). [UIT 0192] and right before each tail call: a cycle of tail calls is the
@@ -85,8 +141,29 @@ def loop_barriers(lines):
         for t in GOTO.findall(l):
             if t in at and at[t] <= i:
                 back.add(t)
+    keep, opaque = set(back), set()
+    if LOOP_ADDR:   # [UIT 0527]
+        edges = {}
+        for i, l in enumerate(lines):
+            for t in GOTO.findall(l):
+                if t in at and at[t] <= i and t != 'L_dispatch':
+                    edges.setdefault(t, []).append(i)
+        free = set()
+        for t, srcs in edges.items():
+            ok_t = True
+            for s in srcs:
+                rng = range(at[t] + 1, s + 1)
+                if all(_call_free(lines[k]) for k in rng):
+                    opaque.update(rng)
+                else:
+                    ok_t = False
+            if ok_t and not split:
+                free.add(t)
+        keep = back - free
     out = []
     for i, l in enumerate(lines):
+        if i in opaque and EA_DECL.search(l):
+            l = _loop_access(l)
         if ENTRY_BARRIER and DEF.match(l) and l.rstrip().endswith('{'):
             out.append(l)
             out.append(f'    {BARRIER}   /* [UIT 0190] guest memory is read again in each loop (restrict.py) */')
@@ -99,8 +176,11 @@ def loop_barriers(lines):
         out.append(l)
         m = LABEL.match(l)
         if m and m.group(1).rstrip(':;') in back:
-            out.append(f'    {BARRIER}')
-            STATS['loop_barriers'] += 1
+            if m.group(1).rstrip(':;') in keep:
+                out.append(f'    {BARRIER}')
+                STATS['loop_barriers'] += 1
+            else:
+                STATS['loop_addr_headers'] += 1   # [UIT 0527] a call-free loop: its addresses are opaque instead
     return out
 
 
@@ -119,7 +199,7 @@ def apply(lines, hle_stub=False, loops=None):
         lines = loop_barriers(lines)
     if not ON:
         return lines
-    if not ALL and not any(l.strip() == BARRIER or 'rc_' in l or VREG_USE.search(l) for l in lines):
+    if not ALL and not any(l.strip() == BARRIER or OPAQUE in l or 'rc_' in l or VREG_USE.search(l) for l in lines):
         # [UIT 0192] only where it pays: a function with a loop or the register cache. In a small straight-line function
         # restrict gains nothing and makes the compiler keep more values in callee-saved registers (a push / pop of
         # up to 7 around the cold FN_ENTER check), which made a call-heavy kernel 6% slower (tools/tests/bench_lift.py)

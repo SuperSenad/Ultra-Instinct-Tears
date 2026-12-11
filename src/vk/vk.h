@@ -69,6 +69,7 @@ typedef struct {
     VkPhysicalDeviceDescriptorBufferPropertiesEXT db;   // VK_EXT_descriptor_buffer: descriptor sizes, alignment, ranges
     int has_aniso;           // [UIT 0066] the samplerAnisotropy feature (enabled when supported)
     int has_wide_lines;      // [UIT 0203] the wideLines feature (enabled when supported); range: props.limits.lineWidthRange
+    int has_pos_store;       // [UIT 0473] bufferDeviceAddress + vertexPipelineStoresAndAtomics (TOTK_DLSS_DRAW_MV)
     int has_pv_last;         // [UIT 0205] VK_EXT_provoking_vertex provokingVertexLast (enabled when supported)
     int has_checkpoints;     // TOTK_VK_CHECKPOINTS=1: VK_NV_device_diagnostic_checkpoints (where a lost device stopped)
     // [UIT 0075] the loader entry (src/gfx/vkb_mem.c loads the budget query with it) and VK_EXT_memory_budget (enabled when the GPU
@@ -76,6 +77,9 @@ typedef struct {
     // [UIT native] TOTK_VK_MEMLOG's [memory] log line; set when the GPU is picked, enabled with the device)
     PFN_vkGetInstanceProcAddr gipa;
     int has_memory_budget;
+    int has_colorspace;      // [UIT 0492] VK_EXT_swapchain_colorspace enabled (TOTK_HDR=1 only): HDR10 surface formats
+    int has_hdr_metadata;    // [UIT 0492] VK_EXT_hdr_metadata enabled (TOTK_HDR=1 with the above)
+    int latency;             // [UIT 0490] TOTK_REFLEX in use: 0 none, 1 NVIDIA Reflex, 2 AMD Anti-Lag 2 (latency.c)
     // [UIT 0123] VK_EXT_depth_bias_control with floatRepresentation: depth bias given in depth units (r = 1), so the
     // guest's D16 / D24 bias keeps its size on the float depth buffers that stand for them (src/gfx/vkb_draw.c)
     int has_depth_bias_float;

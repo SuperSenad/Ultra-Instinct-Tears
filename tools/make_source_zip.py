@@ -11,6 +11,7 @@ the release; the launcher's updater checks the download against it.
 only) and make nothing when they fail.
 [UIT 0433] --setup: also make UltraInstinctTears-Setup.exe (tools/build_installer.py: the Windows launcher with this
 package inside), the file a new player downloads. --cxx / --rc / --sdl go to tools/build_launcher.py (a cross build).
+[UIT 0541] --setup also makes UltraInstinctTears-v<version>-Windows-x64.zip (tools/make_rl_zip.py), the file RecompLauncher installs.
 """
 import argparse
 import hashlib
@@ -46,6 +47,8 @@ def main():
             print(f'{a.notes}: warning: {w}')
         if errors:
             sys.exit('\n'.join(f'{a.notes}: error: {e}' for e in errors) + '\nmake_source_zip: fix the release notes first (RELEASING.md)')
+    if a.setup and a.sdl:   # [UIT 0542] release builds use the builder's SDL3 (see RELEASING.md)
+        sys.exit('make_source_zip: --sdl is not for release packages: the release launcher uses the builder\'s SDL3. Leave --sdl out.')
     a.version = a.version or version.release() or '0.0.0-fps'
     if git('status', '--porcelain', '--untracked-files=no'):
         sys.exit('make_source_zip: the working tree has changes: commit them first')
@@ -69,6 +72,8 @@ def main():
     if a.setup:   # [UIT 0433]
         import build_installer
         build_installer.make(out, out.parent, cxx=a.cxx, rc=a.rc, sdl=a.sdl)
+        import make_rl_zip   # [UIT 0541] RecompLauncher's file: the same Windows launcher (before the package was appended), the package, recomplauncher.json
+        make_rl_zip.make(out, ROOT / 'build' / 'launcher' / 'setup-launcher.exe', out.parent)
 
 
 if __name__ == '__main__':

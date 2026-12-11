@@ -4,6 +4,7 @@
 # Linux launcher:  python3 tools/test_launcher.py build/launcher/ultrainstincttears-launcher
 # Needs no game files; the folder gets empty stand-ins for UltraInstinctTears.exe and the DLSS DLLs.
 import os, subprocess, sys, tempfile
+os.environ.pop('RECOMPLAUNCHER', None)   # [UIT 0541] set by RecompLauncher for its programs: it turns the update dialogs off, which these tests drive
 
 USER_CFG = """# Ultra Instinct Tears settings (edited by hand)
 TOTK_UPSCALER=dlss
@@ -33,6 +34,14 @@ CASES = [
     ("no cfg file", True, None, "press:recommend;ok;check:TOTK_FPS=60;check:TOTK_FULLSCREEN=1;press:reset;ok;check:TOTK_FPS=-;each;reload", None),
     ("empty cfg", False, "", "each;press:recommend;ok;save;reload;press:reset;ok", None),
     ("CRLF cfg", True, USER_CFG.replace("\n", "\r\n"), "press:recommend;ok;check:TOTK_VK_ROBUST=-;check:TOTK_FPS=60", ["# shaders"]),
+    # [UIT 0540] a 1.1.0 settings file after the 1.2.0 layout: settings that moved tab, section or group keep their saved
+    # values through a visit to each new place, a save and a reload (keys, values and defaults did not change)
+    ("1.1.0 cfg after the reorg", True, "TOTK_DRS=1\nTOTK_PRESENT_MODE=immediate\nTOTK_VK_RECORD_THREADS=2\nTOTK_BENCH_SECONDS=30\n"
+     "TOTK_LAUNCHER_UPDATE_REPO=SuperSenad/Ultra-Instinct-Tears\nTOTK_PROF_GAME=1\nTOTK_BC7=0\nTOTK_LANG=de\n",
+     "jump:TOTK_DRS;jump:TOTK_PRESENT_MODE;jump:TOTK_VK_RECORD_THREADS;jump:TOTK_BENCH_SECONDS;jump:TOTK_LAUNCHER_UPDATE_REPO;"
+     "jump:TOTK_PROF_GAME;jump:TOTK_BC7;jump:TOTK_LANG;save;reload;check:TOTK_DRS=1;check:TOTK_PRESENT_MODE=immediate;"
+     "check:TOTK_VK_RECORD_THREADS=2;check:TOTK_BENCH_SECONDS=30;check:TOTK_LAUNCHER_UPDATE_REPO=SuperSenad/Ultra-Instinct-Tears;"
+     "check:TOTK_PROF_GAME=1;check:TOTK_BC7=0;check:TOTK_LANG=de", None),
     ("other tabs", True, USER_CFG, "tab:1;down:3;accept;tab:2;accept;tab:0;press:recommend;cancel;press:reset;cancel", None),
     # the settings file from before the rename (ultratears.cfg): copied to the new name, the old one left as it was
     ("old cfg name", True, USER_CFG, "check:TOTK_FPS=60;check:TOTK_VK_ROBUST=1;press:recommend;ok;check:TOTK_VK_ROBUST=-", ["# shaders"]),
@@ -54,21 +63,20 @@ CASES = [
     ("bind pad cancel", True, USER_CFG, "padtype:ps;bind:TOTK_PAD_L;presskey:Escape;check:TOTK_PAD_L=-;bind:TOTK_PAD_L;presspad:leftshoulder;check:TOTK_PAD_L=-", None),
     ("bind reset group", True, USER_CFG, "bind:TOTK_PAD_A;presspad:south;bind:TOTK_PAD_DUP;presspad:dpdown;check:TOTK_PAD_DDOWN=dpup;"
      "jump:TOTK_PAD_DRIGHT;down;accept;ok;check:TOTK_PAD_A=-;check:TOTK_PAD_B=-;check:TOTK_PAD_DUP=-;check:TOTK_PAD_DDOWN=-;check:TOTK_FPS=60", ["# shaders"]),
-    # Performance > Stutter (the old Stutter tab) and the shadow-verify diagnostic in Advanced
-    ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:0", ["# shaders"]),
+    # Performance > Shaders / Textures (the old Stutter tab) and the shadow-verify diagnostic in Advanced
+    ("stutter section", True, USER_CFG, "jump:TOTK_SHADER_PREWARM;reset;check:TOTK_SHADER_PREWARM=-;tab:2;end;back;back;tab:4;tab:5;tab:6;tab:0", ["# shaders"]),
     ("shadow verify", True, USER_CFG, "jump:TOTK_VK_SHADOW_VERIFY;accept;check:TOTK_VK_SHADOW_VERIFY=60;jump:TOTK_VK_SHADOW_VERIFY_MIB;reset;check:TOTK_VK_SHADOW_VERIFY_MIB=-", None),
-    ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_POOL_FASTPATH;check:TOTK_VK_POOL_FASTPATH=-;accept;check:TOTK_VK_POOL_FASTPATH=0;accept;check:TOTK_VK_POOL_FASTPATH=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=1", None),
-    ("async submit", True, USER_CFG, "jump:TOTK_VK_ASYNC_SUBMIT;check:TOTK_VK_ASYNC_SUBMIT=-;accept;check:TOTK_VK_ASYNC_SUBMIT=0;"
-     "accept;check:TOTK_VK_ASYNC_SUBMIT=-", None),
-    ("thread mmcss", True, USER_CFG, "jump:TOTK_THREAD_MMCSS;check:TOTK_THREAD_MMCSS=-;accept;check:TOTK_THREAD_MMCSS=1;accept;check:TOTK_THREAD_MMCSS=-", None),   # [UIT native-1031]
-    ("copy token async", True, USER_CFG, "jump:TOTK_COPY_TOKEN_ASYNC;check:TOTK_COPY_TOKEN_ASYNC=-;accept;check:TOTK_COPY_TOKEN_ASYNC=1;accept;check:TOTK_COPY_TOKEN_ASYNC=-", None),   # [UIT native-1031]
+    ("cpu experiments", True, USER_CFG, "jump:TOTK_VK_BARRIER_MERGE;check:TOTK_VK_BARRIER_MERGE=-;accept;check:TOTK_VK_BARRIER_MERGE=0;accept;check:TOTK_VK_BARRIER_MERGE=-;jump:TOTK_VK_PCORES;accept;check:TOTK_VK_PCORES=0;accept;check:TOTK_VK_PCORES=-", None),   # [UIT 0511] on by default
+    ("frame ahead", True, USER_CFG, "jump:TOTK_FRAME_AHEAD;check:TOTK_FRAME_AHEAD=-;accept;check:TOTK_FRAME_AHEAD=0;"
+     "accept;check:TOTK_FRAME_AHEAD=-", None),
+    ("thread mmcss", True, USER_CFG, "jump:TOTK_THREAD_MMCSS;check:TOTK_THREAD_MMCSS=-;accept;check:TOTK_THREAD_MMCSS=0;accept;check:TOTK_THREAD_MMCSS=-", None),   # [UIT native-1031, 0511: on by default]
     ("memory log", True, USER_CFG, "jump:TOTK_VK_MEMLOG;check:TOTK_VK_MEMLOG=-;accept;check:TOTK_VK_MEMLOG=1;accept;check:TOTK_VK_MEMLOG=-", None),   # [UIT native-1031]
     ("shader early", True, USER_CFG, "jump:TOTK_SHADER_EARLY;check:TOTK_SHADER_EARLY=-;accept;check:TOTK_SHADER_EARLY=1;accept;check:TOTK_SHADER_EARLY=-", None),   # [UIT native-1031]
-    ("shader bin bg", True, USER_CFG, "jump:TOTK_SHADER_BINARY_CACHE;check:TOTK_SHADER_BINARY_CACHE=-;jump:TOTK_SHADER_BIN_BG;check:TOTK_SHADER_BIN_BG=-;accept;check:TOTK_SHADER_BIN_BG=0;accept;check:TOTK_SHADER_BIN_BG=-", None),   # [UIT native-1031]
+    ("shader bin bg", True, USER_CFG, "jump:TOTK_SHADER_BINARY_CACHE;check:TOTK_SHADER_BINARY_CACHE=-;jump:TOTK_SHADER_WARM_YIELD;check:TOTK_SHADER_WARM_YIELD=-;accept;check:TOTK_SHADER_WARM_YIELD=0;accept;check:TOTK_SHADER_WARM_YIELD=-", None),   # [UIT native-1031]
     ("dlss mv probe", True, USER_CFG, "jump:TOTK_DLSS_MV_PROBE;check:TOTK_DLSS_MV_PROBE=-;accept;check:TOTK_DLSS_MV_PROBE=1;"
      "accept;check:TOTK_DLSS_MV_PROBE=-;check:TOTK_DLSS_DEBUG_MV=-;check:TOTK_UPSCALER=dlss", None),
     # 0065-0069: menu background fix (on by default), output resolution / aspect, filtering, present, frame step
-    ("menu bg fix", True, USER_CFG, "jump:TOTK_MENU_BG_FIX;check:TOTK_MENU_BG_FIX=-;accept;check:TOTK_MENU_BG_FIX=0;accept;check:TOTK_MENU_BG_FIX=-", None),
+    ("texture streaming", True, USER_CFG, "jump:TOTK_TEX_ASYNC;check:TOTK_TEX_ASYNC=-;accept;check:TOTK_TEX_ASYNC=0;accept;check:TOTK_TEX_ASYNC=-", None),
     ("output res", True, USER_CFG, "jump:TOTK_OUTPUT_RES;check:TOTK_OUTPUT_RES=-;accept;check:TOTK_OUTPUT_RES=display;accept;check:TOTK_OUTPUT_RES=1440p;reset;check:TOTK_OUTPUT_RES=-", None),
     ("aspect", True, USER_CFG, "jump:TOTK_ASPECT;accept;check:TOTK_ASPECT=21x9;jump:TOTK_ASPECT_HUD;accept;check:TOTK_ASPECT_HUD=center", None),
     ("aniso present", True, USER_CFG, "jump:TOTK_ANISO;accept;check:TOTK_ANISO=2;jump:TOTK_PRESENT_MODE;accept;check:TOTK_PRESENT_MODE=mailbox;"
@@ -77,14 +85,13 @@ CASES = [
     # [UIT 0070] Graphics > Detail and pop-in: greyed out (accept does nothing) unless data/generated/lift-features.ini
     # says the build-time scan found that code; Game's own FXAA and the shadow-size check work in any build
     ("lift none", True, USER_CFG, "jump:TOTK_QUALITY_REDUCTION;accept;check:TOTK_QUALITY_REDUCTION=-;jump:TOTK_LOD_IMPROVE;accept;"
-     "check:TOTK_LOD_IMPROVE=-;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=-;jump:TOTK_GAME_FXAA;accept;check:TOTK_GAME_FXAA=off;"
-     "jump:TOTK_LIFT_PROBE;check:TOTK_LIFT_PROBE=-;accept;check:TOTK_LIFT_PROBE=0;each", None),
+     "check:TOTK_LOD_IMPROVE=-;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=-;jump:TOTK_GAME_FXAA;accept;check:TOTK_GAME_FXAA=off;each", None),
     ("lift found", True, USER_CFG, "jump:TOTK_QUALITY_REDUCTION;accept;check:TOTK_QUALITY_REDUCTION=off;jump:TOTK_LOD_IMPROVE;accept;"
      "check:TOTK_LOD_IMPROVE=1;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=512;reset;check:TOTK_SHADOW_RES=-;each", None),
     ("lift some", True, USER_CFG, "jump:TOTK_QUALITY_REDUCTION;accept;check:TOTK_QUALITY_REDUCTION=off;jump:TOTK_LOD_IMPROVE;accept;"
      "check:TOTK_LOD_IMPROVE=-;jump:TOTK_SHADOW_RES;accept;check:TOTK_SHADOW_RES=-", None),
     ("hitch options", True, USER_CFG, "jump:TOTK_SHADER_BINARY_CACHE;check:TOTK_SHADER_BINARY_CACHE=-;accept;check:TOTK_SHADER_BINARY_CACHE=1;accept;check:TOTK_SHADER_BINARY_CACHE=-;jump:TOTK_VK_PRESYNC_SUBS;check:TOTK_VK_PRESYNC_SUBS=-", None),
-    ("merge3", True, USER_CFG, "jump:TOTK_VK_WB_MERGE3;check:TOTK_VK_WB_MERGE3=-;accept;check:TOTK_VK_WB_MERGE3=0;reset;check:TOTK_VK_WB_MERGE3=-", None),
+    ("async shaders reset", True, USER_CFG, "jump:TOTK_SHADER_ASYNC;check:TOTK_SHADER_ASYNC=-;accept;check:TOTK_SHADER_ASYNC=0;reset;check:TOTK_SHADER_ASYNC=-", None),
     # About > Install update / Report a problem: the real tools/update.py and report.py, a stand-in tools/setup.py
     ("update none", True, USER_CFG, "press:update;waittask;title:No update package found;cancel;title:", None),
     ("update install", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;bodyhas:It takes longer.;bodyhas:put back either way;ok;waittask;title:Update installed;ok;check:TOTK_FPS=60", None),
@@ -112,11 +119,15 @@ CASES = [
     # differs from what the game was built with (data/built-settings.txt) and clears when set back; Play asks; About >
     # Rebuild the game runs the real tools/update.py rebuild (a stand-in tools/setup.py) on the update screen
     ("rebuild notice", True, USER_CFG, "checkrebuild:0;checknotice:0;jump:TOTK_LIFT_SPLIT_HUGE;accept;check:TOTK_LIFT_SPLIT_HUGE=0;"
-     "checkrebuild:1;checknotice:1;checkflash:This change needs the game to be rebuilt;jump:TOTK_LIFT_ZSTD;accept;check:TOTK_LIFT_ZSTD=0;"
-     "checkrebuild:2;gamerunning:1;checknotice:0;gamerunning:0;checknotice:1;accept;check:TOTK_LIFT_ZSTD=-;checkrebuild:1;"
-     "jump:TOTK_LIFT_SPLIT_HUGE;accept;check:TOTK_LIFT_SPLIT_HUGE=-;checkrebuild:0;checknotice:0;checkflash:no rebuild needed;"
-     "jump:TOTK_FPS;reset;checkrebuild:0;jump:TOTK_SETUP_O0_TRY;accept;checkrebuild:1;save;reload;checkrebuild:1;"
+     "checkrebuild:1;checknotice:1;checkflash:This change needs the game to be rebuilt;gamerunning:1;checknotice:0;gamerunning:0;"
+     "checknotice:1;accept;check:TOTK_LIFT_SPLIT_HUGE=-;checkrebuild:0;checknotice:0;checkflash:no rebuild needed;"
+     "jump:TOTK_FPS;reset;checkrebuild:0;jump:TOTK_LIFT_SPLIT_HUGE;accept;checkrebuild:1;save;reload;checkrebuild:1;"
      "press:reset;ok;checkrebuild:0;checknotice:0", ["# shaders"]),
+    # [UIT 0513] an older settings file with lines for settings the launcher no longer shows (launcher/fixed-settings.ini):
+    # it opens, edits and saves as usual and keeps those lines as they were (the game and setup ignore them)
+    ("fixed settings kept", True, USER_CFG + "TOTK_LIFT_REGCACHE=0\nTOTK_UNCAPPED=1\nTOTK_VK_POOL_FASTPATH=0\n",
+     "jump:TOTK_FPS;reset;check:TOTK_FPS=-;save;reload;check:TOTK_LIFT_REGCACHE=0;check:TOTK_UNCAPPED=1;check:TOTK_VK_POOL_FASTPATH=0;"
+     "checkrebuild:0;checknotice:0", None),
     ("rebuild hand edit", True, USER_CFG + "TOTK_LIFT_SPLIT_HUGE=on\nTOTK_LIFT_ZSTD=1\n", "checkrebuild:0;checknotice:0;"
      "jump:TOTK_LIFT_SPLIT_HUGE;accept;check:TOTK_LIFT_SPLIT_HUGE=0;checkrebuild:1;checknotice:1", None),   # "on" for a flag the build had as 1, ZSTD=1 (not off) for the default: no notice; [UIT 0447] Off is written as 0
     ("rebuild no record", True, USER_CFG, "jump:TOTK_LIFT_SPLIT_HUGE;accept;checkrebuild:0;checknotice:0;checknoflash:rebuilt;"
@@ -132,8 +143,7 @@ CASES = [
      "bodyhas:Your game is back to how it was.;checkrebuild:1;checknotice:1;ok", None),
     ("rebuild play", True, USER_CFG, "jump:TOTK_LIFT_SPLIT_HUGE;accept;press:play;title:Some changes need the game to be rebuilt;"
      "bodyhas:Optimize the big functions with unresolved jumps only takes effect after the game is rebuilt;bodyhas:About > Rebuild the game;"
-     "alt;title:Could not start the game;ok;press:play;title:Could not start the game;ok;jump:TOTK_LIFT_ZSTD;accept;press:play;title:Some changes need the game to be rebuilt;"
-     "bodyhas: and ;bodyhas:only take effect;cancel;title:", None),
+     "alt;title:Could not start the game;ok;press:play;title:Could not start the game;ok", None),
     ("rebuild play now", True, USER_CFG, "jump:TOTK_LIFT_SPLIT_HUGE;accept;press:play;title:Some changes need the game to be rebuilt;"
      "ok;waittask;title:Game rebuilt;cancel;checkrebuild:0;press:play;title:Could not start the game;ok", None),
     ("rebuild play unchanged", True, USER_CFG, "press:play;title:Could not start the game;ok", None),
@@ -157,7 +167,7 @@ CASES = [
     # [UIT 0320] Advanced > Updates and reports > Check for updates when the launcher starts (startupcheck = what the launcher
     # does a few seconds after it opens): a notice only (dot on About, the bottom line), never a dialog, never a download
     ("update start newer", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:1;"
-     "checkflash:Update available: v1.0.0 - About > Install update;nodialog;tab:6;shot:{OUT}/about.png;"
+     "checkflash:Update available: v1.0.0 - About > Install update;nodialog;tab:7;shot:{OUT}/about.png;"
      "press:update;waittask;title:Update available: v1.0.0;cancel;checkbadge:1", None),
     ("update start same", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:0;checknoflash:Update available;nodialog", None),
     ("update start offline", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:0;checknoflash:Update available;nodialog", None),
@@ -173,12 +183,14 @@ CASES = [
     ("update start relaunch", True, USER_CFG, "relaunch;startupcheck;wait:10;checkucheck:off;checkbadge:0", None),
     ("update start prerelease", True, USER_CFG + "TOTK_LAUNCHER_UPDATE_PRERELEASE=1\n", "startupcheck;waitcheck;checkbadge:1;"
      "checkflash:Update available: v1.1.0-rc1", None),
-    ("update start search", True, USER_CFG, "tab:5;search:launcher starts;checkrows:TOTK_LAUNCHER_UPDATE_ON_START,TOTK_LAUNCHER_UPDATE_ONLINE;"
+    ("update start search", True, USER_CFG, "tab:6;search:launcher starts;checkrows:TOTK_LAUNCHER_UPDATE_ON_START,TOTK_LAUNCHER_UPDATE_ONLINE;"
      "jump:TOTK_LAUNCHER_UPDATE_ON_START;accept;check:TOTK_LAUNCHER_UPDATE_ON_START=0;reset;check:TOTK_LAUNCHER_UPDATE_ON_START=-", None),
     ("report", True, USER_CFG + "TOTK_LAUNCHER_REPORT_DIR={OUT}\n", "press:report;waittask;title:Problem report saved;ok", None),
     # [UIT 0149] About > Faster game code (PGO): a stand-in tools/setup.py answers --pgo-guide --pgo-tsv from data/pgo-state.txt
     ("pgo normal", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Profiling version built;ok;check:TOTK_FPS=60", None),
-    ("pgo normal close", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);cancel;title:", None),
+    ("pgo normal close", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
+    # [UIT 0466] three long buttons (step 3 waiting): they wrap to stay inside the dialog
+    ("pgo buttons fit", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     ("pgo profiling", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Fast version built;ok", None),
     ("pgo profiling none", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);alt;waittask;title:Back on the normal build;ok", None),
     ("pgo fast", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;title:", None),
@@ -227,7 +239,7 @@ CASES = [
     ("mods loose file", True, USER_CFG + "TOTK_ROMFS=data/romfs\n",
      "tab:4;drop:{LOOSE};waittask;title:Game file placed;ok;checkmods:Common (LayoutArchive)+,Beta+,Alpha+;"
      "checknew:Common (LayoutArchive)=0;checkplaced:Common (LayoutArchive)=UI/LayoutArchive/Common.Product.110.Nin_NX_NVN.blarc.zs;"
-     "checkplaced:Beta=;pickmod:{PCHTXT};waittask;title:Could not install;ok", None),
+     "checkplaced:Beta=;pickmod:{PCHTXT};waittask;title:Mod installed;ok", None),   # a lone .pchtxt: a code patch mod (built in at the rebuild)
     # Undo in the confirmation: controller (left to Undo, A), then keyboard; the list and load order are as before
     ("mods loose undo", True, USER_CFG + "TOTK_ROMFS=data/romfs\n",
      "tab:4;focusmod:Alpha;accept;checkmods:Beta+,Alpha-;pad;drop:{LOOSE};waittask;title:Game file placed;left;accept;waittask;"
@@ -239,14 +251,14 @@ CASES = [
      "search:tex grace;checkrows:TOTK_TEX_GRACE_MS;search:zzqx;checkrows:-;checkcount:0;search:;checkquery:-;checkcount:0;"
      "tab:1;search:sharpening;checkfocus:TOTK_FSR_SHARPNESS;right;check:TOTK_FSR_SHARPNESS=0.3", None),
     ("search folds", True, USER_CFG,
-     "tab:2;checkopen:performance/Stutter/Textures+=0;search:grace;checkrows:TOTK_TEX_GRACE_MS;checkopen:performance/Stutter/Textures+=0;"
-     "search:;checkopen:performance/Stutter/Textures+=0;checkfocus:group:performance/Stutter/Textures+;"
-     "jump:TOTK_TEX_GRACE_MS;checkopen:performance/Stutter/Textures+=1;search:fps;search:;checkopen:performance/Stutter/Textures+=1;"
+     "tab:2;checkopen:performance/Textures+=0;search:grace;checkrows:TOTK_TEX_GRACE_MS;checkopen:performance/Textures+=0;"
+     "search:;checkopen:performance/Textures+=0;checkfocus:group:performance/Textures+;"
+     "jump:TOTK_TEX_GRACE_MS;checkopen:performance/Textures+=1;search:fps;search:;checkopen:performance/Textures+=1;"
      "checkfocus:TOTK_FPS", None),   # clearing keeps the setting the search landed on
     ("search keyboard", True, USER_CFG,
      "tab:2;key:ctrl+f;checkfocus:search;text:tex grace;checkrows:TOTK_TEX_GRACE_MS;key:Down;checkfocus:TOTK_TEX_GRACE_MS;"
      "key:Up;checkfocus:search;key:Return;checkfocus:TOTK_TEX_GRACE_MS;key:Escape;checkfocus:search;checkquery:tex grace;"
-     "key:Escape;checkquery:-;checkfocus:search;key:Escape;checkfocus:group:performance/Stutter/Textures+;"
+     "key:Escape;checkquery:-;checkfocus:search;key:Escape;checkfocus:group:performance/Textures+;"
      "key:/;checkfocus:search;checkquery:-;text:frame rate;key:ctrl+Backspace;checkquery:frame ;key:Backspace;checkquery:frame;"
      "key:Tab;checktab:3;checkquery:-;key:shift+Tab;checkquery:frame;checkfocus:TOTK_FPS;tab:0;key:/;checktab:2;checkfocus:search", None),
     ("search pad", True, USER_CFG,
@@ -255,7 +267,7 @@ CASES = [
      "padbtn:right;check:TOTK_FPS=120;padbtn:b;checkfocus:search;padbtn:a;checkfocus:osk;padbtn:b;checkfocus:search;"
      "padbtn:b;checkquery:-;padbtn:b;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:3", None),
     ("search other tabs", True, USER_CFG,
-     "tab:1;search:clock;checkrows:-;checkfocus:button:Show 4 matches in Performance;accept;checktab:2;checkquery:clock;"
+     "tab:1;search:clock;checkrows:-;checkfocus:button:Show 3 matches in Performance;accept;checktab:2;checkquery:clock;"
      "checkfocus:TOTK_REALTIME;tab:1;checkquery:clock", None),
     ("mods search", True, USER_CFG,
      "tab:4;checkmods:Beta+,Alpha+;search:beta;checkrows:mod:Beta;focusmod:Beta;moddown;grab;checkmods:Beta+,Alpha+;accept;"
@@ -294,10 +306,22 @@ CASES = [
     # runs (gamerunning:1 makes the launcher behave as while the game runs; nothing is started)
     ("applies tags", True, USER_CFG, "checkapplies:TOTK_FPS=live;checkapplies:TOTK_BG_FPS=live;checkapplies:TOTK_FSR=live;"
      "checkapplies:TOTK_PAD_A=live;checkapplies:TOTK_FREE_CORES=restart;checkapplies:TOTK_DLSS_MODE=restart;checkapplies:exefs=restart;"
-     "checkapplies:TOTK_LIFT_REGCACHE=setup;checkapplies:TOTK_LAUNCHER_PYTHON=launcher;tab:2;search:frame rate in the background;checkrows:TOTK_BG_FPS", None),
+     "checkapplies:TOTK_LIFT_SPLIT_HUGE=setup;checkapplies:TOTK_LAUNCHER_PYTHON=launcher;tab:2;search:frame rate in the background;checkrows:TOTK_BG_FPS", None),
     ("change while the game runs", True, USER_CFG, "gamerunning:1;tab:2;jump:TOTK_FREE_CORES;right;checkflash:Takes effect after restarting the game;"
      "check:TOTK_FREE_CORES=1;jump:TOTK_BG_FPS;right;checkflash:the in-game overlay changes it now;check:TOTK_BG_FPS=60;"
      "play;checkflash:already running;gamerunning:0;jump:TOTK_FREE_CORES;right;checknoflash:restarting", ["# shaders"]),
+    # [UIT 0475] the Saves tab (tab 5). "saves open ..." cases get made-up saves from the save editor's own test program
+    # (tools/tests/test_saveedit.cpp --sample); they are skipped when it is not built (UIT_SAVE_SAMPLE_TOOL, default /tmp/test_saveedit).
+    ("saves empty", True, USER_CFG, "tab:5;checksave:slots=0;checksave:page=0;search:zzz;checkcount:0;tab:0", None),
+    ("saves open edit save", True, USER_CFG, "tab:5;checksave:slots=3;savefocus:slot:0;accept;checksave:page=1;checksave:rupees=1234;savefocus:rupees;right;right;"
+     "checksave:rupees=1236;checksave:dirty=1;savefocus:save;accept;checkflash:Saved;checksave:dirty=0;back;checksave:page=0;tab:0", None),
+    ("saves open leave", True, USER_CFG, "tab:5;savefocus:slot:1;accept;savefocus:rupees;right;checksave:dirty=1;back;title:Leave without saving?;cancel;checksave:page=1;"
+     "back;ok;checksave:page=0;tab:0", None),
+    ("saves open running", True, USER_CFG, "gamerunning:1;tab:5;savefocus:slot:0;accept;title:Close the game first;ok;checksave:page=0;gamerunning:0;tab:0", None),
+    ("saves open items", True, USER_CFG, "tab:5;savefocus:slot:0;accept;savefocus:cat:0;accept;checksave:page=2;savefocus:entry:0;accept;checksave:page=3;savefocus:id;accept;"
+     "checksave:page=4;search:sword;checkquery:sword;search:;checkquery:-;back;checksave:page=3;back;checksave:page=2;back;checksave:page=1;back;checksave:page=0;tab:0", None),
+    ("saves open add remove", True, USER_CFG, "tab:5;savefocus:slot:0;accept;savefocus:cat:4;accept;savefocus:add;accept;checksave:page=4;accept;checksave:page=3;"
+     "savefocus:quantity;right;checksave:dirty=1;back;savefocus:entry:1;accept;savefocus:remove;accept;title:Remove Arrow?;ok;checksave:page=2;back;back;ok;tab:0", None),
 ]
 OLD_CFG = "ultratears.cfg"
 
@@ -362,6 +386,30 @@ def mods_setup(name, d):
         return p
     return ph, check   # the name before the rename to Ultra Instinct Tears
 
+def saves_check(d, name, tool):
+    """[UIT 0475] after a Saves case: the edited file differs from a fresh sample only where the edit was, and a backup exists."""
+    import struct, glob, shutil
+    slot = lambda root, n: os.path.join(root, "userdata", "save", "0123456789abcdef0123456789abcdef", "slot_0%d" % n, "progress.sav")
+    ref = tempfile.mkdtemp(prefix="ut-sample-")
+    subprocess.run([tool, "--sample", os.path.join(ref, "userdata")], check=True)
+    p = []
+    for n in (0, 1, 2):
+        a, b = open(slot(d, n), "rb").read(), open(slot(ref, n), "rb").read()
+        diff = sum(1 for i in range(min(len(a), len(b))) if a[i] != b[i]) + abs(len(a) - len(b))
+        want = 0
+        if name == "saves open edit save" and n == 0:
+            want = (1, 4)
+        elif name == "saves open add remove" and n == 0:
+            want = 0
+        lo, hi = (want, want) if isinstance(want, int) else want
+        if not lo <= diff <= hi:
+            p.append("slot %d: %d bytes changed (expected %s)" % (n, diff, want))
+    bk = glob.glob(os.path.join(d, "backups", "save-editor", "*"))
+    if (name == "saves open edit save") != bool(bk):
+        p.append("backup " + ("missing" if name == "saves open edit save" else "unexpected") + " in backups/save-editor")
+    shutil.rmtree(ref, ignore_errors=True)
+    return p
+
 def helper_setup(name, d):
     """For the update/report cases: copies the helpers in, makes a package zip. Returns (placeholders, check)."""
     import shutil, zipfile
@@ -376,7 +424,7 @@ def helper_setup(name, d):
     ph = {"OUT": os.path.join(os.path.dirname(d), "out"), "PKG": ""}
     os.makedirs(ph["OUT"])
     if name.startswith("pgo"):   # [UIT 0149]
-        state = {"pgo normal": "normal 0", "pgo normal close": "normal 0", "pgo profiling": "profiling 2",
+        state = {"pgo normal": "normal 0", "pgo normal close": "normal 0", "pgo buttons fit": "normal 2", "pgo profiling": "profiling 2",
                  "pgo profiling none": "profiling 0", "pgo fast": "fast 1", "pgo fail": "normal 0"}[name]
         open(os.path.join(d, "data", "pgo-state.txt"), "w").write(state)
         open(os.path.join(d, "tools", "setup.py"), "w").write(
@@ -562,6 +610,13 @@ def main():
                 "build=277178b7dba1b6d4\nquality=1\nquality_note=0x1\nfxaa=1\nfxaa_note=0x2\n" +
                 ("lod=1\nlod_note=0x3\nshadow=1\nshadow_note=0x4 (confirmed in game)\nshadow_probes=0\n" if name == "lift found" else
                  "lod=0\nlod_note=build id differs\nshadow=0\nshadow_note=3 candidates\nshadow_probes=3\n"))
+        if name.startswith("saves open"):   # [UIT 0475]
+            tool = os.environ.get("UIT_SAVE_SAMPLE_TOOL", "/tmp/test_saveedit")
+            if not os.path.exists(tool):
+                print("skip  " + name + " (no " + tool + ")")
+                continue
+            subprocess.run([tool, "--sample", os.path.join(d, "userdata")], check=True)
+            check = lambda d=d, name=name, tool=tool: saves_check(d, name, tool)
         if name.startswith("save backups"):
             os.makedirs(os.path.join(d, "userdata", "save", "0001"))
             os.makedirs(os.path.join(d, "userdata", "temp"))

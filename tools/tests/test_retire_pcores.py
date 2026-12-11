@@ -150,8 +150,7 @@ if base:
 for m in wiring(back):
     check(False, 'wiring: ' + m)
 ini = (ROOT / 'launcher/settings.ini').read_text()
-check('[TOTK_VK_RETIRE_PCORES]' in ini and '(Full path: Performance > CPU+ > ' in ini.split('[TOTK_VK_RETIRE_PCORES]')[1].split('\n[')[0],
-      'launcher key with full path')
+check('TOTK_VK_RETIRE_PCORES = - | Performance > CPU > ' in (ROOT / 'launcher/fixed-settings.ini').read_text(), 'fixed setting with its old place (UIT 0513)')
 
 # negative probes
 probes = 0
