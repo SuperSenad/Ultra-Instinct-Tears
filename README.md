@@ -7,7 +7,6 @@ A native Windows PC port of *The Legend of Zelda: Tears of the Kingdom* (version
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey.svg)
 
-<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 A native Windows PC version of *The Legend of Zelda: Tears of the Kingdom* (version 1.4.3), built around performance, customization, and giving you control over how the game runs.
 
