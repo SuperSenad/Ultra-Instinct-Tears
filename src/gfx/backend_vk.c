@@ -2124,8 +2124,20 @@ static int g_ts_used[SLOTS];
 // query 2k of its slot's range, its end 2k + 1. The first part's start and the last one's end are g_tsq's as before.
 // g_ts_np: the early parts of the submission being recorded whose end is timed (one thread at a time: g_early_gate).
 enum { TS_PARTS = 32 };
+// TOTK_GPU_PARTS_TIME=1 only, off by default: with it on, three runs of three on an RTX 3080 Ti with NVIDIA Reflex on had
+// a 20-50 ms hitch several times a second (2026-12-21: the frame thread waited in Reflex's sleep, vk/latency.c). Off,
+// nothing is recorded for it: the GPU gets the same commands as before 0544.
 static VkQueryPool g_tspq;
 static int g_ts_np;
+int vkb_parts_time(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_GPU_PARTS_TIME");
+        v = e && *e == '1';
+        if (v) VLOG("[UIT 0544] TOTK_GPU_PARTS_TIME=1: GPU busy leaves out the GPU's waits between the parts of a frame (can cause hitches with NVIDIA Reflex)");
+    }
+    return v;
+}
 static uint64_t g_gpu_ns, g_slot_wait_ns;
 static void gpu_time_begin(int slot) {   // into the slot's own command buffer (the submission's first)
     if (!g_tsq) {
@@ -2133,7 +2145,8 @@ static void gpu_time_begin(int slot) {   // into the slot's own command buffer (
         if (!vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tsq), "timestamp pool")) return;
         vk.vkResetQueryPool(vkc.device, g_tsq, 0, 2 * SLOTS);
         ci.queryCount = 2 * SLOTS * TS_PARTS;   // [UIT 0544]
-        if (vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tspq), "part timestamp pool")) vk.vkResetQueryPool(vkc.device, g_tspq, 0, 2 * SLOTS * TS_PARTS);
+        if (!vkb_parts_time()) g_tspq = VK_NULL_HANDLE;
+        else if (vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tspq), "part timestamp pool")) vk.vkResetQueryPool(vkc.device, g_tspq, 0, 2 * SLOTS * TS_PARTS);
         else g_tspq = VK_NULL_HANDLE;
     }
     g_ts_np = 0;
@@ -3424,8 +3437,10 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
             double ga, gw, gb; uint64_t gn; gpu_frames_recent2(300, &ga, &gw, &gn, &gb);
             VLOG("per frame: GPU %.1f ms (whole submissions), recording waited %.1f ms for a free command slot; "
                  "GPU per game frame: %.1f ms average, %.1f ms worst (%llu frames measured); [UIT 0476] GPU busy %.1f ms average "
-                 "(overlapping submissions counted once; [UIT 0544] without the GPU's waits for the rest of a submission, which the times before it include)",
-                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb);
+                 "(overlapping submissions counted once; [UIT 0544] %s)",
+                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb,
+                 vkb_parts_time() ? "without the GPU's waits for the rest of a frame, which the times before it include"
+                                  : "with the GPU's waits for the rest of a frame: more than its real work");
             vkb_mem_log();   // [UIT native] TOTK_VK_MEMLOG=1: video memory budget and process memory
             pgpu = g_gpu_ns; pwait = g_slot_wait_ns;
             static uint64_t pl[LK_COUNT], pn[LK_COUNT];
