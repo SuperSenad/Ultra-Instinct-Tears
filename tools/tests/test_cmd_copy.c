@@ -21,6 +21,9 @@
 
 const nvn_impl *nvn_registry_impls(unsigned *n) { *n = 0; return NULL; }   /* (the registry is a Windows PE section) */
 int totk_life_on(void) { return 0; }
+/* [UIT 0543] the counters of uit_prof.c that CallCommands / CopyCommands look at since [UIT 0526]: off (without them this
+   test crashed at address 0, as unresolved symbols are allowed) */
+int uit_cp_level = 0;
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)

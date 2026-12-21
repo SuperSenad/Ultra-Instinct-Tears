@@ -130,6 +130,7 @@ HLE_NATIVE("nvnBootstrapLoader", h_nvnBootstrapLoader, 'x')   /* [port] the SDK'
 #include "nvn_obj.h"
 #include "totk_timeline.h"
 #include "uit_prof.h"   /* [UIT 0019] TOTK_PROFILE */
+#include "uit_longframe.h"   /* [UIT 0543] which frames get a [long frame] line */
 #include "uit_frametime.h"   /* [UIT 0301] the overlay's frame-time graph, the benchmark; [UIT 0303] the background cap */
 #include "uit_crit.h"   /* [UIT 0232] TOTK_CRITPATH */
 #include "uit_tbud.h"   /* [UIT 0526] thread budget, emulation layers */
@@ -2976,7 +2977,8 @@ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // 缺省（Mac�
 // 长帧日志的逐帧环（GPU 时间滞后 8 帧才有，所以先存后判）
 // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
 #define LFN 16
-typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup; int ls; int nx; double x[12]; } lf_rec;   // x: [UIT native] the replay's other work in the frame's time (vkb_lf_counters deltas, ms; x[6] MB)   // ls：这一帧出图时读取画面是否盖着 | ls: whether the loading screen was covering the picture when this frame was presented
+typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup; int ls; int bg; int nx; double x[12]; } lf_rec;   // bg: [UIT 0543] shown under the background cap
+   // x: [UIT native] the replay's other work in the frame's time (vkb_lf_counters deltas, ms; x[6] MB)   // ls：这一帧出图时读取画面是否盖着 | ls: whether the loading screen was covering the picture when this frame was presented
 static lf_rec g_lf[LFN];
 /* [UIT 0443] TOTK_SYNC_LOG: hitch attribution (uit_hitch.h). At present f, its waits (the frame thread's and the main
    thread's since present f - 1) go into a pending record; 8 presents later, with its GPU time, the record gets the
@@ -3037,6 +3039,22 @@ __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[long fram
 __attribute__((weak)) void vkb_lf_counters(uint64_t v[12]);   // [UIT native] backend_vk.c (absent in graphics unit tests)   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
 extern void mtl_create_ns(uint64_t *lib_ns, uint64_t *pso_ns); extern uint64_t mtl_upload_bytes(void); extern void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
 static const char *const g_tname[7] = {"frame time", "frame work", "NVN submit+present", "GPU", "translation recording", "translation submission", "GPU busy"};   // [UIT 0476] GPU busy: overlapping submissions counted once
+/* [UIT 0543] once a present: whether the background cap (window_sdl.c, [UIT 0303]) is on, with a line when that changes, so
+   a log says why its frames took 33 ms. The window of 300 frames keeps its count for tsummary. */
+static unsigned g_bg_win;
+static int bg_present(uint64_t f, double t_s) {
+    static int was; static uint64_t since;
+    uint64_t p = atomic_load_explicit(&g_uit_bg_period_ns, memory_order_relaxed);
+    int on = p != 0;
+    if (on != was) {
+        if (on) LOG("[UIT 0543] frame %llu (%.2f s): the window is in the background: at most %.0f FPS until it is back (TOTK_BG_FPS); not logged as long frames",
+                    (unsigned long long)f, t_s, 1e9 / (double)p);
+        else LOG("[UIT 0543] frame %llu (%.2f s): the window is back in front (or its cap is off) after %llu frames", (unsigned long long)f, t_s, (unsigned long long)(f - since));
+        was = on; since = f;
+    }
+    if (on) { g_bg_win++; atomic_fetch_add_explicit(&g_uit_bg_frames, 1, memory_order_relaxed); }
+    return on;
+}
 static void tpush(int k, double v) { g_tw[k][g_tn[k]++ % TWIN] = v; }
 // 发热归因（iOS DM_HEAT）：每帧 GPU 毫秒另存一圈，取「上次取数以来」的均值 / p95（最多最近 HRN 帧），与计时汇总的 300 帧窗口互不干扰
 // Thermal attribution (iOS DM_HEAT): per-frame GPU milliseconds are kept in a separate ring, taking the mean / p95 "since the last read" (at most the last HRN frames), without interfering with the timing summary's 300-frame window
@@ -3065,6 +3083,8 @@ static void tsummary(uint64_t frame) {
         if (st.n) o = bufcat(line, sizeof line, o, " frame time stddev %.2f ms, mean change %.2f ms, 1%% low %.1f fps;", st.sd, st.mean_change, st.low1_fps);
     }
     LOG("[nvn] timing through frame %llu:%s", frame, line);
+    if (g_bg_win) LOG("[nvn] [UIT 0543] %u of the last %u frames were shown in the background, slowed down on purpose: the frame times above and below include them", g_bg_win, (unsigned)TWIN);
+    g_bg_win = 0;
     { unsigned n = g_tn[0] < TWIN ? g_tn[0] : TWIN, over = 0; double v[TWIN];   // 帧间隔另起一行（M1 基线）：本窗口 > 16.7 ms 帧数与 p99 | frame interval gets its own line (M1 baseline): number of frames > 16.7 ms in this window and p99
       if (n) { memcpy(v, g_tw[0], n * sizeof *v); qsort(v, n, sizeof *v, dcmp); for (unsigned i = 0; i < n; i++) over += v[i] > 16.7;
         /* [Windows port] >16.7 ms counts half of all frames at a steady 60 (16.67 ms +- timer jitter); "late" is more than
@@ -3638,6 +3658,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
             lf_rec *r = &g_lf[f % LFN]; r->f = f; r->fr = fr; r->nv = nv; r->ls = g_nvn_loadscreen_up ? g_nvn_loadscreen_up() : 0; r->t_s = (now_ns() - g_t0_ns) / 1e9; r->pso = (unsigned)(pso_ - ppso); r->lib = (unsigned)(lib_ - plib);
             r->make_ms = ((lns - plns) + (pns - ppns)) / 1e6; r->up = (unsigned)(up - pup); r->rup = (unsigned)(rup - prup); r->up_mb = (ub - pub) / 1048576.0; r->up_ms = up_ms;
             plns = lns; ppns = pns; pup = up; prup = rup; pub = ub;
+            r->bg = bg_present(f, r->t_s);   // [UIT 0543]
             r->nx = 0;
             if (vkb_lf_counters) {   // [UIT native] what the translation / recording side and file reads did meanwhile
                 static uint64_t px[12]; static int have; uint64_t x[12]; vkb_lf_counters(x);
@@ -3662,14 +3683,17 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
           // 「长」是相对近况说的：稳定跑在 30 帧（菜单 / 无窗口宿主）或持续过载时每帧都 > 20 ms，那不是长帧，不刷屏——要比近 16 帧的滑动均值高出四成才算
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
-          static double ef = 16.7, eg = 8; int lf = r->fr > 20.0 && r->fr > 1.4 * ef, lg = g > 16.7 && g > 1.3 * eg;
-          if (r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
-          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[1024];
+          // [UIT 0543] uit_longframe.h; not for frames under the background cap, nor the first one after it
+          // [UIT 0544] the GPU's own work, not its waits for the recording (hitch_end below keeps the whole span)
+          double gw = gb >= 0 ? gb : g;
+          static uit_lf_means lfm = UIT_LF_MEANS_INIT; const lf_rec *bp = &g_lf[(f - 9) % LFN];
+          int lng = uit_lf_long(&lfm, r->fr, gw, r->bg || (f >= 9 && bp->f == f - 9 && bp->bg), r->f == f - 8);
+          if (on && f - 8 > 0 && lng) { char b[1024];
               // [UIT native] Vulkan: "new pipelines" = shaders compiled on a thread the frame waits for, "shader libraries" =
               // compiled in the background (the time is the waited-for ones); GPU < 0: not measured (printed 0.0, noted)
               snprintf(b, sizeof b, "frame %llu (%.2f s): total %.1f ms, submit+present %.1f ms, GPU %.1f ms; %u new pipelines + %u shader libraries in %.1f ms; texture uploads %u first + %u repeated, %.1f MB / %.1f ms",
-                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, g > 0 ? g : 0.0, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms);
-              if (g < 0) strlcat(b, "; GPU time not measured", sizeof b);
+                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, gw > 0 ? gw : 0.0, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms);
+              if (gw < 0) strlcat(b, "; GPU time not measured", sizeof b);
               if (r->nx) { char t[512]; const double *x = r->x;
                   int n = snprintf(t, sizeof t, "; meanwhile: recording waited %.1f ms for a command slot, new images %.1f ms, queue submits %.1f ms, lock waits %.1f ms, background shader compiles %.1f ms, file reads %.1f ms / %.1f MB",
                                    x[0], x[1], x[2], x[3], x[4], x[5], x[6]);

@@ -34,6 +34,16 @@ int main(void) {
         gpu_frame_put(g, 4 * GFN + 1, 0, 10, 2000000);              // the plain put: busy = its duration
         CHECK(fabs(gpu_frame_busy_ms(g, 4 * GFN + 1) - 2.0) < 1e-9 && gpu_frame_busy_ms(g, 5) == -1);
     }
+    {   // [UIT 0544] a submission in parts: the waits between them are not busy
+        uint64_t le = 0, p[] = {200, 500, 600, 550, 700, 900};   // [100,200] [500,600] [550,700] [900,1000]
+        CHECK(gpu_busy_parts(&le, 100, 1000, p, 3) == 100 + 100 + 100 + 100 && le == 1000);
+        le = 0; CHECK(gpu_busy_parts(&le, 100, 1000, p, 0) == 900);              // one part: first to last, as before
+        CHECK(gpu_busy_parts(&le, 950, 1300, p, 0) == 300 && le == 1300);        // overlaps the one before
+        uint64_t full[] = {400, 390, 800, 790};                                  // never waited: the same as one part
+        le = 0; CHECK(gpu_busy_parts(&le, 100, 1000, full, 2) == 900);
+        uint64_t odd[] = {50, 1200};                                             // stamps out of order: nothing negative
+        le = 0; CHECK(gpu_busy_parts(&le, 100, 1000, odd, 1) == 0);
+    }
     printf(bad ? "test_gpuframe: %d failure(s)\n" : "test_gpuframe: ok\n", bad);
     return bad != 0;
 }

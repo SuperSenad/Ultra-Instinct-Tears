@@ -9,6 +9,7 @@ _Atomic uint64_t g_uit_ft_head;
 _Atomic uint64_t g_uit_gpu_busy_us, g_uit_gpu_busy_n;   // [UIT 0498]
 float g_uit_ft_ring[UIT_FT_RING];
 _Atomic uint64_t g_uit_bg_period_ns;   // [UIT 0303]
+_Atomic uint64_t g_uit_bg_frames;      // [UIT 0543]
 
 void uit_ft_use(int on) { atomic_fetch_add_explicit(&g_uit_ft_users, on ? 1 : -1, memory_order_relaxed); }
 
