@@ -20,6 +20,7 @@
 #include "vkb_fogprobe.h"   // [UIT 0494]
 #include "vkb_ubov.h"   // [UIT 0518]
 #include "vkb_sampkeep.h"   // [UIT 0207]
+#include "vkb_regmemo.h"   // [UIT 0546]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
 #include "vkb_polyoff.h"   // [UIT 0204]
@@ -308,6 +309,33 @@ static treg_t *g_treg;
 static sreg_t *g_sreg;
 static int g_ntreg, g_nsreg;
 static vkb_rw g_reg_mu;   // game threads register while the recording threads read
+static _Atomic uint64_t g_samp_gen = 1;         // [UIT 0546] bumped by every change of the sampler table (g_reg_mu held)
+// [UIT 0546] what the handles name, remembered per recording thread (vkb_regmemo.h)
+_Static_assert(sizeof(view_t) == RM_VIEW, "vkb_regmemo.h RM_VIEW");
+static __thread rm_table *t_rm;
+static vkb_cnt g_rm_hit, g_rm_miss, g_rm_bad;
+static int reg_memo_mode(void) {   // 0 off, 1 on, 2 check
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_REG_MEMO");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' || !strcmp(e, "check") ? 2 : 1;
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0546] texture and sampler handles remembered per recording thread: %s (TOTK_VK_REG_MEMO)", m == 2 ? "check" : m ? "on" : "off, every lookup takes the shared lock, as before");
+    return m;
+}
+static rm_table *reg_memo(void) {   // NULL: off, or not a recording thread
+    if (!vkb_mt_recording() || !reg_memo_mode()) return NULL;
+    if (!t_rm && !(t_rm = calloc(1, sizeof *t_rm))) die("handle table");
+    return t_rm;
+}
+void vkb_reg_memo_stats(uint64_t v[3]) { v[0] = vkb_cnt_sum(g_rm_hit); v[1] = vkb_cnt_sum(g_rm_miss); v[2] = vkb_cnt_sum(g_rm_bad); }
+static void reg_memo_bad(const char *what, uint32_t id) {
+    vkb_cnt_add(g_rm_bad, 1);
+    static _Atomic int said;
+    if (atomic_fetch_add(&said, 1) < 16) VLOG("[UIT 0546] check: %s slot %u remembered differently from the registry: the registry's is used", what, id);
+}
 
 static void *grow(void *a, int *n, int need, size_t elem) {
     if (need < *n) return a;
@@ -365,6 +393,7 @@ void mtl_reg_samp(int id, const samp_par *p) {
     if (r->s && (!p || memcmp(&r->p, p, sizeof *p))) { old = r->s; r->s = VK_NULL_HANDLE; }
     r->valid = p != NULL;
     if (p) r->p = *p;
+    atomic_fetch_add_explicit(&g_samp_gen, 1, memory_order_release);   // [UIT 0546] before `old` is given up below
     vkb_rw_write_end(&g_reg_mu);
     // [UIT 0045] The submission being recorded on the translation thread may have bound it (mtl_finish only waited for
     // submitted work): destroyed after that one, without waiting for the GPU here.
@@ -457,7 +486,7 @@ static int sampler_free_on(void) {
     }
     return r;
 }
-static VkSampler sampler(int id) {
+static VkSampler sampler_shared(int id) {
     static VkSampler fallback;   // made before threads record (vkb_draw_mt_init)
     vkb_rw_read(&g_reg_mu, LK_TEXREG);
     int valid = id >= 0 && id < g_nsreg && g_sreg[id].valid;
@@ -505,7 +534,7 @@ static VkSampler sampler(int id) {
         if (ci.anisotropyEnable && ci.maxAnisotropy > lim) ci.maxAnisotropy = lim;
     }
     VkSampler s;
-    if (!vk_check(vk.vkCreateSampler(vkc.device, &ci, NULL, &s), "sampler")) return sampler(-1);
+    if (!vk_check(vk.vkCreateSampler(vkc.device, &ci, NULL, &s), "sampler")) return sampler_shared(-1);
     vkb_rw_write(&g_reg_mu, LK_TEXREG);
     int live = id < g_nsreg && g_sreg[id].valid, same = live && !memcmp(&g_sreg[id].p, &par, sizeof par);
     int what = vkb_samp_keep(live, same, same && g_sreg[id].s, sampler_free_on());
@@ -518,6 +547,19 @@ static VkSampler sampler(int id) {
         vkb_destroy_sampler_later(s);
     } else if (what == VKB_SAMP_LEAK) atomic_fetch_add_explicit(&g_samp_one_use, 1, memory_order_relaxed);
     return s;
+}
+static VkSampler sampler(int id) {   // [UIT 0546] this thread's answer while no sampler changed, else the shared table's
+    rm_table *m = id >= 0 ? reg_memo() : NULL;
+    if (!m) return sampler_shared(id);
+    uint64_t gen = atomic_load_explicit(&g_samp_gen, memory_order_acquire);   // before the lookup
+    VkSampler s = (VkSampler)rm_samp_find(m, id, gen);
+    if (s && reg_memo_mode() != 2) { vkb_cnt_add(g_rm_hit, 1); return s; }
+    VkSampler now = sampler_shared(id);
+    if (s && s != now && gen == atomic_load_explicit(&g_samp_gen, memory_order_acquire)) reg_memo_bad("sampler", (uint32_t)id);
+    vkb_cnt_add(g_rm_miss, 1);
+    // a one-use sampler (UIT 0207) comes with a table changed since `gen` was read: only kept when nothing changed
+    if (gen == atomic_load_explicit(&g_samp_gen, memory_order_acquire)) rm_samp_put(m, id, gen, (void *)now);
+    return now;
 }
 // [UIT 0207] TOTK_VK_SAMPLER_FREE (Advanced > Compatibility switches > Free one-use samplers, default On; 0 = leak as
 // before) and the count of such samplers (vkb_sampler_one_use, in the per-frame stats when non-zero).
@@ -584,11 +626,11 @@ static VkImageViewType view_type_of(uint16_t t) {   // Ryujinx SamplerType
 }
 
 // The image a texture handle names (NULL: none / not an image yet); *view points to a copy of the pool entry's view.
-static vkb_image *handle_image(uint64_t h, const view_t **view) {
-    static __thread view_t views[64];
-    static __thread unsigned next;
+static __thread view_t t_views[64];
+static __thread unsigned t_view_next;
+static vkb_image *handle_image_shared(uint64_t h, const view_t **view, uint64_t asof, int *exact) {   // *exact: [UIT 0546] vkb_regmemo.h
+    view_t *views = t_views;
     int id = (int)(h & 0xFFFFF);
-    uint64_t asof = atomic_load_explicit(&g_reg_asof, memory_order_relaxed);
     vkb_rw_read(&g_reg_mu, LK_TEXREG);
     if (id <= 0 || id >= g_ntreg) { vkb_rw_read_end(&g_reg_mu); *view = NULL; return NULL; }
     const treg_t *r = &g_treg[id];
@@ -608,20 +650,46 @@ static vkb_image *handle_image(uint64_t h, const view_t **view) {
         }
         if (!reg_asof_on()) o = NULL;
     }
+    *exact = asof != UINT64_MAX && reg_asof_on() && (older || r->since <= asof);
     if (o ? !o->valid : !r->valid) { vkb_rw_read_end(&g_reg_mu); if (note[0]) VLOG("%s", note); *view = NULL; return NULL; }
     tex_t t = o ? o->t : r->t;
     view_t *v = NULL;
-    if (o ? o->has_view : r->has_view) { v = &views[next++ & 63]; *v = o ? o->v : r->v; }
+    if (o ? o->has_view : r->has_view) { v = &views[t_view_next++ & 63]; *v = o ? o->v : r->v; }
     vkb_rw_read_end(&g_reg_mu);
     if (note[0]) VLOG("%s", note);
     vkb_image *im = vkb_image_of(&t);
     // [UIT 0124] an image shared with a descriptor of another swizzle: sampled through this descriptor's own
     if (im && vkb_tex_share_swizzle()) {
-        view_t *tmp = &views[next++ & 63];
+        view_t *tmp = &views[t_view_next++ & 63];
         const view_t *sv = vkb_sample_swizzle(im, &t, v, tmp);
         if (sv == tmp) v = tmp;
     }
     *view = v;
+    return im;
+}
+
+static vkb_image *handle_image(uint64_t h, const view_t **view) {
+    uint32_t id = (uint32_t)(h & 0xFFFFF);
+    if (!id) { *view = NULL; return NULL; }   // slot 0 names nothing: no lock for unbound textures
+    uint64_t asof = atomic_load_explicit(&g_reg_asof, memory_order_relaxed);
+    int exact = 0;
+    rm_table *m = reg_memo();
+    if (!m) return handle_image_shared(h, view, asof, &exact);
+    uint64_t seq = vkb_reg_seq(), sub = mtl_last_fence() + 1;   // both before the lookup
+    const rm_tex *e = rm_tex_find(m, id, sub, asof, seq);
+    if (e && reg_memo_mode() != 2) {
+        vkb_cnt_add(g_rm_hit, 1);
+        if (e->has_view) { view_t *v = &t_views[t_view_next++ & 63]; memcpy(v, e->view, sizeof *v); *view = v; }
+        else *view = NULL;
+        return (vkb_image *)e->im;
+    }
+    vkb_cnt_add(g_rm_miss, 1);
+    rm_tex was;
+    int had = e != NULL;
+    if (had) was = *e;
+    vkb_image *im = handle_image_shared(h, view, asof, &exact);
+    if (had && seq == vkb_reg_seq() && (was.im != im || was.has_view != (*view != NULL) || (*view && memcmp(was.view, *view, sizeof(view_t))))) reg_memo_bad("texture", id);
+    if (im) rm_tex_put(m, id, sub, asof, seq, exact, im, *view);
     return im;
 }
 
@@ -3318,7 +3386,7 @@ void vkb_draw(const uint8_t *a, int indexed) {
     vkb_cnt_add(g_draws, 1);
     if ((indexed ? di->count : dr->count) <= 0) vkb_cnt_add(g_why[DS_ZERO_COUNT], 1);   // [UIT 0053]
     if ((indexed ? di->instances : dr->instances) == 0) vkb_cnt_add(g_why[DS_ZERO_INST], 1);
-    ds_hit(&g_ds, vs, fs, vs->key, fs ? fs->key : NULL);
+    ds_hit(&g_ds, vkb_worker(), vs, fs, vs->key, fs ? fs->key : NULL);
     if (snap_after) {
         snap_after = 0;
         vkb_pass_end_r(PE_SNAP);

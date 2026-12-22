@@ -3453,6 +3453,15 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                  (double)(l1 - pl[1]) / 1e6 / f, (double)(atomic_load(&vkb_lock_waits[1]) - pn[1]) / f,
                  (double)(l2 - pl[2]) / 1e6 / f, (double)(atomic_load(&vkb_lock_waits[2]) - pn[2]) / f);
             for (int k = 0; k < LK_COUNT; k++) { pl[k] = atomic_load(&vkb_lock_wait_ns[k]); pn[k] = atomic_load(&vkb_lock_waits[k]); }
+            {   // [UIT 0546] takes of the registry's reader lock by the recording threads: each moves its cache line between cores
+                static uint64_t pr[3];
+                uint64_t r[3];
+                vkb_reg_memo_stats(r);
+                if (r[0] + r[1] != pr[0] + pr[1])
+                    VLOG("per frame: [UIT 0546] texture and sampler handles: %.0f answered without the shared lock, %.0f with it (%.1f%%); wrong answers found by the check: %llu",
+                         (double)(r[0] - pr[0]) / f, (double)(r[1] - pr[1]) / f, 100.0 * (double)(r[1] - pr[1]) / (double)(r[0] + r[1] - pr[0] - pr[1]), (unsigned long long)r[2]);
+                memcpy(pr, r, sizeof pr);
+            }
             {   // [UIT 0230] scans for images with the images lock held (TOTK_VK_IMAGE_INDEX): count, images looked at, time
                 static uint64_t pn5[5], pv5[5], pt5[5];
                 uint64_t n5[5], v5[5], t5[5];
