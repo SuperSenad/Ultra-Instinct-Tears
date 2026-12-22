@@ -15,7 +15,8 @@
 #include <vulkan/vulkan.h>
 
 int vkb_mem_suballoc(void);   // TOTK_VK_SUBALLOC on (and the allocator came up)
-int vkb_mem_image(VkImage img, VkImageUsageFlags usage, VkMemoryPropertyFlags want, VkDeviceMemory *mem, void **alloc);
+// block: [UIT 0566] a block-compressed texture (vkb_mem_shared_tex)
+int vkb_mem_image(VkImage img, VkImageUsageFlags usage, int block, VkMemoryPropertyFlags want, VkDeviceMemory *mem, void **alloc);
 void vkb_mem_free(void *alloc);
 // [UIT 0133] VkDeviceMemory objects alive now (memory pools imported, images' own memory, suballocator blocks), and the
 // driver's maxMemoryAllocationCount (4096 on NVIDIA under Windows; TOTK alone imports 1500-2700 memory pools)
@@ -42,6 +43,15 @@ static inline int vkb_mem_room(uint64_t usage, uint64_t budget, uint64_t reserve
 static inline int vkb_mem_shared_usage(uint32_t usage, int targets) {
     return targets || !(usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_STORAGE_BIT));
+}
+// [UIT 0566] TOTK_VK_SUBALLOC_BC (default on, with TOTK_VK_SUBALLOC): block-compressed textures may share blocks too.
+// UIT 0125 gives every one of them the COLOR_ATTACHMENT usage, for the few TOTK's own GPU encoder draws, and with the
+// rule above that kept all of them out: 32 of 2513 textures of a loaded area shared a block, the rest asked the driver
+// one by one (~400 ms of a load). The ones that are drawn get the game's memory first (UIT 0350, UIT 0393), so a recycled
+// place's old bytes do not show in what was not drawn over.
+static inline int vkb_mem_shared_tex(uint32_t usage, int block, int targets, int bc) {
+    if (block && bc) usage &= ~(uint32_t)VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    return vkb_mem_shared_usage(usage, targets);
 }
 // [UIT 0133] near the allocation count limit: GPU-written images too take a place in a shared block (as 0104) rather
 // than a VkDeviceMemory of their own; `margin` kept free for pools, upload chunks and the rest (limit 0: unknown, 4096)

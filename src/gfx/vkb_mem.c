@@ -56,6 +56,7 @@ static struct {
     int on;                    // the allocator is up (TOTK_VK_SUBALLOC)
     int guard;                 // [UIT 0133] TOTK_VK_ALLOC_GUARD (default on)
     uint64_t crowded;          // [UIT 0133] GPU-written images placed in shared blocks by the guard
+    int bc;                    // [UIT 0566] TOTK_VK_SUBALLOC_BC (default on)
     int targets;               // [UIT 0130] TOTK_VK_SUBALLOC_TARGETS=1: GPU-written images share blocks too (as 0104)
     // the background thread
     pthread_mutex_t mu;
@@ -303,11 +304,13 @@ static void init(void) {
     M.headroom = env_on("TOTK_VRAM_HEADROOM", 1);
     M.targets = env_on("TOTK_VK_SUBALLOC_TARGETS", 0);
     M.guard = env_on("TOTK_VK_ALLOC_GUARD", 1);
+    M.bc = env_on("TOTK_VK_SUBALLOC_BC", 1);
     M.on = 1;
     VLOG("suballocation: textures share memory blocks (TOTK_VK_SUBALLOC, native suballocator, granularity %llu); budget %s; "
-         "headroom thread %s; render targets %s", (unsigned long long)SA.gran,
+         "headroom thread %s; render targets %s; compressed textures %s", (unsigned long long)SA.gran,
          vkc.has_memory_budget ? "from VK_EXT_memory_budget" : "estimated (80% of each heap)", M.headroom ? "on" : "off",
-         M.targets ? "shared too (TOTK_VK_SUBALLOC_TARGETS)" : "in memory of their own");
+         M.targets ? "shared too (TOTK_VK_SUBALLOC_TARGETS)" : "in memory of their own",
+         M.bc ? "shared (TOTK_VK_SUBALLOC_BC)" : "in memory of their own");
     if (M.headroom) { pthread_mutex_lock(&M.mu); bg_start(); pthread_mutex_unlock(&M.mu); }
 }
 int vkb_mem_suballoc(void) { pthread_once(&M.once, init); return M.on; }
@@ -324,14 +327,15 @@ static int own_memory(VkImage img, VkMemoryPropertyFlags want, VkDeviceMemory *m
     own_count(+1);   // [UIT 0133] freed by backend_vk.c dead_reap (vkb_mem_own_freed)
     return 1;
 }
-int vkb_mem_image(VkImage img, VkImageUsageFlags usage, VkMemoryPropertyFlags want, VkDeviceMemory *mem, void **alloc) {
+int vkb_mem_image(VkImage img, VkImageUsageFlags usage, int block, VkMemoryPropertyFlags want, VkDeviceMemory *mem, void **alloc) {
     *alloc = NULL;
     // [UIT 0133] near the driver's allocation count (maxMemoryAllocationCount, 4096 on NVIDIA under Windows): TOTK's
     // 1500-3100 imported memory pools are allocations too, so 0130's render targets / depth / storage images in memory
     // of their own could take the process past it at a burst of new targets (shrine exit). Past the limit a driver may
     // fail an allocation or, under WDDM residency, lose the device; there they take a place in a shared block (0104).
     int crowded = 0;
-    if (vkb_mem_suballoc() && !vkb_mem_shared_usage(usage, M.targets) && M.guard &&
+    int on = vkb_mem_suballoc(), share = on && vkb_mem_shared_tex(usage, block, M.targets, M.bc);
+    if (on && !share && M.guard &&
         vkb_mem_near_limit(vkb_mem_live(), vkc.props.limits.maxMemoryAllocationCount, 512)) {
         crowded = 1;
         static int said;
@@ -340,7 +344,7 @@ int vkb_mem_image(VkImage img, VkImageUsageFlags usage, VkMemoryPropertyFlags wa
                           (unsigned long long)vkb_mem_live(), vkc.props.limits.maxMemoryAllocationCount);
         __atomic_add_fetch(&M.crowded, 1, __ATOMIC_RELAXED);
     }
-    if (vkb_mem_suballoc() && (crowded || vkb_mem_shared_usage(usage, M.targets))) {   // [UIT 0130] GPU-written: as before 0075
+    if (on && (crowded || share)) {   // [UIT 0130] GPU-written: as before 0075
         VkMemoryRequirements req;
         int dedicated = 0;
         if (SA.req2) {
@@ -349,7 +353,8 @@ int vkb_mem_image(VkImage img, VkImageUsageFlags usage, VkMemoryPropertyFlags wa
             VkImageMemoryRequirementsInfo2 ri = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, NULL, img};
             SA.req2(vkc.device, &ri, &r2);
             req = r2.memoryRequirements;
-            dedicated = dr.requiresDedicatedAllocation || dr.prefersDedicatedAllocation;
+            // [UIT 0566] a driver prefers memory of its own for whatever has the attachment usage: not for these textures
+            dedicated = dr.requiresDedicatedAllocation || (dr.prefersDedicatedAllocation && !(share && block && M.bc));
         } else vk.vkGetImageMemoryRequirements(vkc.device, img, &req);
         sa_alloc *a = sa_alloc_req(&req, want, img, dedicated);
         VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
