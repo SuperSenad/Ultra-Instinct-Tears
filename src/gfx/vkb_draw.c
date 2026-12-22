@@ -21,6 +21,7 @@
 #include "vkb_ubov.h"   // [UIT 0518]
 #include "vkb_sampkeep.h"   // [UIT 0207]
 #include "vkb_regmemo.h"   // [UIT 0546]
+#include "vkb_dhash.h"   // [UIT 0548]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
 #include "vkb_polyoff.h"   // [UIT 0204]
@@ -1380,11 +1381,6 @@ static void chk_bad(int layout) {   // [UIT 0525] check mode: a set found by its
     static _Atomic int said;
     if (said++ < 16) VLOG("[UIT 0525] check: a descriptor set found by its hashes has other contents (layout %d): a new one is made", layout);
 }
-static void hmix(uint64_t *h1, uint64_t *h2, uint64_t v) {
-    *h1 = (*h1 ^ v) * 0x100000001b3ull;
-    *h2 = (*h2 + v) * 0x9e3779b97f4a7c15ull;
-    *h2 ^= *h2 >> 29;
-}
 // [UIT 0525] check mode: a third hash of the same fields, with other constants, kept beside each set; a set found by
 // h1 and h2 whose third hash differs would have been a wrong reuse (logged, counted, and a new set made instead).
 static uint64_t chk_hash(const writes_t *W) {
@@ -1400,21 +1396,14 @@ static uint64_t chk_hash(const writes_t *W) {
 }
 static VkDescriptorSet resolve_set(writes_t *W, int compute) {   // compute: the layout (vkb_set_layout's index; 2: [UIT 0525])
     uint64_t ts = vkb_dst_begin() ? vkb_ubt_tick() : 0;   // [UIT 0523] every 16th timed (vkb.h DST_*)
-    uint64_t h1 = 0xcbf29ce484222325ull, h2 = 0x84222325cbf29ce4ull;
+    uint64_t h1 = DH_INIT1, h2 = DH_INIT2;
     int chk = vkb_ubo_set_mode() == 2 && compute != 1;
     uint64_t h3 = chk ? chk_hash(W) : 0;
     for (int i = 0; i < W->n; i++) {
         const VkWriteDescriptorSet *w = &W->w[i];
-        hmix(&h1, &h2, (uint64_t)w->dstBinding << 32 | (uint32_t)w->descriptorType);
-        if (w->pBufferInfo) {
-            hmix(&h1, &h2, (uint64_t)(uintptr_t)w->pBufferInfo->buffer);
-            hmix(&h1, &h2, w->pBufferInfo->offset);
-            hmix(&h1, &h2, w->pBufferInfo->range);
-        } else {
-            hmix(&h1, &h2, (uint64_t)(uintptr_t)w->pImageInfo->sampler);
-            hmix(&h1, &h2, (uint64_t)(uintptr_t)w->pImageInfo->imageView);
-            hmix(&h1, &h2, (uint64_t)w->pImageInfo->imageLayout);
-        }
+        uint64_t a = (uint64_t)w->dstBinding << 32 | (uint32_t)w->descriptorType;   // [UIT 0548] vkb_dhash.h
+        if (w->pBufferInfo) dh_add(&h1, &h2, a, (uint64_t)(uintptr_t)w->pBufferInfo->buffer, w->pBufferInfo->offset, w->pBufferInfo->range);
+        else dh_add(&h1, &h2, a, (uint64_t)(uintptr_t)w->pImageInfo->sampler, (uint64_t)(uintptr_t)w->pImageInfo->imageView, (uint64_t)w->pImageInfo->imageLayout);
     }
     uint32_t at = (uint32_t)(h1 ^ h2 >> 32) & (SETS - 1);
     if (vkb_db_on()) {   // an offset in descriptor memory, returned in place of a set
