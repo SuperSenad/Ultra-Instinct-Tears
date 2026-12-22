@@ -1379,7 +1379,7 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
 // of every binding, buffer range, view, sampler and layout), else a new one. Each draw allocated and wrote a set of its
 // own before (SavageWind measured ~45 % of them identical in BotW).
 static vkb_cnt g_sets_new, g_sets_reused;
-static vkb_cnt g_us_new[2], g_us_reused[2], g_us_draws, g_us_redo, g_us_bad;   // [UIT 0525] per set (0 the rest, 1 uniform buffers)
+static vkb_cnt g_us_new[2], g_us_reused[2], g_us_draws, g_us_redo, g_us_bad, g_us_again;   // [UIT 0525] per set (0 the rest, 1 uniform buffers)
 static __thread VkDescriptorSet g_bound[3];
 static __thread uint64_t g_bound_rec[3];
 static __thread struct { uint64_t rec, gen; VkDeviceSize off; } g_dbound[3];
@@ -1506,6 +1506,7 @@ static void bind_split(VkCommandBuffer cb) {   // the writes in B->wsplit (put_b
         uint64_t n2 = g_sets_new[vkb_worker()].v;
         if (vkb_db_on() && vkb_db_gen() != gen && tries < 3) { vkb_cnt_add(g_us_redo, 1); continue; }   // (above)
         vkb_cnt_add(n1 != n0 ? g_us_new[0] : g_us_reused[0], 1);
+        { static __thread VkDescriptorSet prev; static __thread uint64_t prec; if (prev == s0 && prec == g_sub) vkb_cnt_add(g_us_again, 1); prev = s0; prec = g_sub; }   // [UIT 0557] the draw before had the same set 0
         vkb_cnt_add(n2 != n1 ? g_us_new[1] : g_us_reused[1], 1);
         bind_set(cb, s0, 0);
         bind_set(cb, s1, 2);
@@ -1517,6 +1518,7 @@ void vkb_uboset_stats(uint64_t v[7]) {   // [UIT 0525] draws, set 0 made / reuse
     v[0] = vkb_cnt_sum(g_us_draws); v[1] = vkb_cnt_sum(g_us_new[0]); v[2] = vkb_cnt_sum(g_us_reused[0]);
     v[3] = vkb_cnt_sum(g_us_new[1]); v[4] = vkb_cnt_sum(g_us_reused[1]); v[5] = vkb_cnt_sum(g_us_redo); v[6] = vkb_cnt_sum(g_us_bad);
 }
+uint64_t vkb_uboset_again(void) { return vkb_cnt_sum(g_us_again); }
 
 // The program's shaders, resolved once per program serial.
 // Programs resolved before, by serial (a new serial with every SetShaders): resolving hashes the shaders' code

@@ -1037,6 +1037,7 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) {
    BindVertexAttribState 1+n words, BindVertexStreamState 16+n words, BindVertexBuffer 6 words each (address + limit). */
 static void hw_fix(cmd_t *o, size_t bytes) { o->hw_used += bytes; o->hw_used -= o->last_rec; o->last_rec = bytes; }
 static int reclog_limit(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RECLOG"); v = e ? atoi(e) : 0; } return v; }
+static uint64_t call_stat(int k); static int call_prefetching(void);   /* [UIT 0558] below */
 static int cmd_nocopy_on(void); static void nocopy_begin(cmd_t *o);   /* [UIT 0385] below, at EndRecording */
 NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
     cmd_t *o = CB(c);
@@ -1348,7 +1349,10 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
         LOG("[UIT 0534] recording buffers started at their last large size: %llu; buffer growths (realloc) %llu (TOTK_CMD_SIZE_HINT=%d)",
             (unsigned long long)g_cmd_hint_used, (unsigned long long)g_cmd_hint_grows, cmd_hint_on());
         LOG("[UIT 0555] recording buffers used again: %llu, new from the heap: %llu, %.1f MiB kept (TOTK_CMD_BUF_POOL=%d)", (unsigned long long)g_cmd_pool_hit,
-            (unsigned long long)g_cmd_pool_miss, g_cmd_pool_bytes / 1048576.0, cmd_pool_on()); } }
+            (unsigned long long)g_cmd_pool_miss, g_cmd_pool_bytes / 1048576.0, cmd_pool_on());
+        { static uint64_t p[4]; uint64_t v[4] = {call_stat(0), call_stat(1), call_stat(2), g_submits}, d = v[3] > p[3] ? v[3] - p[3] : 1;
+          LOG("[UIT 0558] called lists, a submission: %.0f calls, %.0f lists, %.0f KiB (TOTK_CMD_PREFETCH=%d)", (double)(v[0] - p[0]) / (double)d, (double)(v[1] - p[1]) / (double)d,
+              (double)(v[2] - p[2]) / 1024 / (double)d, call_prefetching()); memcpy(p, v, sizeof p); } } }
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
@@ -1438,20 +1442,52 @@ static void inline_recording(NVNcommandBuffer *c, NVNcommandHandle hd) {
         p += h.size;
     }
 }
+/* [UIT 0558] The lists of one call were recorded a while ago, mostly by other threads, so each one's header and first
+   records were a wait for memory before the copy could start. The next list's are asked for while this one is copied
+   (TOTK_CMD_PREFETCH=0: not), and the room for all of them is made at once, so the caller's buffer grows at most once.
+   Same lists, same order, same bytes. */
+static _Atomic uint64_t g_call_n, g_call_lists, g_call_bytes;
+static int cmd_prefetch_on(void) { static _Atomic int v = -1; int m = atomic_load_explicit(&v, memory_order_relaxed); if (m < 0) { const char *e = getenv("TOTK_CMD_PREFETCH"); m = !(e && *e == '0'); atomic_store_explicit(&v, m, memory_order_relaxed); } return m; }
+static uint64_t call_stat(int k) { return atomic_load_explicit(k == 0 ? &g_call_n : k == 1 ? &g_call_lists : &g_call_bytes, memory_order_relaxed); }
+static int call_prefetching(void) { return cmd_prefetch_on(); }
+static void list_prefetch(NVNcommandHandle hd, int body) {
+    const char *p = (const char *)(uintptr_t)hd;
+    if (!p) return;
+    __builtin_prefetch(p - sizeof(copy_prefix));
+    if (body) for (int k = 0; k < 6; k++) __builtin_prefetch(p + 64 * k);
+}
+static void inline_recordings(NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
+    size_t before = CB(c)->cmd_used;
+    if (n > 1 && cmd_prefetch_on()) {
+        for (int i = 1; i < n && i < 4; i++) list_prefetch(h[i], 1);
+        if (inline_bulk_on() && !cs_on()) {
+            size_t sum = 0;
+            for (int i = 0; i < n; i++) {
+                if (i + 4 < n) list_prefetch(h[i + 4], 0);
+                if (h[i] && copy_of(h[i])->magic == COPY_MAGIC) sum += copy_of(h[i])->body_bytes;   /* (a dead handle is reported by copy_touch below) */
+            }
+            if (sum && sum < ((size_t)64 << 20)) cmd_reserve(CB(c), sum);
+        }
+        for (int i = 0; i < n; i++) { if (i + 3 < n) list_prefetch(h[i + 3], 1); inline_recording(c, h[i]); }
+    } else for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    atomic_fetch_add_explicit(&g_call_n, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_call_lists, (uint64_t)(n > 0 ? n : 0), memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_call_bytes, CB(c)->cmd_used - before, memory_order_relaxed);
+}
 static void life_call(NVNcommandBuffer *c, int n, const NVNcommandHandle *h, const char *what) {   // DM_NVN_LIFELOG
     if (totk_life_on()) for (int i = 0; i < n; i++) if (totk_life_handle_has(h[i])) { totk_life_log("%s cb=%p handle=%#llx", what, (void *)c, (unsigned long long)h[i]); totk_life_cb_mark(c); }
 }
 NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     life_call(c, n, h, "copy");
     uint64_t lt = uit_lay_t0();   // [UIT 0526] an emulation layer: the lists copied into their caller
-    for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    inline_recordings(c, n, h);
     uit_lay_add(LAY_CALLCMD, lt);
 }
 NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     if (cmdlog_env()) for (int i = 0; i < n; i++) LOG("[cmd] CallCommands cb=%p handle=%#llx", (void *)c, (unsigned long long)h[i]);
     life_call(c, n, h, "call");
     uint64_t lt = uit_lay_t0();   // [UIT 0526]
-    for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    inline_recordings(c, n, h);
     uit_lay_add(LAY_CALLCMD, lt);
     if (lt) tb_main_note();
 }

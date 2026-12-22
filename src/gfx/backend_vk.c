@@ -26,6 +26,7 @@
 #include "vkb.h"
 #include "vkb_imgwb.h"
 #include "vkb_pool_tcache.h"
+#include "vkb_pool_l2.h"   // [UIT 0557]
 #include "vkb_wb3.h"
 #include "vkb_shadow_gap.h"
 #include "vkb_shader.h"
@@ -1326,7 +1327,53 @@ static int plast_mode(void) {
     }
     return g_plast;
 }
+// [UIT 0557] the larger table behind it (vkb_pool_l2.h). Modes: 0 off, 1 on, 2 check (answers compared with the pool table)
+static __thread pl2_t *t_pl2;
+static __thread vkb_bcnt_local t_pl2_hits, t_pl2_ends, t_pl2_endlk;
+static uint64_t g_pl2_hits[PTC_SLOTS], g_pl2_ends[PTC_SLOTS], g_pl2_endlk[PTC_SLOTS], g_pl2_bad;
+static int pl2_mode(void) {
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_POOL_L2");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' ? 2 : 1;
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0557] memory pools remembered per thread: %s (TOTK_VK_POOL_L2)", m == 2 ? "256, every answer checked" : m ? "256 behind the first 8" : "8, as before");
+    return m;
+}
+static pl2_t *pl2(void) {
+    if (!t_pl2 && !(t_pl2 = calloc(1, sizeof *t_pl2))) die("pool lookup table");
+    return t_pl2;
+}
+static int pl2_w(void) { return t_worker > 0 && t_worker < PTC_SLOTS ? t_worker : 0; }
+static void pl2_bad(const char *what, uint64_t addr) {
+    uint64_t n = __atomic_add_fetch(&g_pl2_bad, 1, __ATOMIC_RELAXED);
+    if (n <= 16) VLOG("[UIT 0557] check: %s for %#llx remembered differently from the pool table", what, (unsigned long long)addr);
+}
+static const pool_ent *pool_find(uintptr_t addr, uint64_t len);
+static const ptc_read *pl2_lookup(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
+    int m = pl2_mode();
+    if (!m || !t_pl2) return NULL;
+    const ptc_read *e = pl2_find(t_pl2, addr, len, sub, gen);
+    if (!e) return NULL;
+    if (m == 2) {   // the pool table may have changed since gen was read: then nothing can be said
+        vkb_rw_read(&g_pool_mu, LK_POOLS);
+        const pool_ent *p = pool_find((uintptr_t)addr, len);
+        int same = atomic_load_explicit(&g_pool_gen, memory_order_acquire) != gen ||
+                   (p && (p->no_shadow ? e->ns && e->sbuf == (void *)p->buf && e->base == p->base : e->copy && p->sh && p->sync_sub == sub && e->base == p->base && e->soff == p->soff && e->sbuf == (void *)p->sbuf));
+        vkb_rw_read_end(&g_pool_mu);
+        if (!same) { pl2_bad("a pool", addr); return NULL; }
+    }
+    vkb_bcnt_add(&t_pl2_hits, &g_pl2_hits[pl2_w()]);
+    return e;
+}
+static const ptc_read *ptc_lookup1(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen);
 static const ptc_read *ptc_lookup(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
+    const ptc_read *e = ptc_lookup1(addr, len, sub, gen);
+    return e ? e : pl2_lookup(addr, len, sub, gen);
+}
+static const ptc_read *ptc_lookup1(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
     int m = plast_mode(), fast = 0;
     const ptc_read *e = ptc_find_last(&t_ptc, addr, len, sub, gen, m != 0, &fast);
     if (fast) {
@@ -1351,11 +1398,12 @@ static void ptc_flush(void) {   // the end of a chunk: this thread's counts so f
     vkb_bcnt_flush(&t_ptc_hits, ptc_total(1));
     vkb_bcnt_flush(&t_ptc_misses, ptc_total(0));
 }
-static void ptc_note(const pool_ent *p, uint64_t sub, uint64_t gen) {   // g_pool_mu held: p is done for sub
+static void ptc_note(const pool_ent *p, uint64_t addr, uint64_t sub, uint64_t gen) {   // g_pool_mu held: p is done for sub
     int copy = p->sh && !p->no_shadow && p->sync_sub == sub;
     if (!copy && !p->no_shadow) return;
-    ptc_read e = {p->lo, p->hi, sub, gen, p->base, p->soff, (void *)p->sbuf, copy, p->no_shadow};
+    ptc_read e = {p->lo, p->hi, sub, gen, p->base, p->soff, (void *)(copy ? p->sbuf : p->buf), copy, p->no_shadow};   // [UIT 0557] never copied: game memory's own buffer
     ptc_put(&t_ptc, &e);
+    if (pl2_mode()) pl2_put(pl2(), addr, &e);   // [UIT 0557]
 }
 // [UIT 0449] TOTK_VK_FENCE_EARLY: the last chunk of this submission with a GPU write to a pool's copy (vkb_fwait.h
 // fe_pos_word; outside a chunk: unknown), noted for every write, also those the per-thread cache answers (vkb_mt_submit:
@@ -1377,7 +1425,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
         pool_ent *p = pool_find_mut((uintptr_t)addr, len);
         int done = !p || p->no_shadow || p->sync_sub == sub;
         if (p) { __atomic_store_n(&p->used_sub, sub, __ATOMIC_RELAXED); pbc_note(p, sub); }
-        if (fp && p && done) ptc_note(p, sub, gen);
+        if (fp && p && done) ptc_note(p, addr, sub, gen);
         vkb_rw_read_end(&g_pool_mu);
         if (done) return;
     }
@@ -1393,7 +1441,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
         sync_flush();
         if (ok && write) wb_add(p, addr, len);
         if (fp && (ok || p->no_shadow)) {
-            ptc_note(p, sub, gen);
+            ptc_note(p, addr, sub, gen);
             if (ok && write) ptc_wput(&t_ptc, addr, len, sub, gen);
         }
     }
@@ -1405,6 +1453,8 @@ int vkb_pool_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off)
     if (ptc_on()) {
         const ptc_read *e = ptc_lookup(addr, len, g_fence + 1, atomic_load_explicit(&g_pool_gen, memory_order_acquire));   // [UIT 0538]
         if (e && e->copy) { *buf = (VkBuffer)e->sbuf; *off = e->soff + (addr - e->base); ptc_count(1); return 1; }
+        if (e && e->ns && pl2_mode()) { *buf = (VkBuffer)e->sbuf; *off = addr - e->base; fw_gm(FWG_POOL); ptc_count(1); return 1; }   // [UIT 0557]
+        ptc_count(0);   // [UIT 0557] (these takes of the lock were not counted)
     }
     vkb_rw_read(&g_pool_mu, LK_POOLS);
     pool_ent *p = pool_find_mut((uintptr_t)addr, len);
@@ -1421,7 +1471,11 @@ int vkb_pool_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off)
 static pool_ent *pool_find_mut(uintptr_t addr, uint64_t len) { return (pool_ent *)pool_find(addr, len); }
 uint64_t vkb_pool_extent(uint64_t addr) {   // [UIT 0331] the farthest end among the pools holding addr
     if (g_ok != 1 || !addr) return 0;
-    uint64_t best = 0;
+    uint64_t best = 0, was = 0;
+    int m = pl2_mode(), had = 0;   // [UIT 0557] asked several times for every storage buffer behind a pointer
+    uint64_t gen = m ? atomic_load_explicit(&g_pool_gen, memory_order_acquire) : 0;   // before the lookup
+    if (m && (had = pl2_end(pl2(), addr, gen, &was)) && m != 2) { vkb_bcnt_add(&t_pl2_ends, &g_pl2_ends[pl2_w()]); return was; }
+    vkb_bcnt_add(&t_pl2_endlk, &g_pl2_endlk[pl2_w()]);
     vkb_rw_read(&g_pool_mu, LK_POOLS);
     int lo = 0, hi = g_npools - 1, found = -1;
     while (lo <= hi) {
@@ -1431,6 +1485,8 @@ uint64_t vkb_pool_extent(uint64_t addr) {   // [UIT 0331] the farthest end among
     for (int i = found; i >= 0 && i > found - 4; i--)   // nested / adjacent pools, as pool_find
         if (addr >= g_pools[i].lo && addr < g_pools[i].hi && g_pools[i].hi - addr > best) best = g_pools[i].hi - addr;
     vkb_rw_read_end(&g_pool_mu);
+    if (had && was != best && atomic_load_explicit(&g_pool_gen, memory_order_acquire) == gen) pl2_bad("a pool's end", addr);
+    if (m) pl2_end_put(pl2(), addr, gen, best);
     return best;
 }
 
@@ -3529,6 +3585,17 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                 uint64_t h = 0, m = 0;
                 for (int k = 0; k < PTC_SLOTS; k++) { h += __atomic_load_n(&g_ptc_n[k].hits, __ATOMIC_RELAXED); m += __atomic_load_n(&g_ptc_n[k].misses, __ATOMIC_RELAXED); }
                 VLOG("per frame: pool lookups without the lock %.0f, with it %.0f (TOTK_VK_POOL_FASTPATH)", (double)(h - ph) / f, (double)(m - pm) / f);
+                {   // [UIT 0557]
+                    static uint64_t p2[3];
+                    uint64_t v[3] = {0, 0, 0};
+                    for (int k = 0; k < PTC_SLOTS; k++) { v[0] += __atomic_load_n(&g_pl2_hits[k], __ATOMIC_RELAXED); v[1] += __atomic_load_n(&g_pl2_ends[k], __ATOMIC_RELAXED); v[2] += __atomic_load_n(&g_pl2_endlk[k], __ATOMIC_RELAXED); }
+                    VLOG("per frame: [UIT 0557] pools found in the larger table %.0f; pool ends answered from it %.0f, with the lock %.0f; wrong answers found by the check: %llu",
+                         (double)(v[0] - p2[0]) / f, (double)(v[1] - p2[1]) / f, (double)(v[2] - p2[2]) / f, (unsigned long long)__atomic_load_n(&g_pl2_bad, __ATOMIC_RELAXED));
+                    memcpy(p2, v, sizeof p2);
+                    uint64_t vkb_uboset_again(void); static uint64_t pg; uint64_t g = vkb_uboset_again();
+                    if (g != pg) VLOG("per frame: [UIT 0557] draws with the texture set of the draw before them %.0f", (double)(g - pg) / f);
+                    pg = g;
+                }
                 {   // [UIT 0538]
                     static uint64_t pfa;
                     uint64_t fa = 0;
