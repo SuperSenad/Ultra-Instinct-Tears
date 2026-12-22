@@ -7,6 +7,7 @@
 // otherwise; the default (auto, auto) is the above with minImageCount + 1 images.
 // [UIT 0068] With TOTK_ASPECT the picture is shown at that shape (uit_present_aspect), not the canvas's own.
 // [UIT 0346] vkp_screenshot: the next frame with a game picture is also copied to a host buffer (shot_record).
+#include "present_excl.h"   // [UIT 0563]
 #include "present.h"
 #include "present_fsr.h"
 #include "present_color.h"   // [UIT 0488]
@@ -172,7 +173,7 @@ static int create_swapchain(void) {
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > MAX_IMAGES) count = MAX_IMAGES;
     shot_src = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;   // [UIT 0346] screenshots
-    VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .pNext = vk_latency_swapchain_next(NULL), .surface = vkc.surface,
+    VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .pNext = vk_latency_swapchain_next(vkp_excl_next(NULL, g_window)), .surface = vkc.surface,
         .minImageCount = count, .imageFormat = format, .imageColorSpace = pick.colorSpace, .imageExtent = extent,
         .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                              (shot_src ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
@@ -356,9 +357,10 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
         if (!create_swapchain()) return 0;
     }
     vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
+    vkp_excl_poll(swapchain, g_window);   // [UIT 0563]
     uint32_t idx;
     VkResult r = vk.vkAcquireNextImageKHR(vkc.device, swapchain, UINT64_MAX, image_ready[slot], VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) { atomic_store(&resized, 1); return 0; }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || vkp_excl_lost(r)) { atomic_store(&resized, 1); return 0; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_check(r, "vkAcquireNextImageKHR"); return 0; }
     vk.vkResetFences(vkc.device, 1, &in_flight[slot]);
     VkCommandBuffer cb = cmd[slot];
@@ -455,7 +457,7 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     // the output image (and FSR's images, present_fsr.c) are free again after this -- also when the present failed
     if (out) vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
     if (shot) uit_shot_ready(shot);   // copied (the fence above): a thread of its own writes the PNG
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&resized, 1);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || vkp_excl_lost(r)) atomic_store(&resized, 1);
     else if (r != VK_SUCCESS) { vk_check(r, "vkQueuePresentKHR"); return 0; }
     atomic_fetch_add(&presented, 1);
     return 1;
