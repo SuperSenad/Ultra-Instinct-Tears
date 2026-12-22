@@ -940,7 +940,8 @@ NVN(nvnQueueFinish, void, NVNqueue *q) { NVN_BLOCKING(); (void)q; totk_tl(TL_FIN
 NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
     memset(c, 0, sizeof(cmd_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d; CB(c)->inline_cur = ~0ull; CB(c)->inline_end = 0; return 1;
 }
-NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { free(CB(c)->seg); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0; }
+static void cmd_seg_free(uint8_t *seg, size_t cap);   // [UIT 0555] below
+NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { cmd_seg_free(CB(c)->seg, (size_t)(CB(c)->end - CB(c)->seg)); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0; }
 NVN(nvnCommandBufferSetMemoryCallback, void, NVNcommandBuffer *c, PFNNVNCOMMANDBUFFERMEMORYCALLBACKPROC cb) { CB(c)->cb = cb; }
 NVN(nvnCommandBufferSetMemoryCallbackData, void, NVNcommandBuffer *c, void *d) { CB(c)->cb_data = d; }
 static uint8_t *align8(uint8_t *p) { return (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7); }
@@ -969,6 +970,7 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, si
 // encodings); our records are larger and would overwrite each other there. The game's memory is accounted only.
 #include "nvn_cmd_hint.h"   // [UIT 0534] TOTK_CMD_SIZE_HINT
 #include "nvn_cmd_pool.h"   // [UIT 0555] TOTK_CMD_BUF_POOL
+static void cmd_seg_free(uint8_t *seg, size_t cap) { cmd_pool_put(seg, cap); }   // the game finalizes ~50 command buffers a frame
 static void cmd_reserve(cmd_t *o, size_t need) {
     if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
     size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;

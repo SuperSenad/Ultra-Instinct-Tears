@@ -52,6 +52,6 @@ int main(void) {
     CHECK(c == 200000 && o[65535] == 7 && g_cmd_pool_hit == h, "off: realloc as before"); cmd_pool_put(o, 200000); CHECK(g_cmd_pool_bytes == kb, "off: nothing kept");
     FILE *f = fopen("src/gfx/nvn/hle_nvn.c", "r");
     if (f) { static char s[4 << 20]; size_t n = fread(s, 1, sizeof s - 1, f); s[n] = 0; fclose(f);
-        CHECK(strstr(s, "cmd_pool_grow(o->seg,") && strstr(s, "cmd_pool_put(pf, sz)"), "hle_nvn.c does not use the pool"); }
+        CHECK(strstr(s, "cmd_pool_grow(o->seg,") && strstr(s, "cmd_pool_put(pf, sz)") && strstr(s, "cmd_seg_free(CB(c)->seg"), "hle_nvn.c does not use the pool"); }
     printf(fails ? "%d failed\n" : "all ok\n", (int)fails); return fails != 0;
 }
