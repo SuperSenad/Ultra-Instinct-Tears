@@ -275,6 +275,11 @@ void uit_bench_poll(uint64_t now) {
         }
         SDL_UnlockMutex(mx);
     }
+    {   // [UIT 0564] TOTK_BENCH_AT=<s>: a benchmark by itself that long after the start, once the window is in front
+        static int64_t at = -1;
+        if (at < 0) { const char *e = SDL_getenv("TOTK_BENCH_AT"); at = e ? (int64_t)atoi(e) * 1000 : 0; }
+        if (at > 0 && now >= (uint64_t)at && !running && !saving && !uit_bg_away()) { at = 0; uit_bench_toggle(); }
+    }
     if (!running) return;
     if (uit_bg_away()) background = 1;
     uint64_t l = 0;

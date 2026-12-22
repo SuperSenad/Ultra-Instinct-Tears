@@ -9,9 +9,12 @@
 // The types are written out here: vulkan_win32.h is not in every header set this is built with.
 #include "vk.h"
 #include "present_excl.h"
+#include "../runtime/logline.h"
+#include <SDL3/SDL.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
+#define LOG(...) uit_logline("[totk-vk] " __VA_ARGS__)
 
 typedef struct { int sType; const void *pNext; int mode; } excl_info;           // VkSurfaceFullScreenExclusiveInfoEXT
 typedef struct { int sType; const void *pNext; void *monitor; } excl_monitor;   // VkSurfaceFullScreenExclusiveWin32InfoEXT
