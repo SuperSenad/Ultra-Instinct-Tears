@@ -157,7 +157,9 @@ static void live_state(Job *j) {
     uint64_t bn = atomic_load_explicit(&g_uit_gpu_busy_n, memory_order_relaxed);
     double busy = bn ? atomic_load_explicit(&g_uit_gpu_busy_us, memory_order_relaxed) / 1000.0 / (double)bn : -1;
     char gb[96];
-    if (busy >= 0) snprintf(gb, sizeof gb, "%.2f ms a frame (%llu frames)", busy, (unsigned long long)bn);
+    int vkb_parts_time(void);   // [UIT 0544]
+    if (busy >= 0) snprintf(gb, sizeof gb, "%.2f ms a frame (%llu frames)%s", busy, (unsigned long long)bn,
+                            vkb_parts_time() ? ", without its waits" : ", its waits for the CPU included");
     else snprintf(gb, sizeof gb, "not measured");
     int mtl_frame_ahead_on(void);
     const char *bm = getenv("TOTK_VK_BARRIER_MERGE"), *sa = getenv("TOTK_SHADER_ASYNC");

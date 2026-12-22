@@ -1479,7 +1479,8 @@ static int g_op_said[OP_COUNT_];
 
 typedef struct job { uint64_t fence; post_op *ops; int n; int slot; uint64_t *wb; int nwb; struct job *next; uint64_t *vf; int nvf; wb3_snap *m3;
                     vkb_iwb_rec *iw; int niw; uint64_t frame;
-                    _Atomic int fe_st; uint64_t fe_t; int fe_wbv; } job;   // iw: [UIT 0054] images copied back (the slot's g_iwbst); frame: [UIT 0439] mtl_set_frame's at commit
+                    _Atomic int fe_st; uint64_t fe_t; int fe_wbv; int ts_parts; } job;   // ts_parts: [UIT 0544] early parts whose times are in g_tspq
+                    // iw: [UIT 0054] images copied back (the slot's g_iwbst); frame: [UIT 0439] mtl_set_frame's at commit
 // fe_st, fe_t: [UIT 0449] TOTK_VK_FENCE_EARLY: who lays its image copy backs down and writes its events and counters
 // (vkb_fwait.h fe_claim / fe_retire_take), and when the game's wait did (mtl_fence_early_wait); fe_wbv: its buffer
 // copy backs went with the image copy backs (FW_WBV), so the wait merges those too
@@ -1696,7 +1697,7 @@ static void dead_reap(uint64_t done) {   // the GPU finished up to `done`
 }
 
 static void gpu_span(int slot, uint64_t fence);
-static void gpu_frame_add(int slot);
+static void gpu_frame_add(int slot, int parts);
 // Retires submissions in order: waits for the GPU, writes their events and counters, completes their fence.
 // ---- [UIT 0054] GPU-drawn images copied back to game memory (vkb_tex.c records the copies; TOTK_VK_IMAGE_WRITEBACK) ----
 // The copies go to host memory of their own per slot (cached: the CPU reads it), apart from the buffer copy back's:
@@ -1878,7 +1879,7 @@ static void *retire_thread(void *unused) {
         uint64_t rt0 = runtime_now_ns();   // [UIT 0250]
         if (fw_times_on()) fw_time(&g_fw, j->fence, FW_T_GPU, rt0);   // [UIT 0441]
         if (totk_tl_on()) gpu_span(j->slot, j->fence);   // TOTK_TIMELINE: when the GPU ran this command buffer
-        gpu_frame_add(j->slot);   // [UIT native] GPU time per game frame (mtl_gpu_ms)
+        gpu_frame_add(j->slot, j->ts_parts);   // [UIT native] GPU time per game frame (mtl_gpu_ms)
         int early = 0;   // [UIT 0449] the game's wait did the rest already (mtl_fence_early_wait)
         if (mtl_fence_early_on()) { int t; while ((t = fe_retire_take(&j->fe_st)) < 0) sched_yield(); early = t; }
         if (j->wb && !(early && j->fe_wbv)) wb_merge(j->wb, j->nwb, g_wbst[j->slot].map, j->m3, j->frame + 1);   // GPU writes into game memory ([UIT 0439] GPU-only ones held)
@@ -2122,13 +2123,37 @@ void submit_start(void) {
 // time the recording thread waits for a free command slot (the GPU is behind).
 static VkQueryPool g_tsq;
 static int g_ts_used[SLOTS];
+// [UIT 0544] the start and end of every part of a submission sent early (vkb_gpuframe.h gpu_busy_parts): part k's start is
+// query 2k of its slot's range, its end 2k + 1. The first part's start and the last one's end are g_tsq's as before.
+// g_ts_np: the early parts of the submission being recorded whose end is timed (one thread at a time: g_early_gate).
+enum { TS_PARTS = 32 };
+// TOTK_GPU_PARTS_TIME=1 only, off by default: with it on, three runs of three on an RTX 3080 Ti with NVIDIA Reflex on had
+// a 20-50 ms hitch several times a second (2026-12-21: the frame thread waited in Reflex's sleep, vk/latency.c). Off,
+// nothing is recorded for it: the GPU gets the same commands as before 0544.
+static VkQueryPool g_tspq;
+static int g_ts_np;
+int vkb_parts_time(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_GPU_PARTS_TIME");
+        v = e && *e == '1';
+        if (v) VLOG("[UIT 0544] TOTK_GPU_PARTS_TIME=1: GPU busy leaves out the GPU's waits between the parts of a frame (can cause hitches with NVIDIA Reflex)");
+    }
+    return v;
+}
 static uint64_t g_gpu_ns, g_slot_wait_ns;
 static void gpu_time_begin(int slot) {   // into the slot's own command buffer (the submission's first)
     if (!g_tsq) {
         VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * SLOTS};
         if (!vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tsq), "timestamp pool")) return;
         vk.vkResetQueryPool(vkc.device, g_tsq, 0, 2 * SLOTS);
+        ci.queryCount = 2 * SLOTS * TS_PARTS;   // [UIT 0544]
+        if (!vkb_parts_time()) g_tspq = VK_NULL_HANDLE;
+        else if (vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tspq), "part timestamp pool")) vk.vkResetQueryPool(vkc.device, g_tspq, 0, 2 * SLOTS * TS_PARTS);
+        else g_tspq = VK_NULL_HANDLE;
     }
+    g_ts_np = 0;
+    if (g_tspq) vk.vkCmdResetQueryPool(g_slots[slot].cb, g_tspq, (uint32_t)(2 * TS_PARTS * slot), 2 * TS_PARTS);
     if (g_ts_used[slot]) {   // the slot's previous submission is complete
         uint64_t t[2];
         if (vk.vkGetQueryPoolResults(vkc.device, g_tsq, (uint32_t)(2 * slot), 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
@@ -2137,6 +2162,18 @@ static void gpu_time_begin(int slot) {   // into the slot's own command buffer (
     }
     vk.vkCmdResetQueryPool(g_slots[slot].cb, g_tsq, (uint32_t)(2 * slot), 2);
     vk.vkCmdWriteTimestamp2(g_slots[slot].cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g_tsq, (uint32_t)(2 * slot));
+}
+// [UIT 0544] part k of the submission: k early parts went before it. Start: into its first command buffer (not the first
+// part's, which has g_tsq's). End: of an early part, into a command buffer after its last chunk. No room: not timed, the
+// rest of the submission counts as one part.
+static void gpu_part_begin(VkCommandBuffer cb, int k) {
+    if (g_tspq && k > 0 && k == g_ts_np && k < TS_PARTS)
+        vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g_tspq, (uint32_t)(2 * (TS_PARTS * g_cur + k)));
+}
+static int gpu_part_timed(int k) { return g_tspq && k == g_ts_np && k + 1 < TS_PARTS; }
+static void gpu_part_end(VkCommandBuffer cb, int k) {
+    vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, g_tspq, (uint32_t)(2 * (TS_PARTS * g_cur + k) + 1));
+    g_ts_np = k + 1;
 }
 // The GPU span of a completed command buffer on the host clock: it ended about when the retire thread saw its fence
 // (the thread waits on fences in order), and lasted what its two timestamps say.
@@ -2158,13 +2195,16 @@ static _Atomic uint64_t g_slot_frame[SLOTS];   // the frame of each slot's last 
 #include "vkb_gpuframe.h"
 static gpu_frame g_gf[GFN];
 void mtl_set_frame(uint64_t f) { atomic_store_explicit(&g_vk_frame, f, memory_order_relaxed); }
-static void gpu_frame_add(int slot) {   // the retire thread, after the slot's fence
-    uint64_t t[2], end = runtime_now_ns();
+static void gpu_frame_add(int slot, int parts) {   // the retire thread, after the slot's fence; parts: [UIT 0544] early parts timed
+    uint64_t t[2], p[2 * TS_PARTS], end = runtime_now_ns();
     if (!g_tsq || slot < 0 || slot >= SLOTS) return;
     if (vk.vkGetQueryPoolResults(vkc.device, g_tsq, (uint32_t)(2 * slot), 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0]) return;
     uint64_t dur = (uint64_t)((double)(t[1] - t[0]) * vkc.props.limits.timestampPeriod), beg = end > dur ? end - dur : 0;
     static uint64_t last_end;   // [UIT 0476] the retire thread only
-    uint64_t busy = (uint64_t)((double)gpu_busy_part(&last_end, t[0], t[1]) * vkc.props.limits.timestampPeriod);
+    if (parts > 0 && (!g_tspq || parts >= TS_PARTS ||   // [UIT 0544] end of part 0 .. start of the last part: 2 * parts in a row
+                      vk.vkGetQueryPoolResults(vkc.device, g_tspq, (uint32_t)(2 * TS_PARTS * slot + 1), (uint32_t)(2 * parts), sizeof *p * 2 * (size_t)parts,
+                                               p, sizeof *p, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)) parts = 0;
+    uint64_t busy = (uint64_t)((double)gpu_busy_parts(&last_end, t[0], t[1], p, parts) * vkc.props.limits.timestampPeriod);
     gpu_frame_put2(g_gf, atomic_load_explicit(&g_slot_frame[slot], memory_order_relaxed), beg, end, dur, busy);
 }
 double mtl_gpu_ms(uint64_t f) { return gpu_frame_ms(g_gf, f); }
@@ -2184,8 +2224,8 @@ static void gpu_frames_recent2(uint64_t n, double *avg, double *worst, uint64_t 
     if (busy) *busy = c ? b / c : 0;
 }
 static void gpu_frames_recent(uint64_t n, double *avg, double *worst, uint64_t *got) { gpu_frames_recent2(n, avg, worst, got, NULL); }
-// [UIT 0232] the [critical path] line's GPU time: the average of the last 300 measured frames, -1 when none
-double vkb_gpu_ms_recent(void) { double a, w; uint64_t g; gpu_frames_recent(300, &a, &w, &g); return g ? a : -1; }
+// [UIT 0232] the [critical path] line's GPU time: the average of the last 300 measured frames, -1 when none ([UIT 0544] busy time)
+double vkb_gpu_ms_recent(void) { double a, w, b; uint64_t g; gpu_frames_recent2(300, &a, &w, &g, &b); return g ? b : -1; }
 static void gpu_time_end(int slot, VkCommandBuffer cb) {   // into the submission's last command buffer
     if (!g_tsq) return;
     vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, g_tsq, (uint32_t)(2 * slot + 1));
@@ -3400,8 +3440,10 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
             double ga, gw, gb; uint64_t gn; gpu_frames_recent2(300, &ga, &gw, &gn, &gb);
             VLOG("per frame: GPU %.1f ms (whole submissions), recording waited %.1f ms for a free command slot; "
                  "GPU per game frame: %.1f ms average, %.1f ms worst (%llu frames measured); [UIT 0476] GPU busy %.1f ms average "
-                 "(overlapping submissions counted once)",
-                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb);
+                 "(overlapping submissions counted once; [UIT 0544] %s)",
+                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb,
+                 vkb_parts_time() ? "without the GPU's waits for the rest of a frame, which the times before it include"
+                                  : "with the GPU's waits for the rest of a frame: more than its real work");
             vkb_mem_log();   // [UIT native] TOTK_VK_MEMLOG=1: video memory budget and process memory
             pgpu = g_gpu_ns; pwait = g_slot_wait_ns;
             static uint64_t pl[LK_COUNT], pn[LK_COUNT];
@@ -3926,6 +3968,7 @@ uint64_t mtl_sub_commit(void) {
     g_wb_m3 = NULL;
     g_wb_ranges = NULL; g_vf_ranges = NULL; g_vf_nranges = 0;
     j->fe_wbv = pre_wb && vis_at;   // [UIT 0449]
+    j->ts_parts = g_ts_np;   // [UIT 0544]
     if (fw_times_on()) {   // [UIT 0441] before it can reach the GPU; [UIT 0449] with what the game can see of it (vkb_fwait.h)
         // FW_GM: touched for any submission number from this recording's start to the one after it (what was recorded
         // here after the fence count went up, mirrors written back); a recording that overlapped this one (another
@@ -4542,6 +4585,7 @@ static void early_try(int wait) {
         g_slot_cb_sent = 1;
     } else {
         VkCommandBuffer m = wp_get(g_cur, VKB_MAXREC);
+        gpu_part_begin(m, g_early_sent);   // [UIT 0544]
         glue(m, &g_pro_trk);
         vk.vkEndCommandBuffer(m);
         EARLY_CB(m);
@@ -4555,6 +4599,12 @@ static void early_try(int wait) {
         vk.vkEndCommandBuffer(m);
         EARLY_CB(m);
         EARLY_CB(g_ch[k].cb);
+    }
+    if (gpu_part_timed(g_early_sent)) {   // [UIT 0544]
+        VkCommandBuffer m = wp_get(g_cur, VKB_MAXREC);
+        gpu_part_end(m, g_early_sent);
+        vk.vkEndCommandBuffer(m);
+        EARLY_CB(m);
     }
     pthread_mutex_unlock(&g_pro_mu);
 #undef EARLY_CB
@@ -4677,6 +4727,7 @@ void vkb_mt_submit(const uint64_t *h, int n) {   // after mtl_sub_begin and the 
     if (!g_slot_cb_sent) glue(g_slots[g_cur].cb, &g_pro_trk);
     else {   // [native-1031] early parts went first: the last prologue segment's moves get their own command buffer
         VkCommandBuffer m = wp_get(g_cur, VKB_MAXREC);
+        gpu_part_begin(m, g_early_sent);   // [UIT 0544]
         glue(m, &g_pro_trk);
         vk.vkEndCommandBuffer(m);
         g_mt_list[g_mt_nlist++] = m;

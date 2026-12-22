@@ -7,8 +7,8 @@ locals (K = 8, the build's, and K = 2 and 32, and the plain form of a function b
 random states, and every X and V register, the flags, the buffer and the stack must come out the same. Also: the
 forms a function keeps in the Cpu (VMASK 0), and the Windows compiler builds the code without warnings.
     python3 tools/tests/test_vlocals.py [programs] [states]
-Needs clang + ld.lld with the AArch64 target (CLANG_BIN, default the builder's LLVM) and a host C compiler (CC)."""
-import os, pathlib, random, re, subprocess, sys, tempfile
+Needs clang + ld.lld with the AArch64 target (CLANG_BIN, default the clang on PATH) and a host C compiler (CC)."""
+import os, pathlib, random, re, shutil, subprocess, sys, tempfile
 from collections import Counter
 HERE = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HERE / 'tools' / 'lifter'))
@@ -24,7 +24,7 @@ from lifter import Lifter
 NPROG = int(sys.argv[1]) if len(sys.argv) > 1 else 120
 NSTATE = int(sys.argv[2]) if len(sys.argv) > 2 else 6
 CC = os.environ.get('CC') or 'clang'
-BIN = pathlib.Path(os.environ.get('CLANG_BIN') or HERE.parent / 'builder' / 'LLVM-23.1.3-Linux-X64' / 'bin')
+BIN = pathlib.Path(os.environ.get('CLANG_BIN') or os.path.dirname(os.path.realpath(shutil.which('clang') or 'clang')))
 BASE = 0x800100000
 ok = True
 def check(c, w):

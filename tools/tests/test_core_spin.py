@@ -93,7 +93,7 @@ int main(void) {
         if (tw_on() && g[2]) late++;   // the sleep ended by its timeout, not by the grant's wake
         g[1] = -1; us = run(50, 0, g);               // nobody grants: back after the 250 us
         if (g[0] != -1 || us < 250) { printf("FAIL no grant: core %d after %.0f us\n", g[0], us); bad++; }
-        g[1] = -1; us = run(250, 200, g);            // 250: spins all of it (no sleep), as before 0357
+        g[1] = -1; us = run(250, 120, g);            // 250: spins until the core comes (no sleep), as before 0357 (120: 200 left a busy PC only 50 us)
         if (g[0] != 1 || (tw_on() && g[1] != 0)) { printf("FAIL 250: core %d, %d sleeps\n", g[0], g[1]); bad++; }
         g[1] = -1; us = run(0, 100, g);              // 0: sleeps at once, still woken by the grant
         if (g[0] != 1 || us < 90) { printf("FAIL 0: core %d after %.0f us\n", g[0], us); bad++; }

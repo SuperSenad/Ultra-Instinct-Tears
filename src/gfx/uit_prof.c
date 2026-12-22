@@ -9,6 +9,7 @@
 // the PGO / ThinLTO builds of setup.py), or the frame-rate limit when the game sleeps to it.
 #include "uit_prof.h"
 #include "uit_crit.h"
+#include "uit_frametime.h"   // [UIT 0543] g_uit_bg_frames
 #include "uit_tbud.h"   // [UIT 0526]
 
 #include <stdio.h>
@@ -317,6 +318,13 @@ void uit_cp_report(uint64_t frame, uint64_t frames, uint64_t wall_ns, double gpu
         x[CX_REC_BIGDRAWS] / nf);
     uit_tb_report(nf);   // [UIT 0526]
     char v[512];
+    static uint64_t pbg;   // [UIT 0543] mostly in the background: the sleep is that cap's, and says nothing about headroom
+    uint64_t bg = atomic_load_explicit(&g_uit_bg_frames, memory_order_relaxed), bgn = bg - pbg;
+    pbg = bg;
+    if ((double)bgn > 0.5 * nf)
+        LOG("[critical path]   -> the frame waits on the background cap (TOTK_BG_FPS): the window was not in front for %llu of these %.0f frames",
+            (unsigned long long)bgn, nf);
+    else
     LOG("[critical path]   -> the frame waits on %s", uit_cp_verdict(fr, F(CPT_FRAME, CP_SYNC_X), F(CPT_FRAME, CP_SYNC_GPU), F(CPT_FRAME, CP_DRAIN),
                                                                F(CPT_FRAME, CP_ACQ_PACE), xbusy, X(CX_REC_WAIT),
                                                                F(CPT_OTHER, CP_SYNC_X) + F(CPT_OTHER, CP_DRAIN), v, (int)sizeof v));

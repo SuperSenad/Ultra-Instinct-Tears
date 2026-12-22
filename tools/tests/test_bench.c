@@ -76,6 +76,7 @@ static void test_race(void) {
     reset_ring();
     uit_ft_use(1);
     int total = 2000000;
+    uit_ft_push(0);   // [UIT 0543] a first take (since 0) reports nothing lost: start after one, or a late reader miscounts
     pthread_t t;
     pthread_create(&t, NULL, pusher, &total);
     static float out[UIT_FT_RING];

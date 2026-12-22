@@ -27,16 +27,14 @@ int main(int argc, char **argv) {
     auto schema = parse_schema(mini::string(buf, n), &err);
     CHECK(err.empty());
     const Setting *q = find(schema, "TOTK_QUALITY_REDUCTION"), *l = find(schema, "TOTK_LOD_IMPROVE"),
-                  *sh = find(schema, "TOTK_SHADOW_RES"), *fx = find(schema, "TOTK_GAME_FXAA"),
-                  *pr = find(schema, "TOTK_LIFT_PROBE");
-    CHECK(q && l && sh && fx && pr);
-    if (!(q && l && sh && fx && pr)) return 1;
+                  *sh = find(schema, "TOTK_SHADOW_RES"), *fx = find(schema, "TOTK_GAME_FXAA");
+    CHECK(q && l && sh && fx);
+    if (!(q && l && sh && fx)) return 1;
+    CHECK(!find(schema, "TOTK_LIFT_PROBE"));                     // always on now (launcher/fixed-settings.ini)
     CHECK(q->lift == "quality" && l->lift == "lod" && sh->lift == "shadow");
-    CHECK(fx->lift.empty() && pr->lift.empty());                 // the GPU FXAA path and the probe work in any build
-    CHECK(q->def == "-" && l->def == "off" && sh->def == "-" && fx->def == "-" && pr->def == "on");   // safe defaults
-    CHECK(q->group == "Detail and pop-in" && sh->group == "Detail and pop-in" && pr->group == "Troubleshooting");
-    // the probe's path quoted in the greyed-out text must be the real entry
-    CHECK(pr->tab == "advanced" && pr->name == "Shadow-size check");
+    CHECK(fx->lift.empty());                                     // the GPU FXAA path works in any build
+    CHECK(q->def == "-" && l->def == "off" && sh->def == "-" && fx->def == "-");   // safe defaults
+    CHECK(q->group == "Detail and pop-in" && sh->group == "Detail and pop-in");
 
     LiftFeatures none = parse_lift_features("");                 // a build lifted before 0070
     CHECK(!none.known);
