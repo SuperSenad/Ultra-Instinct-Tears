@@ -43,13 +43,17 @@ static inline int go_diff(const go_use *a, int na, go_use *b, int nb) {
 
 #ifdef _WIN32
 #include <windows.h>
-#include <pdh.h>
 #include <tlhelp32.h>
+// (pdh.h is not in every toolchain this is built with: what is used of it, all taken from pdh.dll at run time)
+typedef LONG PDH_STATUS;
+typedef HANDLE PDH_HQUERY, PDH_HCOUNTER;
+typedef struct { DWORD CStatus; FILETIME TimeStamp; LONGLONG FirstValue, SecondValue; DWORD MultiCount; } go_raw;
+typedef struct { LPWSTR szName; go_raw RawValue; } go_raw_item;
 enum { GO_MAX = 1024 };
 typedef struct { int n; uint64_t at; go_use u[GO_MAX]; } go_snap;
 static inline int go_read(go_snap *s) {   // 0: no such counters
     static PDH_STATUS(WINAPI *open)(LPCWSTR, DWORD_PTR, PDH_HQUERY *), (WINAPI *add)(PDH_HQUERY, LPCWSTR, DWORD_PTR, PDH_HCOUNTER *),
-        (WINAPI *collect)(PDH_HQUERY), (WINAPI *arr)(PDH_HCOUNTER, LPDWORD, LPDWORD, PPDH_RAW_COUNTER_ITEM_W), (WINAPI *shut)(PDH_HQUERY);
+        (WINAPI *collect)(PDH_HQUERY), (WINAPI *arr)(PDH_HCOUNTER, LPDWORD, LPDWORD, go_raw_item *), (WINAPI *shut)(PDH_HQUERY);
     HMODULE m = LoadLibraryExA("pdh.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     s->n = 0; s->at = GetTickCount64();
     if (!m) return 0;
@@ -64,7 +68,7 @@ static inline int go_read(go_snap *s) {   // 0: no such counters
         s->at = GetTickCount64();
         DWORD bytes = 0, cnt = 0;
         arr(c, &bytes, &cnt, NULL);
-        PDH_RAW_COUNTER_ITEM_W *it = bytes ? (PDH_RAW_COUNTER_ITEM_W *)malloc(bytes) : NULL;
+        go_raw_item *it = bytes ? (go_raw_item *)malloc(bytes) : NULL;
         if (it && !arr(c, &bytes, &cnt, it)) {
             ok = 1;
             for (DWORD i = 0; i < cnt; i++) {

@@ -116,6 +116,7 @@ SPEED_OLD_DEFAULT = {'pgo': 'off', 'lto': 'off', 'opt': 'O2'}   # speed-v 1: bef
 SPEED_V = 3   # [UIT 0148] 3: a --no-lto remembered from before is reset once (see resolve_speed)
 SPEED = dict(SPEED_DEFAULT)   # this run's choice (main: the options, else data\setup.json, else SPEED_DEFAULT)
 LTO_LINK_FAILED = 3   # tools/build_game.py's exit code when only the ThinLTO link failed
+OWN_SOURCE_FAILED = 5   # [UIT 0562] build_game.py's exit code when only the project's own files did not compile
 GEN_DAMAGED = 4   # [UIT 0432] tools/build_game.py: translated game files were damaged (translated again)
 
 
@@ -1177,7 +1178,7 @@ def step_compile(dump, state, cpus):
             state['lift'] = stamp
             save_state(state)
         rc = run_rc(cmd + speed)
-    if rc and rc not in (LTO_LINK_FAILED, GEN_DAMAGED) and relift_unsplit(state):   # [UIT 0375]
+    if rc and rc not in (LTO_LINK_FAILED, GEN_DAMAGED, OWN_SOURCE_FAILED) and relift_unsplit(state):   # [UIT 0375]
         rc = run_rc(cmd + speed)
     fell_back = False
     if rc == LTO_LINK_FAILED and SPEED['lto'] == 'on':
