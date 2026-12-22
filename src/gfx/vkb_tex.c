@@ -1085,6 +1085,7 @@ static VkComponentSwizzle packed_pick(VkComponentSwizzle c, VkComponentSwizzle o
     return c >= VK_COMPONENT_SWIZZLE_R && c <= VK_COMPONENT_SWIZZLE_A ? o[c - VK_COMPONENT_SWIZZLE_R] : c;
 }
 
+uint64_t vkb_view_gen;   // [UIT 0559] bumped when an image in use shows other levels or is made again: a kept texture set ends (vkb_texskip.h)
 VkImageView vkb_view(vkb_image *im, const view_t *v, int attachment, int view_type) {
     entry *e = (entry *)im;   // im is the first member
     uint8_t key[VKB_VIEW_KEY];
@@ -1638,6 +1639,7 @@ static int stream_apply(VkCommandBuffer cb, vkb_image *im, sjob *j) {
     g_s_bytes += bytes;
     j->applied = low;
     __atomic_store_n(&im->resident_base, (uint32_t)low, __ATOMIC_RELEASE);   // after the copies: views made from here see them
+    __atomic_fetch_add(&vkb_view_gen, 1, __ATOMIC_RELEASE);
     int done = low == 0;
     if (done) {
         job_unlink(j);
@@ -1976,6 +1978,7 @@ static int to_bc7(vkb_image *im, int srgb, int fmt) {
     if (!vkb_mem_image(img, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &mem, &alloc)) { vk.vkDestroyImage(vkc.device, img, NULL); return 0; }   // [UIT 0075]
     vkb_destroy_image_later(im->img, im->mem, im->alloc);   // the RGBA8 image no command has used
     im->img = img; im->mem = mem; im->alloc = alloc; im->format = f; im->usage = usage; im->compressed = 1; im->bc7 = fmt == VKB_BC_1 ? 2 : 1;
+    __atomic_fetch_add(&vkb_view_gen, 1, __ATOMIC_RELEASE);
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return 1;
 }
@@ -2200,7 +2203,7 @@ static void astc_upload(VkCommandBuffer cb, vkb_image *im, const uint8_t *src, i
     }
     free(sf);
     if (t_rows_cap > (64u << 20)) { free(t_rows); t_rows = NULL; t_rows_cap = 0; }
-    if (!streamed) { __atomic_store_n(&im->resident_base, 0, __ATOMIC_RELEASE); return; }
+    if (!streamed) { __atomic_store_n(&im->resident_base, 0, __ATOMIC_RELEASE); __atomic_fetch_add(&vkb_view_gen, 1, __ATOMIC_RELEASE); return; }
     // the larger levels: made in the background, applied at the next uses (stream_use)
     sjob *j = calloc(1, sizeof *j);
     if (!j) die("texture streaming");
@@ -2209,6 +2212,7 @@ static void astc_upload(VkCommandBuffer cb, vkb_image *im, const uint8_t *src, i
                 .last_use = vkb_frame(), .t0 = runtime_now_ns()};
     for (int l = 0; l < (int)split; l++) j->bytes += job_level_bytes(j, l);
     __atomic_store_n(&im->resident_base, split, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&vkb_view_gen, 1, __ATOMIC_RELEASE);
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, stream_start_threads);
     pthread_mutex_lock(&g_st_mu);

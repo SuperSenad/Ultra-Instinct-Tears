@@ -3393,7 +3393,7 @@ void vkb_draw(const uint8_t *a, int indexed) {
     int tsm = vkb_mt_recording() ? tex_skip_mode() : 0;
     ts_key tk = {0};
     if (tsm) tk = (ts_key){g_rec, vkb_pass_serial(), g_sub, vkb_db_on() ? vkb_db_gen() : 0, atomic_load_explicit(&g_reg_asof, memory_order_relaxed), vkb_reg_seq(),
-                           atomic_load_explicit(&g_samp_gen, memory_order_acquire), t_tv, vs, fs, vkb_hdr_on() != 0};
+                           atomic_load_explicit(&g_samp_gen, memory_order_acquire), __atomic_load_n(&vkb_view_gen, __ATOMIC_ACQUIRE), t_tv, vs, fs, vkb_hdr_on() != 0};
     int kept = tsm && vkb_in_pass() && ts_same(&t_ts, &tk), pred = kept && tsm == 2;
     uint32_t fb_was = g_fb;
     if (pred) kept = 0;
