@@ -23,6 +23,7 @@
 #include "vkb_regmemo.h"   // [UIT 0546]
 #include "vkb_dhash.h"   // [UIT 0548]
 #include "vkb_drawskip.h"   // [UIT 0549]
+#include "vkb_texskip.h"   // [UIT 0559]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
 #include "vkb_polyoff.h"   // [UIT 0204]
@@ -195,15 +196,16 @@ static __thread struct {
 
 // [UIT 0549] versions of what S holds for the dynamic state and for the vertex layout (vkb_drawskip.h)
 static __thread uint64_t t_sv = 1, t_vv = 1;
+static __thread uint64_t t_tv = 1;   // [UIT 0559] the same for the texture and image handles (vkb_texskip.h)
 void vkb_state_reset(void) {
-    t_sv++; t_vv++;
+    t_sv++; t_vv++; t_tv++;
     memset(&S, 0, sizeof S);
     for (int f = 0; f < 2; f++) { S.stencil[f].value_mask = 0xFF; S.stencil[f].write_mask = 0xFF; }
     S.chmask.mask = 0xFFFFFFFF;
 }
 size_t vkb_state_size(void) { return sizeof S; }
 void vkb_state_save(void *dst) { memcpy(dst, &S, sizeof S); }
-void vkb_state_load(const void *src) { memcpy(&S, src, sizeof S); t_sv++; t_vv++; }
+void vkb_state_load(const void *src) { memcpy(&S, src, sizeof S); t_sv++; t_vv++; t_tv++; }
 
 void vkb_state(uint32_t op, const uint8_t *a) {
     switch (op) {
@@ -270,7 +272,7 @@ void vkb_state(uint32_t op, const uint8_t *a) {
         if (b->stage < 0 || b->stage >= 6) break;
         uint64_t *dst = op == OP_BIND_TEX ? S.tex[b->stage] : S.img[b->stage];
         int max = op == OP_BIND_TEX ? 32 : 8;
-        for (int i = 0; i < b->n && b->first + i < max; i++) dst[b->first + i] = b->h[i];
+        for (int i = 0; i < b->n && b->first + i < max; i++) dsk_put(&t_tv, &dst[b->first + i], &b->h[i], sizeof dst[0], NULL);
         break;
     }
     case OP_DEPTH_CLAMP: dsk_put(&t_sv, &S.depth_clamp, &((const p_flag *)a)->value, sizeof S.depth_clamp, NULL); break;
@@ -674,17 +676,19 @@ static vkb_image *handle_image_shared(uint64_t h, const view_t **view, uint64_t 
     return im;
 }
 
+static __thread int t_loose;   // [UIT 0559] a texture was found that a later registration may change (vkb_texskip.h)
 static vkb_image *handle_image(uint64_t h, const view_t **view) {
     uint32_t id = (uint32_t)(h & 0xFFFFF);
     if (!id) { *view = NULL; return NULL; }   // slot 0 names nothing: no lock for unbound textures
     uint64_t asof = atomic_load_explicit(&g_reg_asof, memory_order_relaxed);
     int exact = 0;
     rm_table *m = reg_memo();
-    if (!m) return handle_image_shared(h, view, asof, &exact);
+    if (!m) { t_loose = 1; return handle_image_shared(h, view, asof, &exact); }
     uint64_t seq = vkb_reg_seq(), sub = mtl_last_fence() + 1;   // both before the lookup
     const rm_tex *e = rm_tex_find(m, id, sub, asof, seq);
     if (e && reg_memo_mode() != 2) {
         vkb_cnt_add(g_rm_hit, 1);
+        if (!e->exact) t_loose = 1;
         if (e->has_view) { view_t *v = &t_views[t_view_next++ & 63]; memcpy(v, e->view, sizeof *v); *view = v; }
         else *view = NULL;
         return (vkb_image *)e->im;
@@ -694,6 +698,7 @@ static vkb_image *handle_image(uint64_t h, const view_t **view) {
     int had = e != NULL;
     if (had) was = *e;
     vkb_image *im = handle_image_shared(h, view, asof, &exact);
+    if (!exact) t_loose = 1;
     if (had && seq == vkb_reg_seq() && (was.im != im || was.has_view != (*view != NULL) || (*view && memcmp(was.view, *view, sizeof(view_t))))) reg_memo_bad("texture", id);
     if (im) rm_tex_put(m, id, sub, asof, seq, exact, im, *view);
     return im;
@@ -1300,13 +1305,16 @@ static void mirrors_prepare_fixed(int indexed, const p_draw_idx *di) {
     }
 }
 
-static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, int stage) {
+// [UIT 0559] parts: WS_UBO the uniform buffers, WS_SBUF the storage buffers, WS_TEX the support buffer, textures and images
+enum { WS_UBO = 1, WS_SBUF = 2, WS_TEX = 4, WS_ALL = 7 };
+static __thread int t_unclean;   // a texture or image was missing: the set is not kept for the next draw
+static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, int stage, int parts) {
     uint32_t base = stage == 1 ? VKB_STAGE_BINDINGS : 0;
     VkDeviceSize ua = vkc.props.limits.minUniformBufferOffsetAlignment, sa = vkc.props.limits.minStorageBufferOffsetAlignment;
     g_akey = sh->key;
     // [UIT 0492] with HDR10 the replaced tonemap also reads its constants at byte 1472 (UIT_HDR_SUPPORT_END 1488)
-    put_buf(W, set, base + VKB_B_SUPPORT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (VkDescriptorBufferInfo){g_support, 0, vkb_hdr_on() ? 1488 : 1392});
-    for (int slot = 0; slot < VKB_NCBUF; slot++) {
+    if (parts & WS_TEX) put_buf(W, set, base + VKB_B_SUPPORT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (VkDescriptorBufferInfo){g_support, 0, vkb_hdr_on() ? 1488 : 1392});
+    for (int slot = 0; slot < VKB_NCBUF && (parts & WS_UBO); slot++) {
         if (!(sh->cbuf_mask & (1u << slot))) continue;
         VkDescriptorBufferInfo info;
         if (slot == 1) {   // the shader's own constants: one copy per command buffer (they never change)
@@ -1333,7 +1341,7 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
         }
         put_buf(W, set, base + VKB_B_CBUF + (uint32_t)slot, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, info);
     }
-    for (int i = 0; i < sh->nsbuf; i++) {
+    for (int i = 0; i < sh->nsbuf && (parts & WS_SBUF); i++) {
         uint64_t addr, size;
         sbuf_range(sh, stage, i, &addr, &size);
         VkDescriptorBufferInfo bi = guest_range(addr, size, sa, 0);
@@ -1348,6 +1356,8 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
         }
         put_buf(W, set, base + VKB_B_SBUF + (uint32_t)i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bi);
     }
+    if (!(parts & WS_TEX)) return;
+    if (sh->nimg) t_unclean = 1;
     for (int i = 0; i < sh->ntex; i++) {
         uint64_t h = sh->tex[i].separate ? 0 : S.tex[stage][sh->tex[i].slot];
         const view_t *v = NULL;
@@ -1356,6 +1366,7 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
         int readable = im && (fb_sampled(im) ? vkb_layout_is(im, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT)
                                              : vkb_layout_is(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
         VkImageView view = readable ? vkb_view(im, v, 0, (int)vt) : VK_NULL_HANDLE;
+        if (!view || im->not_uploadable) t_unclean = 1;   // [UIT 0559]
         if (sh->tex[i].separate) vkb_audit(A_TEX_SEPARATE, sh->key);
         else if (!(h & 0xFFFFF)) vkb_audit(A_TEX_UNBOUND, sh->key);
         else if (!im) vkb_audit(A_TEX_NO_IMAGE, sh->key);
@@ -1484,7 +1495,7 @@ static void bind_set_(VkCommandBuffer cb, VkDescriptorSet set, int compute) {
 // the support buffer, storage buffers, textures and images, set 1 c0..c16. Descriptor buffers: a set made after the
 // other may replace this thread's descriptor memory (vkb_db_gen changes), and the offset of the one made first then
 // points into the old memory, no longer bound: that one is looked up again (made again in the new memory).
-static void bind_split(VkCommandBuffer cb) {   // the writes in B->wsplit (put_buf / put_img while t_split)
+static VkDescriptorSet bind_split(VkCommandBuffer cb) {   // returns set 0; the writes in B->wsplit (put_buf / put_img while t_split)
     writes_t *P = B->wsplit;
     if (vkb_ubo_set_mode() == 2) {   // check: every write in the set that declares its binding
         int bad = 0;
@@ -1510,8 +1521,56 @@ static void bind_split(VkCommandBuffer cb) {   // the writes in B->wsplit (put_b
         vkb_cnt_add(n2 != n1 ? g_us_new[1] : g_us_reused[1], 1);
         bind_set(cb, s0, 0);
         bind_set(cb, s1, 2);
-        return;
+        return s0;
     }
+}
+// [UIT 0559] TOTK_VK_TEX_SKIP (vkb_texskip.h)
+static vkb_cnt g_ts_kept, g_ts_sbuf, g_ts_bad;
+static __thread ts_memo t_ts;
+static int tex_skip_mode(void) {   // 0 off, 1 on, 2 check
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_TEX_SKIP");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' || !strcmp(e, "check") ? 2 : 1;
+    if (no_cache() || !vkb_ubo_set_mode()) m = 0;   // needs the uniform buffers in a set of their own (UIT 0525)
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0559] a draw with the textures of the draw before it keeps its texture set: %s (TOTK_VK_TEX_SKIP)", m == 2 ? "check" : m ? "on" : "off, worked out for every draw, as before");
+    return m;
+}
+void vkb_tex_skip_stats(uint64_t v[3]) { v[0] = vkb_cnt_sum(g_ts_kept); v[1] = vkb_cnt_sum(g_ts_sbuf); v[2] = vkb_cnt_sum(g_ts_bad); }
+static void ts_bad(const char *what) {
+    vkb_cnt_add(g_ts_bad, 1);
+    static _Atomic int said;
+    if (atomic_fetch_add(&said, 1) < 16) VLOG("[UIT 0559] check: a draw would have kept the texture set of the draw before it, but %s", what);
+}
+static int ts_sbufs(const writes_t *P, ts_sbuf *b) {   // the storage buffers among set 0's writes; -1: too many
+    int n = 0;
+    for (int i = 0; i < P->n; i++) {
+        const VkWriteDescriptorSet *w = &P->w[i];
+        if (w->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) continue;
+        if (n == TS_SBUF) return -1;
+        b[n++] = (ts_sbuf){(uint64_t)(uintptr_t)w->pBufferInfo->buffer, w->pBufferInfo->offset, w->pBufferInfo->range, w->dstBinding};
+    }
+    return n;
+}
+// The draw's descriptors when its texture set is kept: only the uniform and storage buffers are worked out. 0: it cannot
+// be kept after all (a storage buffer moved, or new descriptor memory): B->wsplit[1] is written, set 0 is still to do.
+static int ts_bind(VkCommandBuffer cb, const vkb_shader *vs, const vkb_shader *fs) {
+    write_stage(&B->writes, VK_NULL_HANDLE, vs, 0, WS_UBO | WS_SBUF);
+    if (fs) write_stage(&B->writes, VK_NULL_HANDLE, fs, 1, WS_UBO | WS_SBUF);
+    ts_sbuf b[TS_SBUF];
+    if (!ts_sbuf_same(&t_ts, b, ts_sbufs(&B->wsplit[0], b))) { vkb_cnt_add(g_ts_sbuf, 1); return 0; }
+    uint64_t n0 = g_sets_new[vkb_worker()].v;
+    VkDescriptorSet s1 = resolve_set(&B->wsplit[1], 2);
+    if (vkb_db_on() && vkb_db_gen() != t_ts.k.gen) return 0;
+    vkb_cnt_add(g_us_draws, 1);
+    vkb_cnt_add(g_sets_new[vkb_worker()].v != n0 ? g_us_new[1] : g_us_reused[1], 1);
+    bind_set(cb, (VkDescriptorSet)(uintptr_t)t_ts.set, 0);
+    bind_set(cb, s1, 2);
+    vkb_cnt_add(g_ts_kept, 1);
+    return 1;
 }
 void vkb_sets_stats(uint64_t *made, uint64_t *reused) { *made = vkb_cnt_sum(g_sets_new); *reused = vkb_cnt_sum(g_sets_reused); }
 void vkb_uboset_stats(uint64_t v[7]) {   // [UIT 0525] draws, set 0 made / reused, set 1 made / reused, redone, check failures
@@ -3330,9 +3389,20 @@ void vkb_draw(const uint8_t *a, int indexed) {
             vkb_pass_end_r(PE_UB_EARLY);   // [UIT 0520] its own reason: the clean full barrier stays (vkb_bmerge.h)
         }
     }
-    feedback_scan(vs, fs);
-    if (vkb_in_pass() && vkb_pass_fb() != g_fb) vkb_pass_end_r(PE_FEEDBACK);   // [temporary] a pass per change of sampled targets
-    if ((vkb_in_pass() && (images_need_work(vs, 0) || (fs && images_need_work(fs, 1))))) vkb_pass_end_r(PE_IMAGES);
+    // [UIT 0559] the same pass, shaders and textures as the draw before: nothing to look up (vkb_texskip.h)
+    int tsm = vkb_mt_recording() ? tex_skip_mode() : 0;
+    ts_key tk = {0};
+    if (tsm) tk = (ts_key){g_rec, vkb_pass_serial(), g_sub, vkb_db_on() ? vkb_db_gen() : 0, atomic_load_explicit(&g_reg_asof, memory_order_relaxed), vkb_reg_seq(),
+                           atomic_load_explicit(&g_samp_gen, memory_order_acquire), t_tv, vs, fs, vkb_hdr_on() != 0};
+    int kept = tsm && vkb_in_pass() && ts_same(&t_ts, &tk), pred = kept && tsm == 2;
+    uint32_t fb_was = g_fb;
+    if (pred) kept = 0;
+    if (!kept) { t_loose = 0; feedback_scan(vs, fs); }
+    if (pred && g_fb != fb_was) ts_bad("it samples other targets");
+    if (kept) ;
+    else if (vkb_in_pass() && vkb_pass_fb() != g_fb) vkb_pass_end_r(PE_FEEDBACK);   // [temporary] a pass per change of sampled targets
+    if ((!kept && vkb_in_pass() && (images_need_work(vs, 0) || (fs && images_need_work(fs, 1))))) vkb_pass_end_r(PE_IMAGES);
+    if (pred && !vkb_in_pass()) { ts_bad("its images need work"); pred = 0; }
     if (!vkb_in_pass()) {
         prepare_images(vs, 0);
         if (fs) prepare_images(fs, 1);
@@ -3349,9 +3419,34 @@ void vkb_draw(const uint8_t *a, int indexed) {
     writes_t *W = &B->writes;
     W->n = 0;
     if ((t_split = vkb_ubo_set_mode() != 0)) B->wsplit[0].n = B->wsplit[1].n = 0;   // [UIT 0525]
-    write_stage(W, VK_NULL_HANDLE, vs, 0);
-    if (fs) write_stage(W, VK_NULL_HANDLE, fs, 1);
-    if (t_split) { t_split = 0; bind_split(cb); }   // [UIT 0525] the uniform buffers in a set of their own
+    int parts = WS_ALL;
+    if (kept && vkb_pass_serial() == tk.pass) {   // [UIT 0559] (a pool sync may have ended the pass since)
+        if (ts_bind(cb, vs, fs)) parts = 0;
+        else { B->wsplit[0].n = 0; parts = WS_SBUF | WS_TEX; }
+    }
+    if (parts) {
+        t_unclean = 0;
+        if (kept) t_loose = 1;   // not every lookup of this draw was made again
+        write_stage(W, VK_NULL_HANDLE, vs, 0, parts);
+        if (fs) write_stage(W, VK_NULL_HANDLE, fs, 1, parts);
+    }
+    if (!parts) t_split = 0;
+    else if (t_split) {   // [UIT 0525] the uniform buffers in a set of their own
+        t_split = 0;
+        uint64_t s0 = (uint64_t)(uintptr_t)bind_split(cb);
+        if (tsm) {   // [UIT 0559] kept for the next draw
+            ts_sbuf b[TS_SBUF];
+            int n = ts_sbufs(&B->wsplit[0], b);
+            tk.gen = vkb_db_on() ? vkb_db_gen() : 0;
+            if (pred && vkb_pass_serial() == tk.pass && tk.gen == t_ts.k.gen && ts_sbuf_same(&t_ts, b, n)) {
+                if (t_ts.set != s0) ts_bad("its set is another");
+                vkb_cnt_add(g_ts_kept, 1);
+            }
+            tk.pass = vkb_pass_serial();
+            t_ts.k = tk; t_ts.loose = t_loose; t_ts.nsb = n; t_ts.set = s0; t_ts.ok = n >= 0 && !t_unclean;
+            if (n > 0) memcpy(t_ts.sb, b, sizeof b[0] * (size_t)n);
+        }
+    }
     else bind_set(cb, resolve_set(W, 0), 0);
     VkShaderStageFlagBits stages[5] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
                                        VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_GEOMETRY_BIT};
@@ -3479,7 +3574,7 @@ void vkb_dispatch(const uint8_t *a) {
     mirrors_prepare(cs, 5);
     writes_t *W = &B->writes;
     W->n = 0;
-    write_stage(W, VK_NULL_HANDLE, cs, 5);
+    write_stage(W, VK_NULL_HANDLE, cs, 5, WS_ALL);
     VkDescriptorSet set = resolve_set(W, 1);
     // [temporary] compute sees all earlier work and later work sees it: full barriers
     VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,

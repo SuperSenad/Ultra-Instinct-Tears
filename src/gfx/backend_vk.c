@@ -3596,6 +3596,14 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                     if (g != pg) VLOG("per frame: [UIT 0557] draws with the texture set of the draw before them %.0f", (double)(g - pg) / f);
                     pg = g;
                 }
+                {   // [UIT 0559]
+                    static uint64_t p3[3];
+                    uint64_t v[3];
+                    vkb_tex_skip_stats(v);
+                    if (v[0] != p3[0] || v[2]) VLOG("per frame: [UIT 0559] draws that kept the texture set of the draw before %.0f, worked out again for a storage buffer %.0f; wrong answers found by the check: %llu",
+                                                    (double)(v[0] - p3[0]) / f, (double)(v[1] - p3[1]) / f, (unsigned long long)v[2]);
+                    memcpy(p3, v, sizeof p3);
+                }
                 {   // [UIT 0538]
                     static uint64_t pfa;
                     uint64_t fa = 0;
