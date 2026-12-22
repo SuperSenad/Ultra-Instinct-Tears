@@ -45,7 +45,7 @@ overlay (about 50). The rest is mods, amiibo and cheats, controller support, cra
 
 The goal was never just to get the game running on Windows. I wanted to make it something you can actually tune to your PC and the way you like to play.
 
-- **Go beyond the original 30 FPS.** Choose 30 or 60 FPS, with an experimental 120 FPS option.
+- **Go beyond the original 30 FPS.** Choose 30 or 60 FPS, with experimental 90, 120, 144 and 165 FPS options.
 - **Make the most of your GPU.** Use AMD FSR 1 or NVIDIA DLSS, including DLAA and multiple DLSS quality modes on supported RTX cards.
 - **A launcher with real control.** More than 300 settings, clear explanations, search, presets, and controller navigation.
 - **Change things while you're playing.** Open the in-game overlay to adjust live settings, rebind controls, scan amiibo, toggle cheats, or restart the game.
@@ -60,11 +60,13 @@ Everything is free. There are no paid features or unlocks.
 
 ### Performance and frame rate
 
-The original game runs at 30 FPS. UIT gives you options to target **30 or 60 FPS**, plus an **experimental 120 FPS mode** if you want to try pushing further.
+The original game runs at 30 FPS. UIT gives you options to target **30 or 60 FPS**, plus **experimental 90, 120, 144 and 165 FPS modes** if you want to try pushing further.
 
 A lot of the work has gone into the CPU side of the game: improving translated game code, spreading work across more threads, improving thread placement on hybrid Intel CPUs, and reducing overhead when submitting frames. There are also options for stutter and CPU behavior, so you can compare settings on your own system instead of being stuck with one set of tweaks.
 
 If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**.
+
+On an NVIDIA card, **Graphics > Display > More display settings > Skip the Windows desktop (NVIDIA)** can send the fullscreen picture straight to your screen instead of through the Windows desktop. On our test PC (RTX 3080 Ti, 4K) that was about 8% more frames in Lookout Landing.
 
 Most of the performance options are under **Performance > Shaders**, **Performance > Textures** and the folded **Performance > Expert tuning** section. Nearly every tweak can be switched off individually.
 

@@ -236,7 +236,7 @@ atomic store picked up by the reading thread, never `setenv`).
 | Colour | Colour profile, Brightness, Contrast, Saturation, Gamma, Warmth (new, 0488; own tab since 0540) | TOTK_COLOR_* | Graphics > Colour | constants rebuilt per present (present_color.c); the five values only with Custom |
 | Colour | HDR output (test) (new, 0492) | TOTK_HDR | Graphics > HDR > HDR output (test) | saved; takes effect after a restart |
 | Colour | Peak brightness, Game brightness (paper white), HUD and menu brightness, Highlight hue correction (new, 0492) | TOTK_HDR_* | Graphics > HDR | constants rebuilt per present (present_hdr.c) |
-| Performance | Frame rate target (60 to 165) | TOTK_FPS | Performance > Frame rate > Frame rate target | fixed frame step and present clock follow; only when the run started at 60 or 120 |
+| Performance | Frame rate target (60 to 165) | TOTK_FPS | Performance > Frame rate > Frame rate target | fixed frame step and present clock follow; only when the run started above 30 |
 | Performance | Frame pacing hold | TOTK_INTERVAL_HOLD | Performance > Frame rate > Frame pacing hold | read at each interval decision |
 | Performance | Lowest frame rate step | TOTK_MAX_INTERVAL | Performance > Frame rate > Lowest frame rate step | read at each interval decision |
 | Performance | Frame rate in the background (new, 0303) | TOTK_BG_FPS | Performance > Frame rate > Frame rate in the background | read per present; only applies while the window is not in front |
@@ -310,7 +310,7 @@ that uses it, so changing it in game would show a value the game is not using. T
 | Graphics > Upscaling > Upscaler (choosing DLSS vs FSR), DLSS mode, DLSS model, Scene resolution | render targets and the DLSS feature are created at start |
 | Graphics > View and aspect ratio (output resolution, aspect, HUD placement) | patched into the game's setup at start |
 | Graphics > Detail and pop-in, texture filtering, game FXAA, display fixes, console mode, dynamic resolution | game patches / pipeline state chosen at start |
-| Performance > Frame rate target 30 <-> 60/120 | the 60 FPS game patches are applied once at start |
+| Performance > Frame rate target 30 <-> 60 and above | the 60 FPS game patches are applied once at start |
 | Performance > High frame rate fixes, CPU, Shaders, Textures (streaming on/off, threads, prefetch), Video memory, Texture cache, Memory copies, Loading, Saving | threads, pools, caches and code paths set up at start |
 | Game > Language, gyro axis mapping | read at start / when a controller attaches (controller buttons and keyboard keys: the Controls tab) |
 | Game > Sound > Mute all sound, audio buffer, clean sound stops; Videos | the audio device and the movie player are set up at start |
