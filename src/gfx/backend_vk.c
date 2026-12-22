@@ -1650,6 +1650,14 @@ static void checkpoint_report(void) {
         const ckpt_t *c = &g_ckpt[m - 1];
         VLOG("  stage %#llx: #%u present %llu %s %s %s%s%s", (unsigned long long)d[i].stage, c->n, (unsigned long long)c->frame, c->what, c->k1, c->k2,
              c->info[0] ? "; " : "", c->info);
+        if (!i || d[i].pCheckpointMarker != d[i - 1].pCheckpointMarker) {   // [UIT 0554] the commands around it, in recording order
+            uint32_t all = atomic_load(&g_ckpt_n), from = c->n > 6 ? c->n - 6 : 0;
+            for (uint32_t k = from; k < c->n + 7 && k < all; k++) {
+                const ckpt_t *q = &g_ckpt[k % CKPT_RING];
+                if (q->n == k && k != c->n) VLOG("    %s #%u present %llu %s %s %s%s%s", k < c->n ? "before" : "after ", q->n, (unsigned long long)q->frame,
+                                                 q->what, q->k1, q->k2, q->info[0] ? "; " : "", q->info);
+            }
+        }
         // [UIT 0135] only the mirror checkpoints carry an address; a draw's k1 is its vertex shader's key (31-32 hex
         // digits), which strtoull turned into 0xffffffffffffffff (ERANGE) in the 2026-10-31 08:53 D2 log: not an address
         unsigned long long a = !strncmp(c->what, "mirror", 6) ? strtoull(c->k1, NULL, 16) : 0;
@@ -3056,6 +3064,12 @@ static int pass_begin(VkExtent2D bare, uint32_t fb) {
         .colorAttachmentCount = (uint32_t)ncolor, .pColorAttachments = color,
         .pDepthAttachment = depth.imageView ? &depth : NULL, .pStencilAttachment = stencil.imageView ? &stencil : NULL};
     vkb_checkpoint("begin pass", NULL, NULL);
+    if (vkc.has_checkpoints) {   // [UIT 0554] which targets, for a lost device's report
+        const vkb_image *c0 = ncolor && g_rt.color[0] ? vkb_image_of(g_rt.color[0]) : NULL;
+        vkb_checkpoint_info("%ux%u, %d colour, first %llu format %#x view %#llx, depth %llu format %#x view %#llx, feedback %#x", w, h, ncolor,
+                            c0 ? (unsigned long long)c0->serial : 0ull, c0 ? (unsigned)c0->d.format : 0u, (unsigned long long)(uintptr_t)color[0].imageView,
+                            dim ? (unsigned long long)dim->serial : 0ull, dim ? (unsigned)dim->d.format : 0u, (unsigned long long)(uintptr_t)depth.imageView, (unsigned)fb);
+    }
     pp_begin(cb, g_pass_extent);
     vk.vkCmdBeginRendering(cb, &ri);
     g_in_pass = 1;

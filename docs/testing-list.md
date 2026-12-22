@@ -115,7 +115,7 @@ This changes the game's code, so do it only after A–G look fine.
    `memory read again at N loop headers, M tail calls and 0 function entries`.
 4. **Measure:** Play with log, same route, same 3 spots. Note the FPS at each spot.
 5. **Retrain PGO** (the code changed, so an old profile no longer fits). **After any re-convert (step 3) the PGO
-   fast build must be redone:** first About > Faster game code (PGO), Back to the normal build, then Steps 1-3:
+   fast build must be redone,** Steps 1-3 ([UIT 0553] Step 1 is offered while the fast version is in use):
    About > Faster game code (PGO), Step 1:
    build the profiling version. Step 2: press Play and play 10 minutes or more the way you normally do. Step 3:
    build the fast version. Then measure the same 3 spots again.

@@ -1288,8 +1288,9 @@ struct App {
             else modal.ok = "OK";
             modal.alt = "Back to the normal build";
             modal.on_alt = [this] { pgo_build("--no-pgo"); };
-        } else {   // fast
-            modal.ok = "OK";
+        } else {   // fast; [UIT 0553] step 1 is offered here too: going back to the normal build first was a whole extra build
+            modal.ok = "Step 1: build the profiling version";
+            modal.on_ok = [this] { pgo_build("--pgo-profile"); };
             modal.alt = "Back to the normal build";
             modal.on_alt = [this] { pgo_build("--no-pgo"); };
         }
