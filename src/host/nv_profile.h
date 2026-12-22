@@ -1,4 +1,4 @@
-// [UIT 0567] TOTK_NV_PRESENT (Graphics > Display > Direct to the screen, NVIDIA): the driver's "Vulkan/OpenGL present
+// [UIT 0567] TOTK_NV_PRESENT (Graphics > More display settings > Skip the Windows desktop (NVIDIA)): the driver's "Vulkan/OpenGL present
 // method" for this program. "1" is "Prefer layered on DXGI Swapchain", "0" puts the driver's own choice back, unset
 // leaves the driver's settings alone and never opens them.
 //

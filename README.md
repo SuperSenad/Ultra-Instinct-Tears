@@ -66,7 +66,7 @@ A lot of the work has gone into the CPU side of the game: improving translated g
 
 If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**.
 
-On an NVIDIA card, **Graphics > Display > More display settings > Skip the Windows desktop (NVIDIA)** can send the fullscreen picture straight to your screen instead of through the Windows desktop. On our test PC (RTX 3080 Ti, 4K) that was about 8% more frames in Lookout Landing.
+On an NVIDIA card, **Graphics > More display settings > Skip the Windows desktop (NVIDIA)** can send the fullscreen picture straight to your screen instead of through the Windows desktop. On our test PC (RTX 3080 Ti, 4K) that was about 8% more frames in Lookout Landing.
 
 Most of the performance options are under **Performance > Shaders**, **Performance > Textures** and the folded **Performance > Expert tuning** section. Nearly every tweak can be switched off individually.
 

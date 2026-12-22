@@ -2,6 +2,7 @@
  * presents; TOTK_FRAME_STEP=fixed keeps exactly 1/TOTK_FPS whatever the frames take.
  *   cc -O1 tools/tests/test_frame_step.c -o /tmp/t/fstep && /tmp/t/fstep && /tmp/t/fstep fixed */
 #include "../../src/host/fps_unlock.c"
+void runtime_profiler_frame(uint64_t now_ns) { (void)now_ns; }   // [UIT 0560] profiler.c is not part of this test
 
 int main(int argc, char **argv) {
     int fixed = argc > 1 && !strcmp(argv[1], "fixed"), fails = 0;

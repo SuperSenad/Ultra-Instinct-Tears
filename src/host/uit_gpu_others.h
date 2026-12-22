@@ -130,7 +130,7 @@ static inline void go_finish(char *out, size_t cap) {   // the report's section 
             if (go_desktop_heavy(nm, b->u[i].eng, pc)) heavy = 1;
         }
         if (heavy && nv_present_value() >= -1 && nv_present_value() != 1 && o + 300 < cap)   // [UIT 0567] an NVIDIA driver, not layered yet
-            snprintf(out + o, cap - o, "  dwm.exe is the Windows desktop drawing the game's frames again. In fullscreen, try Settings > Graphics > Skip the Windows desktop (NVIDIA).\n");
+            snprintf(out + o, cap - o, "  dwm.exe is the Windows desktop drawing the game's frames again. In fullscreen, try the launcher: Graphics > More display settings > Skip the Windows desktop (NVIDIA).\n");
     }
     free(b);
 }
