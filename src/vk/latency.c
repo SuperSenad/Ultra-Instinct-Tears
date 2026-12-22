@@ -35,6 +35,8 @@ static _Atomic uint64_t g_frame;        // the newest game frame that ended (its
 static uint64_t g_last_present;         // present thread: the last id it presented with (ids must increase)
 static unsigned g_timeouts;
 static _Atomic int g_stopped;           // [UIT 0545] the driver's signals kept coming late: off for the session
+static lat_submits g_submits;           // [UIT 0547] under g_mu
+static _Atomic uint64_t g_submitted;    // [UIT 0547] the newest frame whose submits have all been made
 static lat_guard g_guard;               // [UIT 0545] the game's thread only
 
 uint64_t runtime_now_ns(void);
@@ -46,6 +48,19 @@ static int guard_on(void) {   // TOTK_REFLEX_GUARD=0: as before 0545 (the newest
         x = !(e && *e == '0');
         atomic_store_explicit(&v, x, memory_order_relaxed);
         if (!x) LOG("[UIT 0545] TOTK_REFLEX_GUARD=0: presents carry the newest frame's id and a late signal is waited for up to 50 ms, as before");
+    }
+    return x;
+}
+
+static int submits_on(void) {   // [UIT 0547] TOTK_REFLEX_SUBMITS=0: markers at the game's present and submits without an id, as before
+    static _Atomic int v = -1;
+    int x = atomic_load_explicit(&v, memory_order_relaxed);
+    if (x < 0) {
+        const char *e = getenv("TOTK_REFLEX_SUBMITS");
+        x = !(e && *e == '0');
+        atomic_store_explicit(&v, x, memory_order_relaxed);
+        LOG("[UIT 0547] %s (TOTK_REFLEX_SUBMITS)", x ? "each GPU submission carries its game frame's id, with the markers around the real submissions"
+                                                      : "submissions without an id, markers at the game's present, as before");
     }
     return x;
 }
@@ -97,9 +112,37 @@ static void marker(VkSwapchainKHR sc, uint64_t id, VkLatencyMarkerNV m) {
     p_marker(vkc.device, sc, &mi);
 }
 
+// [UIT 0547] (latency_rules.h, 4)
+const void *vk_latency_tag(uint64_t frame, VkLatencySubmissionPresentIdNV *t, const void *next) {
+    if (vkc.latency != 1 || !frame || atomic_load(&g_stopped) || !submits_on()) return next;
+    uint64_t prev = 0;
+    pthread_mutex_lock(&g_mu);
+    int r = g_sc ? lat_submit(&g_submits, frame, &prev) : 0;
+    if (r & LAT_END_BEFORE) marker(g_sc, prev, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
+    if (r & LAT_START) {   // the game's commands for the frame are arriving: its simulation part is over
+        marker(g_sc, frame, VK_LATENCY_MARKER_SIMULATION_END_NV);
+        marker(g_sc, frame, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (!(r & LAT_TAG)) return next;
+    *t = (VkLatencySubmissionPresentIdNV){VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, next, frame};
+    return t;
+}
+void vk_latency_submitted(uint64_t frame) {
+    if (vkc.latency != 1 || !frame || atomic_load(&g_stopped) || !submits_on()) return;
+    pthread_mutex_lock(&g_mu);
+    if (g_sc && lat_submit_last(&g_submits, frame)) {
+        marker(g_sc, frame, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
+        atomic_store(&g_submitted, frame);
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 uint64_t vk_latency_present_begin(uint64_t shown) {
     if (!vkc.latency) return 0;
     uint64_t id = atomic_load(&g_frame);
+    // [UIT 0547] ready to be shown once its submits are marked: the game's own mark for the frame may come a moment later
+    if (vkc.latency == 1 && submits_on()) id = atomic_load(&g_submitted);
     if (vkc.latency == 1 && guard_on()) {
         if (atomic_load(&g_stopped)) return 0;
         id = lat_present_id(shown, id, g_last_present);
@@ -116,6 +159,11 @@ uint64_t vk_latency_present_begin(uint64_t shown) {
     pthread_mutex_unlock(&g_mu);
     g_last_present = id;
     return id;
+}
+const void *vk_latency_present_tag(uint64_t id, VkLatencySubmissionPresentIdNV *t, const void *next) {   // [UIT 0547]
+    if (vkc.latency != 1 || !id || !submits_on()) return next;
+    *t = (VkLatencySubmissionPresentIdNV){VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, next, id};
+    return t;
 }
 void vk_latency_present_end(uint64_t id) {
     if (vkc.latency != 1 || !id) return;
@@ -151,9 +199,11 @@ void uit_latency_frame_end(uint64_t frame) {
     VkSwapchainKHR sc = g_sc;
     uint64_t value = 0;
     if (sc) {
-        marker(sc, frame, VK_LATENCY_MARKER_SIMULATION_END_NV);
-        marker(sc, frame, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
-        marker(sc, frame, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
+        if (!submits_on()) {   // [UIT 0547] else set around the frame's real submits (vk_latency_tag)
+            marker(sc, frame, VK_LATENCY_MARKER_SIMULATION_END_NV);
+            marker(sc, frame, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
+            marker(sc, frame, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
+        }
         atomic_store(&g_frame, frame);
         uint64_t seen = 0;   // [UIT 0545] the last signal is still to come: no second request on top of it
         int owed = guard_on() && g_sem_value && vk.vkGetSemaphoreCounterValue(vkc.device, g_sem, &seen) == VK_SUCCESS && seen < g_sem_value;

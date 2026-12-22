@@ -441,6 +441,8 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     uint64_t lat_id = vk_latency_present_begin(out ? out->frame : 0);   // [UIT 0490] [UIT 0545] the id of the game frame in the picture (0: none)
     VkPresentIdKHR pid = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &lat_id};
     if (lat_id) pi.pNext = &pid;
+    VkLatencySubmissionPresentIdNV lat_sub;   // [UIT 0547] this submit (scaling, overlay) is the same frame's
+    si.pNext = vk_latency_present_tag(lat_id, &lat_sub, si.pNext);
     vk_pqueue_lock();   // [UIT 0248] a queue of its own (TOTK_VK_PRESENT_QUEUE), else the replayer's (it submits on the same queue)
     VkResult s = vk.vkQueueSubmit2(vkc.pqueue, 1, &si, in_flight[slot]);
     r = s == VK_SUCCESS ? vk.vkQueuePresentKHR(vkc.pqueue, &pi) : s;

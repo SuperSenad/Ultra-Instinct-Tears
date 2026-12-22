@@ -2341,7 +2341,7 @@ _Atomic int dm_submit_busy;   // TOTK diagnostic: submissions being replayed (ru
 // TOTK_ASYNC_REPLAY=0 runs everything on the calling thread as before. [Windows port] On by default since 2026-10-24: with
 // the Vulkan replay on the game's thread the Great Sky Island ran at ~95 ms a frame, with this thread at ~58 ms.
 enum { XJ_SUBMIT = 1, XJ_PRESENT, XJ_TEXREL, XJ_CALL };
-typedef struct { int kind, n; uint64_t *h; void *ucap; win_t *win; int idx; double period; int crop[4]; uint64_t frame, sub, regseq, shown; tex_t tex;   // shown: [UIT 0545] XJ_PRESENT: the present's number (uit_latency_frame_end's)
+typedef struct { int kind, n; uint64_t *h; void *ucap; win_t *win; int idx; double period; int crop[4]; uint64_t frame, sub, regseq, shown; tex_t tex;   // shown: [UIT 0545] XJ_PRESENT: the present's number (uit_latency_frame_end's); [UIT 0547] XJ_SUBMIT: the present it is for
                  void (*fn)(void *); void *arg; } xjob;   // fn(arg): XJ_CALL, GPU work of another thread (nvn_x_call)   // tex: copy of a finalized texture (XJ_TEXREL); ucap: uniforms captured at the submit call
 #define XQ 64
 #define XF 4096
@@ -2359,6 +2359,8 @@ static int async_replay(void) {
 static void submit_exec(int n, const uint64_t *h, void *ucap);
 uint64_t vkb_reg_seq(void); void vkb_reg_asof(uint64_t seq);   /* [UIT 0156] vkb_draw.c */
 static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame, uint64_t shown);
+__attribute__((weak)) void mtl_sub_frame(uint64_t frame) { (void)frame; }   // [UIT 0547] backend_vk.c: the game frame the next submissions on this thread are for
+static _Atomic uint64_t g_frames_presented;   // [UIT 0547] the window's presents so far: what is submitted now is for the next one
 __attribute__((weak)) void mtl_present_frame(uint64_t frame) { (void)frame; }   // [UIT 0545] backend_vk.c (absent in graphics unit tests)
 static __thread int t_is_x;   // this is the translation thread
 static void *x_thread(void *unused) {
@@ -2375,7 +2377,7 @@ static void *x_thread(void *unused) {
         pthread_mutex_unlock(&g_xq_mu);
         uint64_t pi1 = pi0 ? now_ns() : 0;
         if (pi0) { uit_prof_add(UP_X_IDLE, pi1 - pi0); uit_cx_add(CX_IDLE, pi1 - pi0); }
-        if (j.kind == XJ_SUBMIT) { vkb_reg_asof(j.regseq); submit_exec(j.n, j.h, j.ucap); vkb_reg_asof(UINT64_MAX); if (copy_token_async()) for (int i = 0; i < j.n; i++) copy_queue((const uint8_t *)(uintptr_t)j.h[i], -1, 0); free(j.h); if (pi0) { uint64_t dt = now_ns() - pi1; uit_prof_add(UP_X_SUBMIT, dt); uit_cx_add(CX_SUBMIT, dt); } }
+        if (j.kind == XJ_SUBMIT) { mtl_sub_frame(j.shown); vkb_reg_asof(j.regseq); submit_exec(j.n, j.h, j.ucap); vkb_reg_asof(UINT64_MAX); if (copy_token_async()) for (int i = 0; i < j.n; i++) copy_queue((const uint8_t *)(uintptr_t)j.h[i], -1, 0); free(j.h); if (pi0) { uint64_t dt = now_ns() - pi1; uit_prof_add(UP_X_SUBMIT, dt); uit_cx_add(CX_SUBMIT, dt); } }
         else if (j.kind == XJ_TEXREL) { void live_del_x(const tex_t *o); live_del_x(&j.tex); mtl_tex_release(&j.tex); }
         else if (j.kind == XJ_CALL) j.fn(j.arg);
         else {
@@ -2533,11 +2535,14 @@ static void submit_call(NVNqueue *q, int n, const NVNcommandHandle *h) {
         j.regseq = vkb_reg_seq();   /* [UIT 0156] texture pool entries as of this call (vkb_draw.c reg_find) */
         if (u0) uit_prof_add(UP_G_UCAP, now_ns() - u0);
         if (copy_token_async()) for (int i = 0; i < n; i++) copy_queue((const uint8_t *)(uintptr_t)h[i], +1, 0);
+        j.shown = atomic_load(&g_frames_presented) + 1;   // [UIT 0547]
         x_push(&j);
         totk_tl(TL_SUB_OUT, 1, 0);
         return;
     }
+    mtl_sub_frame(atomic_load(&g_frames_presented) + 1);   // [UIT 0547]
     submit_exec(n, (const uint64_t *)h, NULL);
+    mtl_sub_frame(0);
     totk_tl(TL_SUB_OUT, 0, 0);
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap) {
@@ -3479,10 +3484,12 @@ int (*g_nvn_loadscreen_up)(void);   // 宿主登记：读取画面此刻是否�
 static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame, uint64_t shown) {
     gfx_enter();
     mtl_present_frame(shown);   // [UIT 0545]
+    mtl_sub_frame(shown);       // [UIT 0547] its last submission (the copy for the window)
     { void mtl_shot_at_present(const tex_t *t); if (idx >= 0 && idx < o->ntex && idx < 4) mtl_shot_at_present(CTX(o->tex[idx])); }
     if (idx >= 0 && idx < o->ntex && idx < 4) o->ticket[idx] = mtl_present(CTX(o->tex[idx]), period, (int *)crop);   // 只入队，立即返回 | enqueue only, return immediately
     { void mtl_wb_frame_end(uint64_t n); mtl_wb_frame_end(frame ? frame : g_frame + 1); }   // [UIT 0439] the frame this present ends (backend_vk.c)
     if (frame) mtl_set_frame(frame);
+    mtl_sub_frame(0);
     gfx_leave();
 }
 /* [UIT 0470] TOTK_AB: the in-run A/B (uit_ab.h), driven here at each present on the frame thread: it switches one
@@ -3746,4 +3753,5 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     prev_out = now_ns();
     totk_tl(TL_PRES_OUT, 0, 0);
     { extern void uit_latency_frame_end(uint64_t frame) __attribute__((weak_import)); if (uit_latency_frame_end) uit_latency_frame_end(o->presents); }   // [UIT 0490] TOTK_REFLEX: the sleep before the next frame (weak: tests without src/vk)
+    atomic_store(&g_frames_presented, o->presents);   // [UIT 0547] from here on, submissions are the next frame's
 }

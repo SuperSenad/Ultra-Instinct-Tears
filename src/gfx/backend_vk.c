@@ -20,6 +20,7 @@
 #include "nvn/nvn_dirty.h"
 #include "nvn/nvn_obj.h"
 #include "../vk/present.h"
+#include "../vk/latency.h"   // [UIT 0547]
 #include "vkb_hdr.h"   // [UIT 0492]
 #include "../vk/present_hdr.h"
 #include "vkb.h"
@@ -2036,6 +2037,7 @@ typedef struct sub_req {
     job *j;
     int out_slot, has_crop, crop[4];   // >= 0: the frame mtl_present copied (vkp_out_ready after the submit)
     uint64_t out_frame;   // [UIT 0545] that game frame's number
+    uint64_t lat_frame;   // [UIT 0547] the game frame its GPU work is for (0: none), for NVIDIA Reflex
     int vis_at;        // [UIT 0449] > 0: the first vis_at command buffers signal g_vis (the image copy backs are in them)
     int ncbi;
     VkCommandBufferSubmitInfo cbi[];
@@ -2043,10 +2045,13 @@ typedef struct sub_req {
 static __thread int t_present_slot = -1, t_present_has_crop, t_present_crop[4];   // mtl_present -> mtl_sub_commit
 static __thread uint64_t t_present_frame;   // [UIT 0545] the game frame the next mtl_present on this thread shows (hle_nvn.c)
 void mtl_present_frame(uint64_t frame) { t_present_frame = frame; }
+static __thread uint64_t t_sub_frame;    // [UIT 0547] the game frame this thread's submissions are for (0: none, hle_nvn.c)
+static _Atomic uint64_t g_early_frame;   // the same for the early parts of the submission being recorded (sent by any recording thread)
+void mtl_sub_frame(uint64_t frame) { t_sub_frame = frame; }
 // A submission's last part: signals the fence on g_timeline; [UIT 0449] with vis_at > 0, in two batches, the first
 // (up to and with the image copy backs) also signalling g_vis = fence. Semaphore signals cover all work before them in
 // submission order, so g_vis = f says the copy backs and everything before them are done.
-static VkResult submit_last(const VkCommandBufferSubmitInfo *cbi, int ncbi, int vis_at, uint64_t fence) {
+static VkResult submit_last(const VkCommandBufferSubmitInfo *cbi, int ncbi, int vis_at, uint64_t fence, uint64_t frame) {
     VkSemaphoreSubmitInfo sig[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_timeline, .value = fence,
                                      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
                                     {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_vis, .value = fence,
@@ -2064,6 +2069,9 @@ static VkResult submit_last(const VkCommandBufferSubmitInfo *cbi, int ncbi, int 
             n = 2;
         }
     }
+    VkLatencySubmissionPresentIdNV lat;   // [UIT 0547]
+    const void *tag = vk_latency_tag(frame, &lat, NULL);
+    for (uint32_t i = 0; i < n; i++) si[i].pNext = tag;
     vk_queue_lock();
     VkResult res = vk.vkQueueSubmit2(vkc.queue, n, si, VK_NULL_HANDLE);
     vk_queue_unlock();
@@ -2078,7 +2086,9 @@ static void *submit_thread(void *unused) {
         uint64_t fence = r->q.fence;
         if (r->partial) {   // [UIT 0236] an early part of `fence`: no signal, no retire job; its last part comes later
             uint64_t ts0 = runtime_now_ns();
-            VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = (uint32_t)r->ncbi, .pCommandBufferInfos = r->cbi};
+            VkLatencySubmissionPresentIdNV lat;   // [UIT 0547]
+            VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = vk_latency_tag(r->lat_frame, &lat, NULL),
+                                .commandBufferInfoCount = (uint32_t)r->ncbi, .pCommandBufferInfos = r->cbi};
             vk_queue_lock();
             VkResult res = vk.vkQueueSubmit2(vkc.queue, 1, &si, VK_NULL_HANDLE);
             vk_queue_unlock();
@@ -2091,13 +2101,14 @@ static void *submit_thread(void *unused) {
             uint64_t ts0 = runtime_now_ns();
             atomic_fetch_add_explicit(&g_async_lag_ns, ts0 - r->q.t_push, memory_order_relaxed);
             atomic_fetch_add_explicit(&g_async_n, 1, memory_order_relaxed);
-            VkResult res = submit_last(r->cbi, r->ncbi, r->vis_at, fence);
+            VkResult res = submit_last(r->cbi, r->ncbi, r->vis_at, fence, r->lat_frame);
             vkb_step_add(PK_SUBMIT, ts0);
             if (res != VK_SUCCESS) { vk_check(res, "vkQueueSubmit2"); die("GPU submission %llu failed", (unsigned long long)fence); }
             if (fw_times_on()) fw_time(&g_fw, fence, FW_T_SUB, runtime_now_ns());   // [UIT 0441]
             jobs_push(r->j);
         }
         vkb_subq_done(&g_subq, fence);
+        if (r->out_slot >= 0) vk_latency_submitted(r->out_frame);   // [UIT 0547] before the present thread may show it
         if (r->out_slot >= 0) vkp_out_ready(r->out_slot, g_timeline, fence, r->has_crop ? r->crop : NULL, r->out_frame);
         free(r);
     }
@@ -3724,6 +3735,7 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     int took = t_present_slot < 0;
     t_present_slot = -1;
     if (shot) shot_write(fence, im->width, im->height);   // waits for completion (so for the submit too)
+    if (!took) vk_latency_submitted(t_present_frame);   // [UIT 0547]
     if (!took) vkp_out_ready(slot, g_timeline, fence, crop, t_present_frame);
     return n;
 }
@@ -4001,7 +4013,7 @@ uint64_t mtl_sub_commit(void) {
     if (atomic_load(&g_async)) {   // [perf-mt] TOTK_VK_ASYNC_SUBMIT=1: submit_thread submits it, then queues the job
         sub_req *rq = malloc(sizeof *rq + (size_t)ncbi * sizeof *cbi);
         if (!rq) die("submit request");
-        *rq = (sub_req){.q = {.fence = fence, .t_push = runtime_now_ns()}, .j = j, .out_slot = t_present_slot, .vis_at = vis_at, .ncbi = ncbi};
+        *rq = (sub_req){.q = {.fence = fence, .t_push = runtime_now_ns()}, .j = j, .out_slot = t_present_slot, .vis_at = vis_at, .ncbi = ncbi, .lat_frame = t_sub_frame};
         if (t_present_slot >= 0) {   // mtl_present's frame: ready for the present thread once submitted
             rq->has_crop = t_present_has_crop;
             rq->out_frame = t_present_frame;   // [UIT 0545]
@@ -4013,7 +4025,7 @@ uint64_t mtl_sub_commit(void) {
         vkb_subq_push(&g_subq, &rq->q);
     } else {
         uint64_t ts0 = runtime_now_ns();
-        VkResult r = submit_last(cbi, ncbi, vis_at, fence);
+        VkResult r = submit_last(cbi, ncbi, vis_at, fence, t_sub_frame);
         vkb_step_add(PK_SUBMIT, ts0);
         if (r != VK_SUCCESS) { vk_check(r, "vkQueueSubmit2"); die("GPU submission failed"); }
         if (fw_times_on()) fw_time(&g_fw, fence, FW_T_SUB, runtime_now_ns());   // [UIT 0441]
@@ -4621,11 +4633,13 @@ static void early_try(int wait) {
     if (atomic_load(&g_async)) {   // [UIT 0236] the submit thread, in queue order: after every earlier submission
         sub_req *rq = malloc(sizeof *rq + (size_t)n * sizeof *cbi);
         if (!rq) die("submit request");
-        *rq = (sub_req){.q = {.fence = g_early_fence, .t_push = runtime_now_ns()}, .partial = 1, .out_slot = -1, .ncbi = n};
+        *rq = (sub_req){.q = {.fence = g_early_fence, .t_push = runtime_now_ns()}, .partial = 1, .out_slot = -1, .ncbi = n, .lat_frame = atomic_load_explicit(&g_early_frame, memory_order_relaxed)};
         memcpy(rq->cbi, cbi, (size_t)n * sizeof *cbi);
         vkb_subq_push(&g_subq, &rq->q);
     } else {   // submitted on the committing thread: every earlier submission is on the queue already
-        VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = (uint32_t)n, .pCommandBufferInfos = cbi};
+        VkLatencySubmissionPresentIdNV lat;   // [UIT 0547]
+        VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = vk_latency_tag(atomic_load_explicit(&g_early_frame, memory_order_relaxed), &lat, NULL),
+                            .commandBufferInfoCount = (uint32_t)n, .pCommandBufferInfos = cbi};
         vk_queue_lock();
         VkResult r = vk.vkQueueSubmit2(vkc.queue, 1, &si, VK_NULL_HANDLE);
         vk_queue_unlock();
@@ -4642,6 +4656,7 @@ static void early_try(int wait) {
 void vkb_mt_submit(const uint64_t *h, int n) {   // after mtl_sub_begin and the uniform capture; commits
     uint64_t t0 = runtime_now_ns();
     g_mt_t0 = t0;
+    atomic_store_explicit(&g_early_frame, t_sub_frame, memory_order_relaxed);   // [UIT 0547] before a recording thread gets a chunk
     vkb_tex_quiesce();   // [UIT 0233] no recording thread is reading the images table: old tables and snapshots go
     static uint64_t walk_ns, wall_ns, subs, chunks, said_at, glue_images, big_ns, big_draws, pro_ns, wait_ns, glue_ns;
     static int started;

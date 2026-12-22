@@ -16,5 +16,11 @@ void vk_latency_swapchain(VkSwapchainKHR sc);   // created (VK_NULL_HANDLE: abou
 // game frame in the picture being shown (uit_latency_frame_end's number; 0: none)
 uint64_t vk_latency_present_begin(uint64_t shown);
 void vk_latency_present_end(uint64_t id);
+// [UIT 0547] around the frame's real queue submits (the submit thread, or the thread that submits), in queue order.
+// tag: sets the frame's start markers at its first submit; returns the structure to chain to the VkSubmitInfo2 (in *t),
+// or next itself (Reflex off, TOTK_REFLEX_SUBMITS=0, or work of no game frame). submitted: after the frame's last one.
+const void *vk_latency_tag(uint64_t frame, VkLatencySubmissionPresentIdNV *t, const void *next);
+void vk_latency_submitted(uint64_t frame);
+const void *vk_latency_present_tag(uint64_t id, VkLatencySubmissionPresentIdNV *t, const void *next);   // the present thread's own submit
 // the game's thread (nvnQueuePresentTexture): frame's simulation and submission ended; then the sleep before the next one
 void uit_latency_frame_end(uint64_t frame);

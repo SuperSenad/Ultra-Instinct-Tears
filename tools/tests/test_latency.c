@@ -4,6 +4,8 @@
  *  2. the wait's limit follows the usual frame time, within 4..50 ms, and one very long frame hardly moves it;
  *  3. signals late as on 2026-12-21 (about 9 in 300 frames) stop the waiting within about 10 s; a burst after loading and
  *     one late signal every 150 frames never do.
+ *  4. [UIT 0547] submits and frames: every submit of a shown frame carries its own id, start comes once before the first
+ *     and end once after the last, a frame that was dropped is ended by the next one, late work of an ended frame has no id.
  *   cc -O1 -Wall -Werror -Isrc/vk tools/tests/test_latency.c -o /tmp/t/latency && /tmp/t/latency */
 #include "latency_rules.h"
 #include <stdio.h>
@@ -70,6 +72,28 @@ int main(void) {
         for (int f = 1; f <= 100000; f++) { if (f % 150 == 0) stop |= lat_guard_late(&g); lat_guard_frame(&g, (uint64_t)f * 10000000); }
         CHECK(!stop, "one late in 150 frames stopped it");
         printf("late 9 times in 300 frames: stopped by frame %d at the latest (200 runs)\n", worst);
+    }
+    {   // 4
+        lat_submits s = {0};
+        uint64_t started = 0, ended = 0, tags = 0, wrong = 0, dropped = 0, late = 0;
+        for (uint64_t f = 1; f <= 5000; f++) {
+            int parts = 1 + (int)rnd(12), drop = !rnd(20);
+            for (int k = 0; k < parts; k++) {
+                uint64_t prev = 0, want = f;
+                if (k && !rnd(10)) want = f - 1;        // work of the frame before, still arriving
+                int r = lat_submit(&s, want, &prev);
+                if (want != f) { late++; if (r) wrong++; continue; }
+                if (!(r & LAT_TAG)) wrong++;
+                if (((r & LAT_START) != 0) != (started != f)) wrong++;
+                if (r & LAT_END_BEFORE) { if (prev != f - 1 || ended == prev) wrong++; ended = prev; dropped++; }
+                if (r & LAT_START) { if (ended != f - 1) wrong++; started = f; }
+                tags++;
+            }
+            if (!drop) { if (!lat_submit_last(&s, f)) wrong++; ended = f; if (lat_submit_last(&s, f)) wrong++; }
+        }
+        CHECK(!wrong, "submits: %llu wrong", (unsigned long long)wrong);
+        CHECK(tags > 5000 && dropped > 100 && late > 500, "submits: the cases were not all met");
+        uint64_t prev; CHECK(!lat_submit(&s, 0, &prev) && !lat_submit_last(&s, 0), "frame 0 is no frame");
     }
     printf(fails ? "FAILED\n" : "ok\n");
     return fails != 0;

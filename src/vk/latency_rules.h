@@ -10,6 +10,11 @@
 //    (2026-12-21, RTX 3080 Ti at ~95 FPS: 5-16 hitches in 300 frames, none with Reflex off).
 // 3. When to stop: signals that keep coming late (more than about one in 100 frames for a while) turn the waiting off for
 //    the session. A few late ones, as after loading, do not.
+// 4. [UIT 0547] Which queue submits belong to which frame, and when the "render submission" markers of a frame are set.
+//    A frame's GPU work goes to the queue from the submit thread, mostly after the game has already presented the frame
+//    and slept for the next one. Before, both markers were set at the game's present, around nothing, and no submit said
+//    which frame it was for: the driver had to guess from the order things happened to arrive in, with two or three
+//    frames under way at once, and its pacing went wrong when the threads' timing shifted a little.
 #pragma once
 #include <stdint.h>
 
@@ -17,6 +22,28 @@
 // set; last: the id of the last present that had one. 0: present without an id (a repaint, or a frame not ended yet).
 static inline uint64_t lat_present_id(uint64_t shown, uint64_t ended, uint64_t last) {
     return shown && shown <= ended && shown > last ? shown : 0;
+}
+
+// [UIT 0547] The frame whose submits are under way (one thread at a time, in queue order; frames only go up).
+typedef struct { uint64_t open, done; } lat_submits;   // open: started and not ended (0: none); done: the newest ended
+enum { LAT_TAG = 1, LAT_START = 2, LAT_END_BEFORE = 4 };
+// Before a submit for `frame` (0: not a game frame's). LAT_TAG: the submit carries the frame's id; LAT_START: set the
+// frame's start markers first; LAT_END_BEFORE: end the frame *prev first (it was never shown: the window was behind).
+static inline int lat_submit(lat_submits *s, uint64_t frame, uint64_t *prev) {
+    if (!frame || frame <= s->done || (s->open && frame < s->open)) return 0;   // late work of a frame already ended: no id
+    int r = LAT_TAG;
+    if (frame != s->open) {
+        if (s->open) { *prev = s->open; s->done = s->open; r |= LAT_END_BEFORE; }
+        s->open = frame;
+        r |= LAT_START;
+    }
+    return r;
+}
+// After the frame's last submit (its picture goes to the window next). 1: set its end marker now.
+static inline int lat_submit_last(lat_submits *s, uint64_t frame) {
+    if (!frame || s->open != frame) return 0;
+    s->open = 0; s->done = frame;
+    return 1;
 }
 
 enum { LAT_LATE_STOP = 12, LAT_LATE_FORGET = 100 };   // stop at 12 late signals, one forgotten every 100 frames
