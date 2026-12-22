@@ -298,8 +298,6 @@ VkDeviceSize vkb_db_set(VkCommandBuffer cb, int slot, uint64_t rec, const VkWrit
 void vkb_db_bind(VkCommandBuffer cb, int slot, uint64_t rec);   // the memory offsets refer to, bound to this command buffer
 void vkb_db_stats(uint64_t *get_calls, uint64_t *cache_hits);
 void vkb_reg_memo_stats(uint64_t v[3]);   // [UIT 0546] vkb_draw.c: handles answered by the thread itself, looked up with the shared lock, check failures
-extern uint64_t vkb_view_gen;   // [UIT 0559] vkb_tex.c
-void vkb_tex_skip_stats(uint64_t v[3]);   // [UIT 0559] vkb_draw.c: texture sets kept, not kept for a storage buffer, check failures
 void vkb_draw_skip_stats(uint64_t v[4]);   // [UIT 0549] vkb_draw.c: draws, state left out, vertex layout left out, check failures
 void vkb_uboset_stats(uint64_t v[7]);   // [UIT 0525] vkb_draw.c: draws, set 0 made/reused, set 1 made/reused, looked up again, check failures
 void vkb_sets_stats(uint64_t *made, uint64_t *reused);   // [UIT 0525] all descriptor sets (draws and dispatches)

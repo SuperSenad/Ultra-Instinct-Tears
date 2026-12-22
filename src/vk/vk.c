@@ -2,7 +2,6 @@
 #include "vk.h"
 #include "present_hdr.h"   // [UIT 0492]
 #include "latency.h"   // [UIT 0490]
-#include "present_excl.h"   // [UIT 0563]
 #include "dlss.h"
 
 #include <SDL3/SDL.h>
@@ -58,7 +57,6 @@ int vk_check(VkResult r, const char *what) {
     return 0;
 }
 
-static int g_fse_inst;   // [UIT 0563]
 static int has_layer(const char *name) {
     uint32_t n = 0;
     vk.vkEnumerateInstanceLayerProperties(&n, NULL);
@@ -111,21 +109,6 @@ static int create_instance(SDL_Window *window) {
         if (!have) LOG("[UIT 0492] TOTK_HDR: the Vulkan loader has no %s: the picture stays SDR", VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
         vkc.has_colorspace = have;
     }
-    int fse_inst = 0;   // [UIT 0563] exclusive fullscreen needs VK_KHR_get_surface_capabilities2
-    if (window && exts && next < 63 && vkp_excl_mode()) {
-        uint32_t ne = 0;
-        vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, NULL);
-        VkExtensionProperties *ie = calloc(ne ? ne : 1, sizeof *ie);
-        vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie);
-        for (uint32_t i = 0; i < ne; i++) fse_inst |= !strcmp(ie[i].extensionName, "VK_KHR_get_surface_capabilities2");
-        free(ie);
-        if (fse_inst) {
-            if (exts != ext_buf) for (Uint32 i = 0; i < next; i++) ext_buf[i] = exts[i];
-            ext_buf[next++] = "VK_KHR_get_surface_capabilities2";
-            exts = ext_buf;
-        }
-    }
-    g_fse_inst = fse_inst;
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "Ultra Instinct Tears",
                              .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ci = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
@@ -332,7 +315,6 @@ static int create_device(void) {
         {VK_AMD_ANTI_LAG_EXTENSION_NAME, &fal, &has_al},
         // [UIT 0492] TOTK_HDR: the display's peak and the picture's white sent with an HDR10 swapchain (optional)
         {VK_EXT_HDR_METADATA_EXTENSION_NAME, NULL, &vkc.has_hdr_metadata},
-        {"VK_EXT_full_screen_exclusive", NULL, &vkc.has_fse},   // [UIT 0563]
 #ifdef VK_EXT_depth_bias_control
         // [UIT 0123] depth bias in depth units: D16 / D24 shadow maps are float buffers here (src/gfx/vkb_tex.c)
         {VK_EXT_DEPTH_BIAS_CONTROL_EXTENSION_NAME, &fdbc, &has_dbc},
@@ -352,7 +334,6 @@ static int create_device(void) {
         if (want[i].flag == &vkc.has_checkpoints && !getenv("TOTK_VK_CHECKPOINTS")) continue;
         if ((want[i].flag == &has_pid || want[i].flag == &has_ll2 || want[i].flag == &has_al) && !vk_latency_wanted()) continue;
         if (want[i].flag == &has_pid && !ext_in(&ex, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) continue;   // only for Reflex
-        if (want[i].flag == &vkc.has_fse && !(g_fse_inst && vkc.surface)) continue;
         if (want[i].flag == &vkc.has_hdr_metadata && !(uit_hdr_wanted() && vkc.has_colorspace && vkc.surface)) continue;
         // Anti-Lag 2 only for "auto", and only without Reflex
         if (want[i].flag == &has_al && (vk_latency_wanted() != 1 || has_ll2)) continue;
