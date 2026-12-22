@@ -183,24 +183,56 @@ void runtime_profiler_frame(uint64_t now_ns) {   // the game's present call (fps
     LONG i = InterlockedIncrement(&g_tr_nf) - 1;
     if (i < TR_FRAMES && now_ns >= g_tr_t0) g_tr_frame[i] = (uint32_t)((now_ns - g_tr_t0) / 1000);
 }
-static void trace_add(const CONTEXT *c0, unsigned t, uint32_t t_us) {   // the thread is suspended
+// Up the stack from ctx: the return addresses in the executable. Recompiled code does not always keep what the unwinder
+// needs (a frame register in other use at the sampled instruction), so every step is checked against the thread's stack,
+// and trace_add catches a fault that still happens: the chain then ends early.
+static __attribute__((noinline)) void trace_walk(TraceRec *r, CONTEXT *ctx, uint64_t lo, uint64_t hi) {
+    uint64_t pc = ctx->Rip;
+    for (int d = 0; r->depth < TR_DEPTH && d < 64; d++) {
+        DWORD64 base;
+        PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(pc, &base, NULL);
+        uint64_t sp = ctx->Rsp;
+        if (sp < lo || sp + 256 > hi) return;
+        if (fe) {
+            const uint8_t *ui = (const uint8_t *)(uintptr_t)(base + fe->UnwindData);
+            if (!(fe->UnwindData & 1) && (ui[3] & 15)) {   // a frame register: its value must be on this stack too
+                uint64_t v = (&ctx->Rax)[ui[3] & 15];
+                if (v < sp || v + 256 > hi) return;
+            }
+            void *hd; DWORD64 fr;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, pc, fe, ctx, &hd, &fr, NULL);
+        } else { ctx->Rip = *(DWORD64 *)(uintptr_t)sp; ctx->Rsp += 8; }
+        pc = ctx->Rip;
+        if (!pc || ctx->Rsp <= sp) return;
+        if (pc >= exe_lo && pc < exe_hi) r->pc[r->depth++] = pc;
+    }
+}
+static volatile unsigned g_tr_faults;
+static CONTEXT g_tr_back;          // where a fault in trace_walk goes on
+static volatile DWORD g_tr_walker; // the sampler's thread while it is in trace_walk (0: not in it)
+static LONG CALLBACK trace_fault(EXCEPTION_POINTERS *ep) {
+    if (!g_tr_walker || GetCurrentThreadId() != g_tr_walker || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    g_tr_walker = 0;
+    g_tr_faults++;
+    *ep->ContextRecord = g_tr_back;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static __attribute__((noinline)) void trace_add(const CONTEXT *c0, unsigned t, uint32_t t_us) {   // the thread is suspended
     if (g_tr_n >= TR_RECS) { g_tr_lost++; return; }
     TraceRec *r = &g_tr[g_tr_n++];
     r->t_us = t_us; r->thread = (uint16_t)t; r->guest = (uint8_t)is_guest(tids[t]);
     CONTEXT ctx = *c0;
-    int n = 0;
-    uint64_t pc = ctx.Rip;
-    r->pc[n++] = pc;
-    for (int d = 0; n < TR_DEPTH && d < 64; d++) {
-        DWORD64 base;
-        PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(pc, &base, NULL);
-        if (fe) { void *hd; DWORD64 fr; RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, pc, fe, &ctx, &hd, &fr, NULL); }
-        else { ctx.Rip = *(DWORD64 *)(uintptr_t)ctx.Rsp; ctx.Rsp += 8; }
-        pc = ctx.Rip;
-        if (!pc) break;
-        if (pc >= exe_lo && pc < exe_hi) r->pc[n++] = pc;
-    }
-    r->depth = (uint8_t)n;
+    r->pc[0] = ctx.Rip; r->depth = 1;
+    MEMORY_BASIC_INFORMATION mi;
+    if (!VirtualQuery((void *)(uintptr_t)ctx.Rsp, &mi, sizeof mi) || mi.State != MEM_COMMIT) return;
+    uint64_t lo = ctx.Rsp, hi = (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize;
+    static volatile unsigned before;
+    before = g_tr_faults;
+    RtlCaptureContext(&g_tr_back);
+    if (g_tr_faults != before) return;   // came back here from trace_fault
+    g_tr_walker = GetCurrentThreadId();
+    trace_walk(r, &ctx, lo, hi);
+    g_tr_walker = 0;
 }
 
 static void sample_all(void) {
@@ -736,8 +768,8 @@ static void trace_write(unsigned k) {
     }
     fclose(f);
     free(u);
-    fprintf(stderr, "[prof] [UIT 0560] trace of the benchmark: %u samples (%u lost), %u frames, %zu addresses: diag/profile-trace%u.bin\n",
-            g_tr_n, g_tr_lost, nf, m, k);
+    fprintf(stderr, "[prof] [UIT 0560] trace of the benchmark: %u samples (%u lost, %u chains cut short), %u frames, %zu addresses: diag/profile-trace%u.bin\n",
+            g_tr_n, g_tr_lost, g_tr_faults, nf, m, k);
 }
 static void bench_report(uint64_t now, int cut) {
     g_bench_on = 0;
@@ -845,6 +877,7 @@ void runtime_profiler_start(void) {
         g_tr = malloc(TR_RECS * sizeof *g_tr);
         g_tr_frame = malloc(TR_FRAMES * sizeof *g_tr_frame);
         if (!g_tr || !g_tr_frame) { free(g_tr); g_tr = NULL; }
+        else AddVectoredExceptionHandler(1, trace_fault);
         fprintf(stderr, "[prof] [UIT 0560] each benchmark's samples are also written with their times (TOTK_PROF_TRACE)%s\n", g_tr ? "" : ": no memory, off");
     }
     if (!g_all.table || !g_bench.table || !g_all.pairs || !g_bench.pairs) runtime_fail("profiler table");
