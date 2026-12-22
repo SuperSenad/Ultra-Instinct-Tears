@@ -15,6 +15,7 @@
 #include "../vk/present.h"
 #include "../vk/vk.h"
 #include "uit_display.h"
+#include "uit_gpu_others.h"   // [UIT 0561]
 #include "version.h"   // build/: ULTRS_VERSION, ULTRS_COMMIT
 
 #ifdef _WIN32
@@ -108,8 +109,13 @@ static int SDLCALL writer(void *arg) {
     SDL_CreateDirectory(dir);
     int ok = 1;
     int n = uit_bench_report(NULL, 0, &st, &in);
-    char *t = (char *)SDL_malloc((size_t)n + 1);
+    static char others[4096];   // [UIT 0561] (one writer at a time)
+    go_finish(others, sizeof others);
+    char *t = (char *)SDL_malloc((size_t)n + 1 + sizeof others);
     uit_bench_report(t, (size_t)n + 1, &st, &in);
+    memcpy(t + n, others, strlen(others) + 1);
+    n += (int)strlen(others);
+    if (others[0]) fprintf(stderr, "[bench] [UIT 0561]%s", others);
     snprintf(path, sizeof path, "%s" SEP "%s.txt", dir, j->name);
     ok &= write_file(path, t, (size_t)n);
     SDL_free(t);
@@ -249,6 +255,7 @@ int uit_bench_toggle(void) {
     running = 1;
     res_until = 0;
     fprintf(stderr, "[bench] started: %d s\n", seconds);
+    go_start();   // [UIT 0561]
     rt_dispatch_stats(disp0);   // [UIT 0528]
     warm_at_start = warm_note_on() && vkb_shader_warm_left(&warm_left0, &warm_total0);   // [UIT 0384]
     if (warm_at_start)
