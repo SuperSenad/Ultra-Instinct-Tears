@@ -18,6 +18,19 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 20; i++) runtime_frame_step_update(t += 2000000);
         if (fabsf(totk_frame_step[1] - 1 / 240.0f) > 1e-6f) { printf("FAIL floor: step %g, wanted %g\n", totk_frame_step[1], 1 / 240.0f); fails++; }
     }
+    /* [UIT 0550] every target offered keeps real speed at its own rate, live as well; others are refused */
+    int rates[] = {60, 90, 120, 144, 165}, bad[] = {30, 0, 75, 240, -1};
+    for (int k = 0; k < 5; k++) {
+        if (!totk_fps_retarget(rates[k]) || totk_fps_target() != rates[k]) { printf("FAIL retarget %d\n", rates[k]); fails++; }
+        double game = 0, real = 0;
+        for (int i = 0; i < 600; i++) {
+            uint64_t dt = (uint64_t)(1e9 / rates[k]) + (uint64_t)(i % 2 ? 900000 : 0) - (uint64_t)(i % 2 ? 0 : 900000);   /* +-0.9 ms from frame to frame */
+            runtime_frame_step_update(t += dt);
+            if (i >= 10) { game += totk_frame_step[1]; real += (double)dt * 1e-9; }
+        }
+        if (fabs(game / real - 1) > 0.005) { printf("FAIL %d FPS: the game runs at %.3f of real speed\n", rates[k], game / real); fails++; }
+        if (totk_fps_retarget(bad[k])) { printf("FAIL %d FPS accepted\n", bad[k]); fails++; }
+    }
     printf(fails ? "frame step (%s): failed\n" : "frame step (%s): all ok\n", fixed ? "fixed" : "measured");
     return fails;
 }

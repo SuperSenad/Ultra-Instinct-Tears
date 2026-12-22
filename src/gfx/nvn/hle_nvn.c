@@ -2805,7 +2805,7 @@ NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {
             const char *e = getenv("TOTK_MAX_INTERVAL");
             max_iv = e && *e ? atoi(e) : 2;
             if (totk_fps_target() <= 30) {
-                if (e && *e) LOG("[nvn] TOTK_MAX_INTERVAL=%s ignored: it applies to a 60 or 120 FPS target only (30 = the game's own pacing)", e);
+                if (e && *e) LOG("[nvn] TOTK_MAX_INTERVAL=%s ignored: it applies to a target above 30 FPS only (30 = the game's own pacing)", e);
                 max_iv = 0;
             } else LOG("[nvn] present interval limit %d (TOTK_MAX_INTERVAL; 0 = the game's own limit)", max_iv);
         }
@@ -3360,7 +3360,7 @@ void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_di
    the game thread's next present, only when it was set from TOTK_FPS (not DM_PRESENT_HZ, uncapped or a unit test) */
 static _Atomic int g_hz_retarget;
 static int g_hz_from_fps;   // game thread
-void nvn_fps_retarget(int fps) { if (fps == 60 || fps == 120) atomic_store(&g_hz_retarget, fps); }
+void nvn_fps_retarget(int fps) { if (fps >= 60 && fps <= 165) atomic_store(&g_hz_retarget, fps);   /* [UIT 0550] totk_fps_retarget checked it */ }
 static void present_cfg(const win_t *o) {
     if (g_hz >= 0) return;
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。

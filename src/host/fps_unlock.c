@@ -1,17 +1,21 @@
-/* Frame-rate unlock (TOTK_FPS=30|60|120 in ultrainstincttears.cfg; default 30 = the game's own timing, nothing changes).
+/* Frame-rate unlock (TOTK_FPS=30|60|90|120|144|165 in ultrainstincttears.cfg; default 30 = the game's own timing, nothing changes).
    From MacNativeGames games/totk/runtime/game_patches_v143.c (MIT). [port] marks the Windows changes: the game-code
    patches are in tools/lifter/patches.py (applied when the code is translated, each checked against the original
    instruction words, each choosing at run time between the new and the original instructions with the functions
    below), and the frame-step data the patched code reads is totk_frame_step[] here instead of a page after the module.
 
    What the target does:
-   - TOTK_FPS=60 or 120: the game's adaptive present-interval controller (main+0x2db174) may choose 1 as well as 2..3,
+   - TOTK_FPS above 30: the game's adaptive present-interval controller (main+0x2db174) may choose 1 as well as 2..3,
      the present clock (src/gfx/nvn/hle_nvn.c present_cfg) ticks at TOTK_FPS, so interval 1 = TOTK_FPS, 2 = half of it;
      game time, cloth and hair advance by the measured frame time instead of by a fixed 1/30 s per frame; the trampoline
      bounce and the LOD / actor fade counters are corrected for short frames.
    - The measured step: the time between presents, averaged over the last 5, a hitch cut at 1/15 s per frame, gaps
      outside 1 ms..250 ms (loading, a paused window) dropped. Every value derives from the measured time, none from
      a fixed 1/60 or 1/120, so any target (and any frame the machine cannot hold) keeps the game at real speed.
+   [UIT 0550] 90, 144 and 165: nothing below depends on the target being 60 or 120. The present clock ticks at the
+   target, the game's step is the measured time, and the step's floor (1/240 s, UIT 0354) stays well under 1/165 s, so
+   a frame that comes early is still counted in full. 240 is not offered: half its frames would fall under the floor
+   and the game would run fast.
    [UIT 0067] TOTK_FRAME_STEP=fixed: the fallback. Every frame advances game time, cloth and hair by exactly 1/TOTK_FPS
    (1/60 s at 60), the way a console 60 FPS patch does: steady when the machine holds the target, but the game runs
    slow whenever it cannot (at 45 FPS the game runs at 75 % speed). measured (default) is the measured step above.
@@ -53,6 +57,7 @@ static int frame_step_fixed(void) {
     return v;
 }
 
+static int totk_fps_ok(int n) { return n == 30 || n == 60 || n == 90 || n == 120 || n == 144 || n == 165; }   /* [UIT 0550] */
 /* TOTK_FPS, read once (ultrainstincttears.cfg is applied in main, before the game's first frame). */
 int totk_fps_target(void) {
     int v = atomic_load_explicit(&g_fps, memory_order_acquire);
@@ -61,8 +66,8 @@ int totk_fps_target(void) {
     v = 30;
     if (e && *e) {
         int n = atoi(e);
-        if (n == 30 || n == 60 || n == 120) v = n;
-        else fprintf(stderr, "[totk-fps] TOTK_FPS=%s is not 30, 60 or 120: using 30 (the game's own timing)\n", e);
+        if (totk_fps_ok(n)) v = n;
+        else fprintf(stderr, "[totk-fps] TOTK_FPS=%s is not 30, 60, 90, 120, 144 or 165: using 30 (the game's own timing)\n", e);
     }
     int expected = -1;
     if (atomic_compare_exchange_strong(&g_fps, &expected, v)) {
@@ -75,16 +80,16 @@ int totk_fps_target(void) {
                     !off("TOTK_HIGHFPS_FIX") ? ", bounce fix" : "",
                     !off("TOTK_HIGHFPS_FIX") && !off("TOTK_FADE_FIX") ? ", fade fix" : "");
         if (v > 60)
-            fprintf(stderr, "[totk-fps] 120 is experimental: physics, UI timers and some effects may misbehave above 60 "
+            fprintf(stderr, "[totk-fps] a target above 60 is experimental: physics, UI timers and some effects may misbehave above 60 "
                             "(see BUILD-WINDOWS-FSR.md)\n");
     } else v = expected;
     return v;
 }
 
-/* [UIT 0170] The in-game overlay: 60 <-> 120 while the game runs. Only when the run started above 30: the game
+/* [UIT 0170] The in-game overlay: 60 .. 165 while the game runs. Only when the run started above 30: the game
    patches below (60 FPS controller, real-time clock, bounce / fade fixes) are chosen once from "above 30", and stay
-   chosen; between 60 and 120 only the target itself changes (the present clock, hle_nvn.c nvn_fps_retarget, and the
-   fixed frame step; the measured step follows by itself). 30 <-> 60 / 120 needs a restart. */
+   chosen; between them only the target itself changes (the present clock, hle_nvn.c nvn_fps_retarget, and the
+   fixed frame step; the measured step follows by itself). 30 <-> the others needs a restart. */
 static _Atomic int g_fps_start = -1;
 int totk_fps_start(void) {
     int v = atomic_load_explicit(&g_fps_start, memory_order_acquire);
@@ -92,7 +97,7 @@ int totk_fps_start(void) {
     return v;
 }
 int totk_fps_retarget(int v) {
-    if (totk_fps_start() <= 30 || (v != 60 && v != 120)) return 0;
+    if (totk_fps_start() <= 30 || v <= 30 || !totk_fps_ok(v)) return 0;
     if (atomic_exchange(&g_fps, v) == v) return 1;
     if (frame_step_fixed()) frame_step_store(1.0f / (float)v);
     fprintf(stderr, "[totk-fps] target %d fps (overlay)\n", v);

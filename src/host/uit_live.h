@@ -19,9 +19,9 @@ int vkp_triple_buffer_choice(void);
 void vkp_set_triple_buffer(int triple);
 const char *vkp_present_mode_name(void);   // the mode the current swapchain has ("mailbox", "fifo", "immediate")
 
-// src/host/fps_unlock.c + src/gfx/nvn/hle_nvn.c: the frame rate target between 60 and 120 (only when the run started
+// src/host/fps_unlock.c + src/gfx/nvn/hle_nvn.c: the frame rate target between 60 and 165 (only when the run started
 // above 30: the 60 FPS game patches are chosen once at start). totk_fps_retarget returns 0 when it cannot.
-int totk_fps_start(void);      // the target the run started with (30, 60, 120)
+int totk_fps_start(void);      // the target the run started with (totk_fps_ok, fps_unlock.c)
 int totk_fps_target(void);     // the target now
 int totk_fps_retarget(int fps);
 void nvn_fps_retarget(int fps);   // the present clock follows at the game thread's next present

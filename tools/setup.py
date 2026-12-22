@@ -519,6 +519,31 @@ def pgo_sessions(state, home=ROOT):
     return cur_l, stale
 
 
+def pgo_file_hashes(home=ROOT):
+    """[UIT 0551] The port's own C sources, each with a short hash of its contents."""
+    src = home / 'src'
+    return {str(p.relative_to(home)).replace('\\', '/'): hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+            for p in sorted(src.rglob('*')) if p.suffix in ('.c', '.h', '.cpp', '.inc') and p.is_file()} if src.is_dir() else {}
+
+
+def pgo_outdated(state, home=ROOT):
+    """[UIT 0551] '' while the profile in use describes the code being built, else one sentence that says how it does not.
+    The compiler uses a profile only for functions that are still the same and drops the rest without a word (the
+    warnings are off, tools/build_game.py), so after an update the new code is built as if there were no profile: an
+    updated build could be slower than the one before for that alone, and nothing said so."""
+    if not state.get('pgo-profile'):
+        return ''
+    was = state.get('pgo-src')
+    if not was:   # merged before 0551: only whether the code is still what the profiling build was
+        return ('' if state.get('pgo-gen-key') and state.get('pgo-gen-key') == pgo_code_key(state, home) else
+                'The fast version uses a profile recorded with an older version of the code.')
+    if was.get('lift') != state.get('lift'):
+        return 'The game\'s code was converted again since the profile was recorded, so much of it may no longer apply.'
+    now, old = pgo_file_hashes(home), was.get('files', {})
+    n = sum(1 for f in set(now) | set(old) if now.get(f) != old.get(f))
+    return f'{plural(n, "source file")} changed since the profile was recorded: what changed in them is built without it.' if n else ''
+
+
 def pgo_set_aside(stale, home=ROOT):
     """[UIT 0466] Stale sessions go to build\\pgo\\older\\ (kept, never merged); one that cannot be moved is just left
     out. Returns how many were moved."""
@@ -572,7 +597,9 @@ def pgo_guide(state, home=ROOT, commands=True):
         lines.append(('Next: play some more if you like, or go on to step 3.' if cur else
                       (old + ' ' if old else '') + 'Next: play (step 2), then come back for step 3.'))
     elif mode == 'use' and have_prof:
-        lines.append('Now: the fast version is in use. Nothing to do. After a big update you can go through the steps again.')
+        outdated = pgo_outdated(state, home)   # [UIT 0551]
+        lines.append(f'Now: the fast version is in use, but {outdated[0].lower()}{outdated[1:]} Go through the steps again for full speed.' if outdated else
+                     'Now: the fast version is in use. Nothing to do. After a big update you can go through the steps again.')
     elif cur:
         lines.append(f'Now: the normal version is installed. You have {plural(len(cur), "saved play session")} from this '
                      'build, so you can go straight to step 3.')
@@ -1098,6 +1125,9 @@ def pgo_merge(state):
     key = hashlib.sha256(repr([(r.name, r.stat().st_size, r.stat().st_mtime_ns) for r in raws]).encode()).hexdigest()
     old = state.get('pgo-profile')
     if old and (ROOT / old).is_file() and (state.get('pgo-key') == key or not raws):
+        outdated = pgo_outdated(state)   # [UIT 0551]
+        if outdated:
+            say(f'  PGO: {outdated} For full speed go through the three steps again (launcher: About > Faster game code (PGO))')
         return old
     if not raws:
         raise Fail('--pgo: there is no play session from this build yet' + (' (the saved ones are from an older build)' if stale else '')
@@ -1117,6 +1147,7 @@ def pgo_merge(state):
             f.unlink(missing_ok=True)
     rel = out.relative_to(ROOT).as_posix()
     state['pgo-profile'], state['pgo-key'] = rel, key
+    state['pgo-src'] = {'lift': state.get('lift'), 'files': pgo_file_hashes()}   # [UIT 0551] the code it was recorded with
     say(f'  PGO: profile {rel}')
     return rel
 

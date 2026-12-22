@@ -2138,9 +2138,9 @@ static int g_ts_used[SLOTS];
 // query 2k of its slot's range, its end 2k + 1. The first part's start and the last one's end are g_tsq's as before.
 // g_ts_np: the early parts of the submission being recorded whose end is timed (one thread at a time: g_early_gate).
 enum { TS_PARTS = 32 };
-// TOTK_GPU_PARTS_TIME=1 only, off by default: with it on, three runs of three on an RTX 3080 Ti with NVIDIA Reflex on had
-// a 20-50 ms hitch several times a second (2026-12-21: the frame thread waited in Reflex's sleep, vk/latency.c). Off,
-// nothing is recorded for it: the GPU gets the same commands as before 0544.
+// TOTK_GPU_PARTS_TIME=1 only, off by default: a development measurement. Off, nothing is recorded for it: the GPU gets the
+// same commands as before 0544. (It was first blamed for hitches with NVIDIA Reflex on; they came back with it off, see
+// vk/latency_rules.h.)
 static VkQueryPool g_tspq;
 static int g_ts_np;
 int vkb_parts_time(void) {
@@ -2148,7 +2148,7 @@ int vkb_parts_time(void) {
     if (v < 0) {
         const char *e = getenv("TOTK_GPU_PARTS_TIME");
         v = e && *e == '1';
-        if (v) VLOG("[UIT 0544] TOTK_GPU_PARTS_TIME=1: GPU busy leaves out the GPU's waits between the parts of a frame (can cause hitches with NVIDIA Reflex)");
+        if (v) VLOG("[UIT 0544] TOTK_GPU_PARTS_TIME=1: GPU busy leaves out the GPU's waits between the parts of a frame");
     }
     return v;
 }

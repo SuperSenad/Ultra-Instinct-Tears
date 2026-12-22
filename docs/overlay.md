@@ -236,7 +236,7 @@ atomic store picked up by the reading thread, never `setenv`).
 | Colour | Colour profile, Brightness, Contrast, Saturation, Gamma, Warmth (new, 0488; own tab since 0540) | TOTK_COLOR_* | Graphics > Colour | constants rebuilt per present (present_color.c); the five values only with Custom |
 | Colour | HDR output (test) (new, 0492) | TOTK_HDR | Graphics > HDR > HDR output (test) | saved; takes effect after a restart |
 | Colour | Peak brightness, Game brightness (paper white), HUD and menu brightness, Highlight hue correction (new, 0492) | TOTK_HDR_* | Graphics > HDR | constants rebuilt per present (present_hdr.c) |
-| Performance | Frame rate target (60 <-> 120) | TOTK_FPS | Performance > Frame rate > Frame rate target | fixed frame step and present clock follow; only when the run started at 60 or 120 |
+| Performance | Frame rate target (60 to 165) | TOTK_FPS | Performance > Frame rate > Frame rate target | fixed frame step and present clock follow; only when the run started at 60 or 120 |
 | Performance | Frame pacing hold | TOTK_INTERVAL_HOLD | Performance > Frame rate > Frame pacing hold | read at each interval decision |
 | Performance | Lowest frame rate step | TOTK_MAX_INTERVAL | Performance > Frame rate > Lowest frame rate step | read at each interval decision |
 | Performance | Frame rate in the background (new, 0303) | TOTK_BG_FPS | Performance > Frame rate > Frame rate in the background | read per present; only applies while the window is not in front |
@@ -336,7 +336,7 @@ Off / 15 / 30 (default) / 60. While the game window is not in front (another win
 minimised) the game draws at most that many frames a second; the limit is gone the moment the window has the focus
 again. Sound runs on its own thread and is not limited:
 
-- At the 60 or 120 FPS target, any limit keeps the game at normal speed, so music and sounds keep playing normally.
+- At a target above 30 FPS, any limit keeps the game at normal speed, so music and sounds keep playing normally.
 - At the 30 FPS target, 30 changes nothing and 15 runs the game (and its sound) at half speed. That is why 30 is the
   default: it saves most of the GPU and CPU time at 60/120 and never slows the game down.
 - Off draws in the background as fast as in front.
