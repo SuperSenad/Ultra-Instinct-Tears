@@ -12,6 +12,7 @@ int main(void) {
     CHECK(na == 2 && a[0].t == 150);
     nb = go_diff(a, na, b, nb);
     CHECK(nb == 3 && b[0].pid == 3 && b[0].t == 900 && b[1].pid == 1 && b[1].t == 300 && b[2].pid == 2 && b[2].t == 20);
+    CHECK(go_desktop_heavy("dwm.exe", "3D", 23.1) && !go_desktop_heavy("dwm.exe", "3D", 6.95) && !go_desktop_heavy("dwm.exe", "VideoEncode", 50) && !go_desktop_heavy("obs64.exe", "3D", 50));   // [UIT 0567]
     printf("ok\n");
     return 0;
 }

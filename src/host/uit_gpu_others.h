@@ -23,6 +23,10 @@ static inline void go_add(go_use *u, int *n, int cap, unsigned pid, const char *
     u[*n].pid = pid; u[*n].t = t;
     snprintf(u[(*n)++].eng, sizeof u[0].eng, "%s", eng);
 }
+// [UIT 0567] the desktop compositor takes a share of the 3D engine worth telling the player about
+static inline int go_desktop_heavy(const char *name, const char *eng, double percent) {
+    return percent >= 8 && !strcmp(eng, "3D") && !strcmp(name, "dwm.exe");
+}
 static inline int go_cmp(const void *a, const void *b) {
     uint64_t x = ((const go_use *)a)->t, y = ((const go_use *)b)->t;
     return x < y ? 1 : x > y ? -1 : 0;
@@ -93,6 +97,7 @@ static inline void go_name(unsigned pid, char *out, size_t n) {
     CloseHandle(h);
 }
 static go_snap *go_first;
+int nv_present_value(void);   // nv_profile.c
 static HANDLE go_thread;
 static DWORD WINAPI go_start_(void *p) { if (!go_read((go_snap *)p)) ((go_snap *)p)->n = -1; return 0; }
 static inline void go_start(void) {
@@ -114,6 +119,7 @@ static inline void go_finish(char *out, size_t cap) {   // the report's section 
     if (go_first->n < 0 || !go_read(b)) snprintf(out + o, cap - o, "  not available from Windows\n");
     else {
         double dt = (double)(b->at - go_first->at) * 1e4;
+        int heavy = 0;
         int n = go_diff(go_first->u, go_first->n, b->u, b->n);
         for (int i = 0; i < n && i < 20 && o + 200 < cap; i++) {
             double pc = dt > 0 ? 100.0 * (double)b->u[i].t / dt : 0;
@@ -121,7 +127,10 @@ static inline void go_finish(char *out, size_t cap) {   // the report's section 
             char nm[120];
             go_name(b->u[i].pid, nm, sizeof nm);
             o += (size_t)snprintf(out + o, cap - o, "  %6.2f%%  %-14s %s%s\n", pc, b->u[i].eng, nm, b->u[i].pid == GetCurrentProcessId() ? " (the game)" : "");
+            if (go_desktop_heavy(nm, b->u[i].eng, pc)) heavy = 1;
         }
+        if (heavy && nv_present_value() >= -1 && nv_present_value() != 1 && o + 300 < cap)   // [UIT 0567] an NVIDIA driver, not layered yet
+            snprintf(out + o, cap - o, "  dwm.exe is the Windows desktop drawing the game's frames again. In fullscreen, try Settings > Graphics > Skip the Windows desktop (NVIDIA).\n");
     }
     free(b);
 }
