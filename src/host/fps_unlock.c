@@ -119,7 +119,9 @@ SWITCH(totk_fps_fade_fix, totk_fps_highfps_fix() && !off("TOTK_FADE_FIX"))
 static uint64_t last_present_ns;
 static double frame_samples[5];
 static unsigned frame_sample_count, frame_sample_next;
+void runtime_profiler_frame(uint64_t now_ns);   /* [UIT 0560] profiler.c */
 void runtime_frame_step_update(uint64_t now_ns) {
+    runtime_profiler_frame(now_ns);
     if (!totk_fps_realtime() || !now_ns || frame_step_fixed()) return;   /* fixed: 1/TOTK_FPS stays (stored above) */
     if (!last_present_ns) { last_present_ns = now_ns; return; }
     double dt = (double)(now_ns - last_present_ns) * 1e-9; last_present_ns = now_ns;
