@@ -968,6 +968,7 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, si
 // Games hand the same command memory to several command buffers recording concurrently (budgeted for real NVN
 // encodings); our records are larger and would overwrite each other there. The game's memory is accounted only.
 #include "nvn_cmd_hint.h"   // [UIT 0534] TOTK_CMD_SIZE_HINT
+#include "nvn_cmd_pool.h"   // [UIT 0555] TOTK_CMD_BUF_POOL
 static void cmd_reserve(cmd_t *o, size_t need) {
     if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
     size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
@@ -975,7 +976,7 @@ static void cmd_reserve(cmd_t *o, size_t need) {
     if (!cap) cap = cmd_hint_cap(o, need + OP_RESERVE);   // [UIT 0534] 64 KiB, or 5/4 of this buffer's last large recording
     else atomic_fetch_add_explicit(&g_cmd_hint_grows, 1, memory_order_relaxed);
     while (used + need + OP_RESERVE > cap) cap *= 2;
-    uint8_t *b = realloc(o->seg, cap); if (!b) die("command recording buffer allocation (%zu bytes)", cap);
+    uint8_t *b = cmd_pool_grow(o->seg, o->seg ? (size_t)(o->end - o->seg) : 0, used, &cap); if (!b) die("command recording buffer allocation (%zu bytes)", cap);   // [UIT 0555]
     o->seg = b; o->cur = b + used; o->end = b + cap;
 }
 
@@ -1177,7 +1178,7 @@ static void copy_drop(copy_bucket *b, uint32_t i, int by_token) {   /* g_copy_mu
     copy_prefix *pf = (copy_prefix *)(c->copy - sizeof(copy_prefix));
     if (cmdlog_env()) LOG("[cmd] free copy=%p%s", (void *)c->copy, by_token ? " (its mark in the control memory is gone)" : "");
     g_freed[g_nfreed++ % FREED_RING] = (typeof(g_freed[0])){(uintptr_t)c->copy, g_submits, c->stale_at, pf->used_at, pf->made_at, c->ctl_lo};
-    pf->magic = 0; g_copy_bytes -= malloc_size(pf); free(pf); b->v[i] = b->v[--b->n]; g_ncopies--;
+    pf->magic = 0; { size_t sz = malloc_size(pf); g_copy_bytes -= sz; cmd_pool_put(pf, sz); }   /* [UIT 0555] */ b->v[i] = b->v[--b->n]; g_ncopies--;
     if (!b->n) g_cbk_live[b->page & (CBK_LIVE_N - 1)]--;   /* [UIT 0461] */
     if (by_token) g_copy_drop_token++; else g_copy_drop_readd++;
     if (!b->n && !b->empty) { b->empty = 1; g_cbk_empty++; }
@@ -1343,7 +1344,9 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
         if (cmd_nocopy_on()) LOG("[UIT 0385] recordings without a copy: %llu (%.1f MiB not copied), %llu copied (small)",
                                  (unsigned long long)g_nocopy_n, g_nocopy_bytes / 1048576.0, (unsigned long long)g_nocopy_copied);
         LOG("[UIT 0534] recording buffers started at their last large size: %llu; buffer growths (realloc) %llu (TOTK_CMD_SIZE_HINT=%d)",
-            (unsigned long long)g_cmd_hint_used, (unsigned long long)g_cmd_hint_grows, cmd_hint_on()); } }
+            (unsigned long long)g_cmd_hint_used, (unsigned long long)g_cmd_hint_grows, cmd_hint_on());
+        LOG("[UIT 0555] recording buffers used again: %llu, new from the heap: %llu, %.1f MiB kept (TOTK_CMD_BUF_POOL=%d)", (unsigned long long)g_cmd_pool_hit,
+            (unsigned long long)g_cmd_pool_miss, g_cmd_pool_bytes / 1048576.0, cmd_pool_on()); } }
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
