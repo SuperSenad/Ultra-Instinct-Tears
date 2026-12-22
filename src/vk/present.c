@@ -357,7 +357,7 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
         if (!create_swapchain()) return 0;
     }
     vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
-    vkp_excl_poll(swapchain, g_window);   // [UIT 0563]
+    if (vkp_excl_poll(swapchain, g_window)) { atomic_store(&resized, 1); return 0; }   // [UIT 0563]
     uint32_t idx;
     VkResult r = vk.vkAcquireNextImageKHR(vkc.device, swapchain, UINT64_MAX, image_ready[slot], VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || vkp_excl_lost(r)) { atomic_store(&resized, 1); return 0; }
