@@ -3473,6 +3473,15 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                          (double)(r[0] - pr[0]) / f, (double)(r[1] - pr[1]) / f, 100.0 * (double)(r[1] - pr[1]) / (double)(r[0] + r[1] - pr[0] - pr[1]), (unsigned long long)r[2]);
                 memcpy(pr, r, sizeof pr);
             }
+            {   // [UIT 0549]
+                static uint64_t pd[4];
+                uint64_t d[4];
+                vkb_draw_skip_stats(d);
+                if (d[0] != pd[0])
+                    VLOG("per frame: [UIT 0549] draws %.0f: state unchanged and left out %.0f%%, vertex layout %.0f%%; wrong ones found by the check: %llu", (double)(d[0] - pd[0]) / f,
+                         100.0 * (double)(d[1] - pd[1]) / (double)(d[0] - pd[0]), 100.0 * (double)(d[2] - pd[2]) / (double)(d[0] - pd[0]), (unsigned long long)d[3]);
+                memcpy(pd, d, sizeof pd);
+            }
             {   // [UIT 0230] scans for images with the images lock held (TOTK_VK_IMAGE_INDEX): count, images looked at, time
                 static uint64_t pn5[5], pv5[5], pt5[5];
                 uint64_t n5[5], v5[5], t5[5];

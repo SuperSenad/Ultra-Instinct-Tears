@@ -22,6 +22,7 @@
 #include "vkb_sampkeep.h"   // [UIT 0207]
 #include "vkb_regmemo.h"   // [UIT 0546]
 #include "vkb_dhash.h"   // [UIT 0548]
+#include "vkb_drawskip.h"   // [UIT 0549]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
 #include "vkb_polyoff.h"   // [UIT 0204]
@@ -192,14 +193,17 @@ static __thread struct {
     vkb_dl_state dl;   // DLSS (vkb_dlss.c): this frame's G-buffer depth, composed scene and jitter
 } S;   // this recording thread's (vkb_mt.c gives each chunk the state at its start)
 
+// [UIT 0549] versions of what S holds for the dynamic state and for the vertex layout (vkb_drawskip.h)
+static __thread uint64_t t_sv = 1, t_vv = 1;
 void vkb_state_reset(void) {
+    t_sv++; t_vv++;
     memset(&S, 0, sizeof S);
     for (int f = 0; f < 2; f++) { S.stencil[f].value_mask = 0xFF; S.stencil[f].write_mask = 0xFF; }
     S.chmask.mask = 0xFFFFFFFF;
 }
 size_t vkb_state_size(void) { return sizeof S; }
 void vkb_state_save(void *dst) { memcpy(dst, &S, sizeof S); }
-void vkb_state_load(const void *src) { memcpy(&S, src, sizeof S); }
+void vkb_state_load(const void *src) { memcpy(&S, src, sizeof S); t_sv++; t_vv++; }
 
 void vkb_state(uint32_t op, const uint8_t *a) {
     switch (op) {
@@ -212,44 +216,45 @@ void vkb_state(uint32_t op, const uint8_t *a) {
     case OP_BIND_STATE: {
         const p_bind_state *b = (const p_bind_state *)a;
         switch (b->kind) {
-        case 0: { blend_st s; memcpy(&s, b->bytes, sizeof s); S.blend[s.target & 7] = s; S.has_blend[s.target & 7] = 1; break; }
-        case 1: memcpy(&S.color, b->bytes, sizeof S.color); S.has_color = 1; break;
-        case 2: memcpy(&S.chmask, b->bytes, sizeof S.chmask); S.has_chmask = 1; break;
-        case 3: memcpy(&S.ms, b->bytes, sizeof S.ms); S.has_ms = 1; break;
-        case 4: memcpy(&S.poly, b->bytes, sizeof S.poly); S.has_poly = 1; break;
-        case 5: memcpy(&S.ds, b->bytes, sizeof S.ds); S.has_ds = 1; break;
+        case 0: { blend_st s; memcpy(&s, b->bytes, sizeof s); dsk_put(&t_sv, &S.blend[s.target & 7], &s, sizeof s, &S.has_blend[s.target & 7]); break; }
+        case 1: dsk_put(&t_sv, &S.color, b->bytes, sizeof S.color, &S.has_color); break;
+        case 2: dsk_put(&t_sv, &S.chmask, b->bytes, sizeof S.chmask, &S.has_chmask); break;
+        case 3: dsk_put(&t_sv, &S.ms, b->bytes, sizeof S.ms, &S.has_ms); break;
+        case 4: dsk_put(&t_sv, &S.poly, b->bytes, sizeof S.poly, &S.has_poly); break;
+        case 5: dsk_put(&t_sv, &S.ds, b->bytes, sizeof S.ds, &S.has_ds); break;
         }
         break;
     }
     case OP_VIEWPORTS: {
         const p_viewports *v = (const p_viewports *)a;
-        for (int i = 0; i < v->n && v->first + i < 16; i++) memcpy(S.vp[v->first + i], v->v[i], sizeof S.vp[0]);
-        if (v->first + v->n > S.nvp) S.nvp = v->first + v->n > 16 ? 16 : v->first + v->n;
+        for (int i = 0; i < v->n && v->first + i < 16; i++) dsk_put(&t_sv, S.vp[v->first + i], v->v[i], sizeof S.vp[0], NULL);
+        if (v->first + v->n > S.nvp) { S.nvp = v->first + v->n > 16 ? 16 : v->first + v->n; t_sv++; }
         break;
     }
-    case OP_SCISSOR: memcpy(&S.sc, a, sizeof S.sc); S.has_sc = 1; break;
-    case OP_DEPTH_RANGE: { const p_depth_range *d = (const p_depth_range *)a; S.dr[0] = d->n; S.dr[1] = d->f; S.has_dr = 1; break; }
+    case OP_SCISSOR: dsk_put(&t_sv, &S.sc, a, sizeof S.sc, &S.has_sc); break;
+    case OP_DEPTH_RANGE: { const p_depth_range *d = (const p_depth_range *)a; float v[2] = {d->n, d->f}; dsk_put(&t_sv, S.dr, v, sizeof S.dr, &S.has_dr); break; }
     case OP_STENCIL: {
         const p_stencil *s = (const p_stencil *)a;
         for (int f = 0; f < 2; f++) {
             if (!(s->face & (1 << f))) continue;
-            if (s->which == 0) S.stencil[f].value_mask = (uint32_t)s->value_mask;
-            else if (s->which == 1) S.stencil[f].write_mask = (uint32_t)s->mask;
-            else S.stencil[f].ref = (uint32_t)s->ref;
+            if (s->which == 0) dsk_put(&t_sv, &S.stencil[f].value_mask, &s->value_mask, 4, NULL);
+            else if (s->which == 1) dsk_put(&t_sv, &S.stencil[f].write_mask, &s->mask, 4, NULL);
+            else dsk_put(&t_sv, &S.stencil[f].ref, &s->ref, 4, NULL);
         }
         break;
     }
-    case OP_POLY_OFFSET: memcpy(&S.po, a, sizeof S.po); break;
-    case OP_BLEND_COLOR: memcpy(S.blend_color, a, sizeof S.blend_color); break;
+    case OP_POLY_OFFSET: dsk_put(&t_sv, &S.po, a, sizeof S.po, NULL); break;
+    case OP_BLEND_COLOR: dsk_put(&t_sv, S.blend_color, a, sizeof S.blend_color, NULL); break;
     case OP_BIND_VATTR: {
         const p_bind_vattr *v = (const p_bind_vattr *)a;
-        for (int i = 0; i < v->n && v->first + i < 16; i++) S.vattr[v->first + i] = v->st[i];
-        S.nvattr = v->first + v->n > 16 ? 16 : v->first + v->n;
+        for (int i = 0; i < v->n && v->first + i < 16; i++) dsk_put(&t_vv, &S.vattr[v->first + i], &v->st[i], sizeof S.vattr[0], NULL);
+        int nva = v->first + v->n > 16 ? 16 : v->first + v->n;
+        dsk_put(&t_vv, &S.nvattr, &nva, sizeof nva, NULL);
         break;
     }
     case OP_BIND_VSTREAM: {
         const p_bind_vstream *v = (const p_bind_vstream *)a;
-        for (int i = 0; i < v->n && v->first + i < 16; i++) S.vstream[v->first + i] = v->st[i];
+        for (int i = 0; i < v->n && v->first + i < 16; i++) dsk_put(&t_vv, &S.vstream[v->first + i], &v->st[i], sizeof S.vstream[0], NULL);
         S.nvstream = v->first + v->n > 16 ? 16 : v->first + v->n;
         break;
     }
@@ -268,10 +273,10 @@ void vkb_state(uint32_t op, const uint8_t *a) {
         for (int i = 0; i < b->n && b->first + i < max; i++) dst[b->first + i] = b->h[i];
         break;
     }
-    case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_flag *)a)->value; break;
-    case OP_RASTER_DISCARD: S.raster_discard = ((const p_flag *)a)->value; break;
-    case OP_PRIM_RESTART: S.restart_set = 1; S.restart_on = ((const p_prim_restart *)a)->enable != 0; break;
-    case OP_LINE_WIDTH: S.line_w = ((const p_line_width *)a)->width; break;   // [UIT 0203]
+    case OP_DEPTH_CLAMP: dsk_put(&t_sv, &S.depth_clamp, &((const p_flag *)a)->value, sizeof S.depth_clamp, NULL); break;
+    case OP_RASTER_DISCARD: dsk_put(&t_sv, &S.raster_discard, &((const p_flag *)a)->value, sizeof S.raster_discard, NULL); break;
+    case OP_PRIM_RESTART: { int on = ((const p_prim_restart *)a)->enable != 0; dsk_put(&t_sv, &S.restart_on, &on, sizeof on, &S.restart_set); break; }
+    case OP_LINE_WIDTH: dsk_put(&t_sv, &S.line_w, &((const p_line_width *)a)->width, sizeof S.line_w, NULL); break;   // [UIT 0203]
     case OP_COPY_STRIDE: S.copy_stride = ((const p_copy_stride *)a)->stride; break;
     default: break;
     }
@@ -1572,6 +1577,7 @@ static VkStencilOp stencil_op(uint32_t o) { return o >= 1 && o <= 8 ? (VkStencil
 // used to record ~45 state commands, the shaders and the vertex input; on the Great Sky Island (~6000 draws a frame) the
 // driver's share of recording was ~60 % of the replay thread (2026-10-24).
 static vkb_cnt g_dc_hits, g_dc_calls, g_local_barriers;
+static __thread int t_dyn_rec;   // [UIT 0549] check mode: states recorded since it was cleared
 static int dyn(int k, const void *v, size_t n) {   // 1: record it (changed since the last time in this command buffer)
     if (B->dc.rec != g_rec) { memset(B->dc.valid, 0, sizeof B->dc.valid); B->dc.rec = g_rec; }
     vkb_cnt_add(g_dc_calls, 1);
@@ -1580,6 +1586,7 @@ static int dyn(int k, const void *v, size_t n) {   // 1: record it (changed sinc
     memcpy(B->dc.v[k], v, n);
     B->dc.len[k] = (uint16_t)n;
     B->dc.valid[k] = 1;
+    t_dyn_rec++;   // [UIT 0549]
     return 1;
 }
 #define DYN(k, T, val, call) do { T v_ = (val); if (dyn(k, &v_, sizeof v_)) call; } while (0)
@@ -1779,7 +1786,44 @@ static int strip_topology(VkPrimitiveTopology t) {
 }
 static _Atomic uint64_t g_strip_restart, g_strip_norestart;   // [UIT 0158] the first strip/fan draw with restart on / off is logged
 
+// [UIT 0549] (vkb_drawskip.h)
+static vkb_cnt g_dsk_all, g_dsk_dyn, g_dsk_vin, g_dsk_bad;
+static int draw_skip_mode(void) {   // 0 off, 1 on, 2 check
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_DRAW_SKIP");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' || !strcmp(e, "check") ? 2 : 1;
+    if (no_cache() || getenv("TOTK_VK_DEPTH_ALWAYS")) m = 0;   // development switches that look at more than the state
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0549] state and vertex layout a draw did not change are left out: %s (TOTK_VK_DRAW_SKIP)", m == 2 ? "check" : m ? "on" : "off, worked out for every draw, as before");
+    return m;
+}
+void vkb_draw_skip_stats(uint64_t v[4]) { v[0] = vkb_cnt_sum(g_dsk_all); v[1] = vkb_cnt_sum(g_dsk_dyn); v[2] = vkb_cnt_sum(g_dsk_vin); v[3] = vkb_cnt_sum(g_dsk_bad); }
+static void draw_skip_checked(const char *what) {   // check mode: after the work a skip would have left out
+    if (!t_dyn_rec) return;
+    vkb_cnt_add(g_dsk_bad, 1);
+    static _Atomic int said;
+    if (atomic_fetch_add(&said, 1) < 16) VLOG("[UIT 0549] check: a draw's %s would have been left out, but %d states changed", what, t_dyn_rec);
+}
+static void set_dynamic_state_(VkCommandBuffer cb, int ncolor, VkExtent2D ext, VkPrimitiveTopology topo);
 static void set_dynamic_state(VkCommandBuffer cb, int ncolor, VkExtent2D ext, VkPrimitiveTopology topo) {
+    static __thread dsk_dyn last;
+    int m = draw_skip_mode();
+    if (!m) { set_dynamic_state_(cb, ncolor, ext, topo); return; }
+    vkb_cnt_add(g_dsk_all, 1);
+    dsk_dyn now = {g_rec, t_sv, (uint32_t)ncolor, ext.width, ext.height, (uint32_t)topo, g_dl_jit && !g_fb, g_dl_jx, g_dl_jy};
+    // a depth bias also depends on the depth target's format (depth_bias_units): worked out every time
+    int same = dsk_dyn_same(&last, &now) && !(S.has_poly && S.poly.offset_en);
+    if (same) vkb_cnt_add(g_dsk_dyn, 1);
+    if (same && m != 2) return;
+    t_dyn_rec = 0;
+    set_dynamic_state_(cb, ncolor, ext, topo);
+    if (same) draw_skip_checked("state");
+    last = now;
+}
+static void set_dynamic_state_(VkCommandBuffer cb, int ncolor, VkExtent2D ext, VkPrimitiveTopology topo) {
     // viewports (TOTK uses the upper-left window origin, as Vulkan) and the depth range
     VkViewport vps[16];
     int nvp = S.nvp ? S.nvp : 1;
@@ -2014,7 +2058,7 @@ static void vfetch_check(const vkb_shader *vs, int indexed, const p_draw_idx *di
     }
 }
 
-static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
+static uint32_t vertex_layout(VkCommandBuffer cb, uint32_t int_inputs) {   // the attributes and bindings; returns the streams they use
     VkVertexInputBindingDescription2EXT bind[16];
     VkVertexInputAttributeDescription2EXT attr[16];
     memset(bind, 0, sizeof bind);
@@ -2077,6 +2121,18 @@ static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
         bind[nb++] = (VkVertexInputBindingDescription2EXT){VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, .binding = s,
             .stride = S.vstream[s].stride, .inputRate = S.vstream[s].divisor ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
             .divisor = 1};
+    }
+    struct { uint32_t nb, na; VkVertexInputBindingDescription2EXT b[16]; VkVertexInputAttributeDescription2EXT a[16]; } vi;
+    memset(&vi, 0, sizeof vi);
+    vi.nb = nb; vi.na = na;
+    memcpy(vi.b, bind, sizeof bind[0] * nb);
+    memcpy(vi.a, attr, sizeof attr[0] * na);
+    if (dyn(D_VINPUT, &vi, sizeof vi)) vk.vkCmdSetVertexInputEXT(cb, nb, bind, na, attr);
+    return used;
+}
+static void vertex_buffers(VkCommandBuffer cb, uint32_t used) {
+    for (uint32_t s = 0; s < 16; s++) {
+        if (!(used & (1u << s))) continue;
         VkBuffer buf;
         VkDeviceSize off;
         VkDeviceSize size = S.vbuf[s].size;
@@ -2097,12 +2153,22 @@ static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
             if (dyn(D_VB0 + (int)s, key, sizeof key)) vk.vkCmdBindVertexBuffers2(cb, s, 1, &g_zero, &z, &zs, NULL);
         }
     }
-    struct { uint32_t nb, na; VkVertexInputBindingDescription2EXT b[16]; VkVertexInputAttributeDescription2EXT a[16]; } vi;
-    memset(&vi, 0, sizeof vi);
-    vi.nb = nb; vi.na = na;
-    memcpy(vi.b, bind, sizeof bind[0] * nb);
-    memcpy(vi.a, attr, sizeof attr[0] * na);
-    if (dyn(D_VINPUT, &vi, sizeof vi)) vk.vkCmdSetVertexInputEXT(cb, nb, bind, na, attr);
+}
+static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
+    static __thread dsk_vin last;   // [UIT 0549] (vkb_drawskip.h)
+    static __thread uint32_t used;
+    int m = draw_skip_mode();
+    dsk_vin now = {g_rec, t_vv, S.sh[0], int_inputs};
+    int same = m && dsk_vin_same(&last, &now);
+    if (same) vkb_cnt_add(g_dsk_vin, 1);
+    if (!same || m == 2) {
+        uint32_t was = used;
+        t_dyn_rec = 0;
+        used = vertex_layout(cb, int_inputs);
+        if (same) { if (used != was) t_dyn_rec++; draw_skip_checked("vertex layout"); }
+        last = now;
+    }
+    vertex_buffers(cb, used);   // the buffers change from draw to draw
 }
 
 static VkPrimitiveTopology topology(int prim, int *ok) {
