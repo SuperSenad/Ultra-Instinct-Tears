@@ -2034,11 +2034,14 @@ typedef struct sub_req {
     int partial;       // [UIT 0236] an early part (vkb_early.h): submitted without a signal; the fence's turn goes on
     job *j;
     int out_slot, has_crop, crop[4];   // >= 0: the frame mtl_present copied (vkp_out_ready after the submit)
+    uint64_t out_frame;   // [UIT 0545] that game frame's number
     int vis_at;        // [UIT 0449] > 0: the first vis_at command buffers signal g_vis (the image copy backs are in them)
     int ncbi;
     VkCommandBufferSubmitInfo cbi[];
 } sub_req;
 static __thread int t_present_slot = -1, t_present_has_crop, t_present_crop[4];   // mtl_present -> mtl_sub_commit
+static __thread uint64_t t_present_frame;   // [UIT 0545] the game frame the next mtl_present on this thread shows (hle_nvn.c)
+void mtl_present_frame(uint64_t frame) { t_present_frame = frame; }
 // A submission's last part: signals the fence on g_timeline; [UIT 0449] with vis_at > 0, in two batches, the first
 // (up to and with the image copy backs) also signalling g_vis = fence. Semaphore signals cover all work before them in
 // submission order, so g_vis = f says the copy backs and everything before them are done.
@@ -2094,7 +2097,7 @@ static void *submit_thread(void *unused) {
             jobs_push(r->j);
         }
         vkb_subq_done(&g_subq, fence);
-        if (r->out_slot >= 0) vkp_out_ready(r->out_slot, g_timeline, fence, r->has_crop ? r->crop : NULL);
+        if (r->out_slot >= 0) vkp_out_ready(r->out_slot, g_timeline, fence, r->has_crop ? r->crop : NULL, r->out_frame);
         free(r);
     }
     return NULL;
@@ -3670,7 +3673,7 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     int took = t_present_slot < 0;
     t_present_slot = -1;
     if (shot) shot_write(fence, im->width, im->height);   // waits for completion (so for the submit too)
-    if (!took) vkp_out_ready(slot, g_timeline, fence, crop);
+    if (!took) vkp_out_ready(slot, g_timeline, fence, crop, t_present_frame);
     return n;
 }
 
@@ -3949,6 +3952,7 @@ uint64_t mtl_sub_commit(void) {
         *rq = (sub_req){.q = {.fence = fence, .t_push = runtime_now_ns()}, .j = j, .out_slot = t_present_slot, .vis_at = vis_at, .ncbi = ncbi};
         if (t_present_slot >= 0) {   // mtl_present's frame: ready for the present thread once submitted
             rq->has_crop = t_present_has_crop;
+            rq->out_frame = t_present_frame;   // [UIT 0545]
             memcpy(rq->crop, t_present_crop, sizeof rq->crop);
             t_present_slot = -1;
         }

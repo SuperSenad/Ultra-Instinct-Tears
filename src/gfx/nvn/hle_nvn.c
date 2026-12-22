@@ -2340,7 +2340,7 @@ _Atomic int dm_submit_busy;   // TOTK diagnostic: submissions being replayed (ru
 // TOTK_ASYNC_REPLAY=0 runs everything on the calling thread as before. [Windows port] On by default since 2026-10-24: with
 // the Vulkan replay on the game's thread the Great Sky Island ran at ~95 ms a frame, with this thread at ~58 ms.
 enum { XJ_SUBMIT = 1, XJ_PRESENT, XJ_TEXREL, XJ_CALL };
-typedef struct { int kind, n; uint64_t *h; void *ucap; win_t *win; int idx; double period; int crop[4]; uint64_t frame, sub, regseq; tex_t tex;
+typedef struct { int kind, n; uint64_t *h; void *ucap; win_t *win; int idx; double period; int crop[4]; uint64_t frame, sub, regseq, shown; tex_t tex;   // shown: [UIT 0545] XJ_PRESENT: the present's number (uit_latency_frame_end's)
                  void (*fn)(void *); void *arg; } xjob;   // fn(arg): XJ_CALL, GPU work of another thread (nvn_x_call)   // tex: copy of a finalized texture (XJ_TEXREL); ucap: uniforms captured at the submit call
 #define XQ 64
 #define XF 4096
@@ -2357,7 +2357,8 @@ static int async_replay(void) {
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap);
 uint64_t vkb_reg_seq(void); void vkb_reg_asof(uint64_t seq);   /* [UIT 0156] vkb_draw.c */
-static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame);
+static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame, uint64_t shown);
+__attribute__((weak)) void mtl_present_frame(uint64_t frame) { (void)frame; }   // [UIT 0545] backend_vk.c (absent in graphics unit tests)
 static __thread int t_is_x;   // this is the translation thread
 static void *x_thread(void *unused) {
     (void)unused; pthread_setname_np("totk-translate");
@@ -2381,7 +2382,7 @@ static void *x_thread(void *unused) {
             // worker threads preempt the replay (measured: replay 6.6 -> 13 ms, 10 fps). Half the period is declared.
             static uint64_t rt; uint64_t per = (uint64_t)(j.period * 1e9);
             if (per && rt != per) { rt = per; void set_time_constraint_comp_x(uint64_t, uint64_t); set_time_constraint_comp_x(per, per / 2); }
-            present_exec(j.win, j.idx, j.period, j.crop, j.frame);
+            present_exec(j.win, j.idx, j.period, j.crop, j.frame, j.shown);
             if (pi0) { uint64_t dt = now_ns() - pi1; uit_prof_add(UP_X_PRESENT, dt); uit_cx_add(CX_PRESENT, dt); }
         }
         pthread_mutex_lock(&g_xq_mu);
@@ -3455,8 +3456,9 @@ void dm_nvn_probe_present_interval(void) {
 int (*g_nvn_loadscreen_up)(void);   // 宿主登记：读取画面此刻是否开着（diag.c 订阅界面消息时填；图形单测里为空 = 不设闸） | host registration: whether the loading screen is up right now (filled in when diag.c subscribes to UI messages; null in graphics unit tests = no gate)
 // The present itself: screenshot hook, then the present queue (returns at once). frame != 0 (translation thread): also the
 // replay frame number, which the synchronous path sets at the end of nvnQueuePresentTexture.
-static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame) {
+static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame, uint64_t shown) {
     gfx_enter();
+    mtl_present_frame(shown);   // [UIT 0545]
     { void mtl_shot_at_present(const tex_t *t); if (idx >= 0 && idx < o->ntex && idx < 4) mtl_shot_at_present(CTX(o->tex[idx])); }
     if (idx >= 0 && idx < o->ntex && idx < 4) o->ticket[idx] = mtl_present(CTX(o->tex[idx]), period, (int *)crop);   // 只入队，立即返回 | enqueue only, return immediately
     { void mtl_wb_frame_end(uint64_t n); mtl_wb_frame_end(frame ? frame : g_frame + 1); }   // [UIT 0439] the frame this present ends (backend_vk.c)
@@ -3572,10 +3574,11 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (async_replay()) {   // TOTK: the present (and the replay frame number below) run on the translation thread, after this frame's submits
         xjob j = {.kind = XJ_PRESENT, .win = o, .idx = idx, .period = present_period(o) / 1e9};
         memcpy(j.crop, o->crop, sizeof j.crop);
+        j.shown = o->presents;   // [UIT 0545]
         j.frame = g_frame + 1;   // dump_frame below advances g_frame before mtl_set_frame
         uint64_t no = x_push(&j);
         if (idx >= 0 && idx < 4) { g_xp_win = o; g_xp_job[idx] = no; }
-    } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0);
+    } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0, o->presents);
     { void mtl_wb_held_present(uint64_t present); mtl_wb_held_present(this_frame); }   // [UIT 0439] GPU-only copy backs of present this_frame - 3 (backend_vk.c)
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
     uint64_t f = g_frame, ps, dr; mtl_stats(&ps, &dr);
