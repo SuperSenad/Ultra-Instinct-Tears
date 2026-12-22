@@ -1232,12 +1232,13 @@ static void mirrors_prepare(const vkb_shader *sh, int stage) {
         }
     for (int slot = 3; slot < VKB_NCBUF; slot++)
         if (sh->cbuf_mask & (1u << slot)) vkb_pool_use(S.ubo[stage][slot - 3].addr, S.ubo[stage][slot - 3].size > 65536 ? 65536 : S.ubo[stage][slot - 3].size, 0);
-    for (int i = 0; i < sh->nsbuf; i++) {
+    // [UIT 0552] without a mirror nothing can straddle one (always so while several threads record): not looked up at all
+    for (int i = 0; i < sh->nsbuf && g_nmir; i++) {
         uint64_t addr, size;
         sbuf_range(sh, stage, i, &addr, &size);
         if (addr && size && mirrors_straddle(addr, size)) { vkb_pass_end_r(PE_MIRROR); vkb_mirrors_evict(addr, size); }
     }
-    for (int slot = 3; slot < VKB_NCBUF; slot++) {
+    for (int slot = 3; slot < VKB_NCBUF && g_nmir; slot++) {
         const p_bind_buf *u = &S.ubo[stage][slot - 3];
         uint64_t size = u->size > 65536 ? 65536 : u->size;
         if ((sh->cbuf_mask & (1u << slot)) && u->addr && size && mirrors_straddle(u->addr, size)) { vkb_pass_end_r(PE_MIRROR); vkb_mirrors_evict(u->addr, size); }
@@ -1288,6 +1289,7 @@ static void mirrors_prepare(const vkb_shader *sh, int stage) {
 static void mirrors_prepare_fixed(int indexed, const p_draw_idx *di) {
     for (uint32_t s = 0; s < 16; s++) vkb_pool_use(S.vbuf[s].address, S.vbuf[s].size, 0);
     if (indexed && di->ibuf) vkb_pool_use(di->ibuf, (uint64_t)di->count * (di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4), 0);
+    if (!g_nmir) return;   // [UIT 0552]
     for (uint32_t s = 0; s < 16; s++)
         if (S.vbuf[s].address && S.vbuf[s].size && mirrors_straddle(S.vbuf[s].address, S.vbuf[s].size)) {
             vkb_pass_end_r(PE_MIRROR); vkb_mirrors_evict(S.vbuf[s].address, S.vbuf[s].size);

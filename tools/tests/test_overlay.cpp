@@ -317,15 +317,15 @@ static void test_state() {
     uit_ov_input(&o, OVIN_UP);
     o.sel[o.tab] = 0;
     CHECK(sel_id(&o) == OV_FPS);
-    g_val[OV_FPS] = 1;
+    g_val[OV_FPS] = 4;
     uit_ov_input(&o, OVIN_LEFT);
-    CHECK(g_val[OV_FPS] == 1);
+    CHECK(g_val[OV_FPS] == 4);
     uit_ov_input(&o, OVIN_RIGHT);
-    CHECK(g_val[OV_FPS] == 2);
+    CHECK(g_val[OV_FPS] == 5);
     uit_ov_input(&o, OVIN_RIGHT);
-    CHECK(g_val[OV_FPS] == 2);
+    CHECK(g_val[OV_FPS] == 5);
     uit_ov_input(&o, OVIN_CONFIRM);   // wraps, skipping 30
-    CHECK(g_val[OV_FPS] == 1);
+    CHECK(g_val[OV_FPS] == 4);
     // a greyed-out row does not change and says why
     for (int r = 0; r < o.nrows; r++) if (o.rows[r] == OV_TEXBUD) o.sel[o.tab] = r;
     g_val[OV_TEXBUD] = 256;

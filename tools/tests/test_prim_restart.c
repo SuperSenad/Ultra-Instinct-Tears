@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
         {"src/gfx/nvn/nvn_obj.h", "OP_PRIM_RESTART, ", 1},   // [UIT 0203] OP_LINE_WIDTH follows it now
         {"src/gfx/nvn/hle_nvn.c", "REC(c, OP_PRIM_RESTART, p_prim_restart)", 1},
         {"src/gfx/backend_vk.c", "case OP_RASTER_DISCARD: case OP_PRIM_RESTART:", 2},
-        {"src/gfx/vkb_draw.c", "case OP_PRIM_RESTART: S.restart_set = 1;", 1},
+        {"src/gfx/vkb_draw.c", "dsk_put(&t_sv, &S.restart_on, &on, sizeof on, &S.restart_set);", 1},
         {"src/gfx/vkb_draw.c", "DYN(D_RESTART, VkBool32, (VkBool32)on,", 1},
     };
     for (size_t i = 0; i < sizeof src / sizeof src[0]; i++) {
