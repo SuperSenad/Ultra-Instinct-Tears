@@ -202,7 +202,8 @@ The updater backs up files it replaces and attempts to roll back if the build fa
 
 > **Tested hardware.** I've only ever tested this on one PC: an Intel Core i9-12900K, an NVIDIA RTX 3080 Ti and 32 GB
 > of RAM. If you're on an AMD CPU, an AMD GPU or Intel Arc, honestly, I don't know how it'll behave. It might be fine
-> and it might not. Reports from other hardware are very welcome, good or bad: **About > Compare benchmarks > Share my result**
+> and it might not. Reports from other hardware are very welcome, good or bad: **Share my result** under
+> **About > Compare benchmarks**
 > fills in the form for you.
 
 There's no Mac or Linux version. I didn't have the time to optimize the Windows port this quickly and build Mac and
