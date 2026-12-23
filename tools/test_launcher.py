@@ -303,6 +303,11 @@ CASES = [
     ("first setup skip", True, "", "gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;accept;pick:0;cancel;nodialog;check:TOTK_FPS=60;check:TOTK_FULLSCREEN=-;"
      "checkflash:change everything later", None),
     ("first setup keeps settings", True, USER_CFG, "gpu:AMD Radeon RX 7800 XT;firstsetup;accept;check:TOTK_FPS=60;title:Fullscreen or a window?;pick:0;title:You're ready to play;ok;check:TOTK_UPSCALER=dlss", None),
+    # [UIT 0572] About > Compare benchmarks: none, one, two reports (put there below by the case's name), and the shared form
+    ("bench none", True, USER_CFG, "press:bench;title:No benchmarks yet;bodyhas:Shift+F8;ok;nodialog", None),
+    ("bench one", True, USER_CFG, "press:bench;title:One benchmark so far;rowhas:Average=112.6 FPS;ok;nodialog", None),
+    ("bench two", True, USER_CFG, "tab:7;press:bench;title:Your last two benchmarks;bodyhas:8.2% faster;rowhas:Average=(+8.2%);rowhas:Skip the Windows desktop (NVIDIA)=Default;"
+     "alt;title:Share how it runs on your PC?;bodyhas:nothing is sent until you submit it;rowhas:Average=121.8;ok;nodialog", None),
     ("confirm setting", True, USER_CFG + "TOTK_UI_CONFIRM=game\n",
      "firstrun;nodialog;pad;padtype:xbox;checkbuttons:B/A;jump:TOTK_UI_CONFIRM;left;check:TOTK_UI_CONFIRM=standard;checkbuttons:A/B;"
      "padtype:nintendo;checkbuttons:B/A", None),
@@ -611,7 +616,9 @@ def main():
                UIT_UPDATE_API=SRV.api, UIT_UPDATE_TIMEOUT="3")
     env.pop("UIT_GITHUB_TOKEN", None)
     bad = 0
+    words = sys.argv[2:]   # only the cases with one of these words in their name
     for name, dlls, cfg, script, keep in CASES:
+        if words and not any(w in name for w in words): continue
         d = tempfile.mkdtemp(prefix="ut-launcher-test-")
         check = None
         if name.startswith("update") or name == "report" or name.startswith("mods") or name.startswith("pgo") or name.startswith("rebuild"):
@@ -627,6 +634,14 @@ def main():
                 "build=277178b7dba1b6d4\nquality=1\nquality_note=0x1\nfxaa=1\nfxaa_note=0x2\n" +
                 ("lod=1\nlod_note=0x3\nshadow=1\nshadow_note=0x4 (confirmed in game)\nshadow_probes=0\n" if name == "lift found" else
                  "lod=0\nlod_note=build id differs\nshadow=0\nshadow_note=3 candidates\nshadow_probes=3\n"))
+        if name in ("bench one", "bench two"):   # [UIT 0572]
+            os.makedirs(os.path.join(d, "benchmarks"), exist_ok=True)
+            for f, fps, extra in (("2026-12-22-181907", 112.6, ""), ("2026-12-22-182212", 121.8, "  TOTK_NV_PRESENT=1\n"))[:1 if name == "bench one" else 2]:
+                open(os.path.join(d, "benchmarks", f + ".txt"), "w").write(
+                    f"Ultra Instinct Tears benchmark\nBuild:          1.3.0 (commit b75cd97)\nStarted:        {f}\nGPU:            NVIDIA GeForce RTX 3080 Ti\n"
+                    f"Length:         60.0 s of 60 s\n\nFrame rate\n  Average:      {fps} FPS\n  1% low:       78.3 FPS\n\nFrame time\n  Maximum:      14.36 ms\n\n"
+                    f"In effect during the run\n  Window:       3840x2160 pixels, full screen\n\nSettings at start\n  TOTK_FPS=165\n{extra}")
+                open(os.path.join(d, "benchmarks", f + ".csv"), "w").write("x")
         if name.startswith("saves open"):   # [UIT 0475]
             tool = os.environ.get("UIT_SAVE_SAMPLE_TOOL", "/tmp/test_saveedit")
             if not os.path.exists(tool):

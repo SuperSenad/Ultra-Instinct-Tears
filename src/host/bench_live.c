@@ -135,7 +135,13 @@ static int SDLCALL writer(void *arg) {
             j->disp[2] ? "TOTK_DISPATCH_TABLE on" : "table off: per-thread cache only");
     SDL_LockMutex(mx);
     snprintf(done, sizeof done, "Benchmark: %s", sum);
-    if (ok) snprintf(done2, sizeof done2, "Saved benchmarks" SEP "%s.txt%s%s", j->name, j->background ? " (was in the background)" : "",
+    // [UIT 0572] against the run before it in this session: change a live setting, press Shift+F8 again, read the difference
+    static double before;   // (one writer at a time)
+    char vs[64] = "";
+    if (before > 0 && !j->early && !j->background) snprintf(vs, sizeof vs, "%+.1f%% against the run before (%.1f FPS). ", (st.avg_fps - before) * 100.0 / before, before);
+    if (!j->early && !j->background) before = st.avg_fps;
+    if (vs[0]) fprintf(stderr, "[bench] [UIT 0572] %s\n", vs);
+    if (ok) snprintf(done2, sizeof done2, "%sSaved benchmarks" SEP "%s.txt%s%s", vs, j->name, j->background ? " (was in the background)" : "",
                      j->warm[0] ? " (shader warm-up was running)" : "");
     else snprintf(done2, sizeof done2, "Could not save it in the benchmarks folder (see the log)");
     done_new = 1;

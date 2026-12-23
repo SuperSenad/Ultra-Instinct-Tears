@@ -114,6 +114,20 @@ static mini::string narrow(const wchar_t *w) {
     return s;
 }
 
+mini::string cpu_name() {   // [UIT 0572]
+    wchar_t b[128];
+    DWORD n = sizeof b - sizeof *b;
+    ZeroMemory(b, sizeof b);
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", 0, KEY_READ, &k) != ERROR_SUCCESS) return "";
+    LONG r = RegQueryValueExW(k, L"ProcessorNameString", nullptr, nullptr, (BYTE *)b, &n);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS) return "";
+    mini::string s = narrow(b);
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    return s;
+}
+
 GpuInfo detect_gpu() {
     GpuInfo g;
     DISPLAY_DEVICEW dd;
@@ -327,6 +341,13 @@ mini::string read_tail(const mini::string &path, long long max_bytes) {
 #else   // not Windows
 
 GpuInfo detect_gpu() { return {}; }
+mini::string cpu_name() {   // [UIT 0572]
+    mini::string t = read_shared("/proc/cpuinfo");
+    size_t a = t.find("model name");
+    if (a == mini::string::npos || (a = t.find(": ", a)) == mini::string::npos) return "";
+    size_t e = t.find('\n', a);
+    return t.substr(a + 2, (e == mini::string::npos ? t.size() : e) - a - 2);
+}
 bool Game::running() {   // only helper processes run here (start_process); the pid is kept in process
     if (!process) return false;
     int st = 0;

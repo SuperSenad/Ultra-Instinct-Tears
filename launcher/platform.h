@@ -50,4 +50,6 @@ mini::string join(const mini::string &dir, const mini::string &name);
 // Writes launcher-crash.txt (exception, address, module+offset backtrace) next to the launcher if it crashes.
 void install_crash_handler();
 
+mini::string cpu_name();   // [UIT 0572] "12th Gen Intel(R) Core(TM) i9-12900K", "" when not known (the shared benchmark)
+
 }  // namespace ut

@@ -26,6 +26,7 @@
 #include "notes.h"
 #include "platform.h"
 #include "save_backup.h"
+#include "benchcmp.h"      // [UIT 0572] About > Compare benchmarks
 #include "saveedit.h"      // [UIT 0475] the Saves tab
 #include "single_instance.h"
 #include "ui.h"
@@ -72,6 +73,7 @@ enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_SAVES = 5, TAB_ADVANCED = 6, TAB_ABOUT = 
 
 enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Quit, B_ResetGroup, B_Update, B_Report,
            B_ModFile, B_ModFolder, B_ModInbox, B_ModAllOn, B_ModAllOff, B_ModOpen, B_Speed,
+           B_Bench,      // [UIT 0572] About > Compare benchmarks
            B_Backups,    // [UIT 0347] About > Open save backups
            B_Rebuild,    // [UIT 0389] About > Rebuild the game
            B_SearchIn };   // [UIT 0251] "Show the matches in <tab>" (gid = the tab number)
@@ -366,7 +368,7 @@ struct App {
             return;
         }
         if (tab == TAB_ABOUT) {
-            for (int b : {B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Backups, B_Update, B_Rebuild, B_Report, B_Speed}) items.push_back({Item::Button, b, "", "", 0});
+            for (int b : {B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Backups, B_Update, B_Rebuild, B_Report, B_Speed, B_Bench}) items.push_back({Item::Button, b, "", "", 0});
             return;
         }
         if (tab == TAB_MODS) {   // 0059: install, the load order (highest first), then the Mods settings
@@ -1328,6 +1330,76 @@ struct App {
             message("Fast version built", "The game now uses the PGO build made from your play. Later updates keep using it; after a big "
                     "update you can redo the steps.");
         else message("Back on the normal build", "The normal build (no PGO) is installed again.");
+    }
+
+    // [UIT 0572] About > Compare benchmarks: the newest report in benchmarks\ against the one before it, so the way to try
+    // a setting is: Shift+F8, change it, Shift+F8 again, look here. Share: the newest one as a filled-in "How it runs on my
+    // PC" form on GitHub, in the browser; the player reads it there and sends it, or not. Nothing is sent from here.
+    mini::vector<mini::string> bench_reports() {   // oldest first (the names are their dates)
+        mini::vector<mini::string> n;
+        SDL_EnumerateDirectory(join(dir, "benchmarks").c_str(), [](void *ud, const char *, const char *f) {
+            mini::string s = f;
+            if (s.size() > 4 && s.substr(s.size() - 4) == ".txt") ((mini::vector<mini::string> *)ud)->push_back(s);
+            return SDL_ENUM_CONTINUE;
+        }, &n);
+        for (size_t i = 1; i < n.size(); i++)
+            for (size_t k = i; k > 0 && n[k] < n[k - 1]; k--) { mini::string x = n[k]; n[k] = n[k - 1]; n[k - 1] = x; }
+        return n;
+    }
+    void bench_compare() {
+        auto names = bench_reports();
+        mini::vector<bc::Report> last;   // newest first
+        for (int k = (int)names.size() - 1; k >= 0 && last.size() < 2; k--) {
+            bc::Report r = bc::parse(read_text(join(join(dir, "benchmarks"), names[k])));
+            if (r.ok) last.push_back(r);
+        }
+        mini::string how = "Stand somewhere busy in the game and press Shift+F8. Then change one setting, go back to the same spot, look the same way and "
+                           "press Shift+F8 again. This page then shows what the change did.";
+        if (last.empty()) { message("No benchmarks yet", how); return; }
+        const bc::Report &b = last[0];
+        modal = Modal();
+        modal.kind = Modal::Confirm;
+        if (last.size() < 2) {
+            modal.title = "One benchmark so far";
+            modal.body = "One more and they can be compared. " + how;
+            modal.rows = {{"Average", bc::num(b.avg, 1) + " FPS"}, {"1% low", bc::num(b.low1, 1) + " FPS"}, {"Slowest frame", bc::num(b.slowest, 1) + " ms"}};
+        } else {
+            const bc::Report &a = last[1];
+            modal.title = "Your last two benchmarks";
+            modal.body = bc::verdict(a, b) + "\n\nBefore: " + a.started + ", version " + a.version + "\nAfter: " + b.started + ", version " + b.version;
+            if (a.background || b.background) modal.body += "\n\nThe game was in the background for part of a run, so this isn't a fair comparison.";
+            else if (a.early || b.early) modal.body += "\n\nOne of the runs was stopped early, so take this as a rough guide.";
+            modal.rows.push_back({"Average", bc::change(a.avg, b.avg, "FPS")});
+            modal.rows.push_back({"1% low", bc::change(a.low1, b.low1, "FPS")});
+            modal.rows.push_back({"Slowest frame", bc::num(a.slowest, 1) + "  \xE2\x86\x92  " + bc::num(b.slowest, 1) + " ms"});
+            auto diff = bc::differ(a, b);
+            for (auto &c : diff) {
+                int i = idx(c.key.c_str());
+                auto say = [&](const mini::string &t) { return t == "-" ? mini::string("Default") : i >= 0 ? display_token(S[i], t) : t; };
+                modal.rows.push_back({i >= 0 ? S[i].name : c.key, say(c.before) + "  \xE2\x86\x92  " + say(c.after)});
+            }
+            if (diff.empty()) modal.rows.push_back({"Settings", "the same in both"});
+        }
+        bc::Report share = b;
+        modal.alt = "Share my result";
+        modal.on_alt = [this, share] { bench_share(share); };
+        modal.ok = "Close";
+        modal.open_t = (float)now;
+    }
+    void bench_share(const bc::Report &b) {
+        mini::string cpu = cpu_name(), hw = (cpu.empty() ? mini::string("CPU ?") : cpu) + ", " + (b.gpu.empty() ? mini::string("GPU ?") : b.gpu) +
+                           ", " + mini::to_string((SDL_GetSystemRAM() + 512) / 1024) + " GB RAM";
+        mini::string url = bc::share_url("https://github.com/SuperSenad/Ultra-Instinct-Tears", b, hw);
+        modal = Modal();
+        modal.kind = Modal::Confirm;
+        modal.title = "Share how it runs on your PC?";
+        modal.body = "UIT has only been tested on one PC, so this really helps. Your browser opens a form on GitHub with these details filled in. "
+                     "You can read and change everything there, and nothing is sent until you submit it. You need a GitHub account.";
+        modal.rows = {{"PC", hw}, {"Average", bc::num(b.avg, 1) + " FPS"}, {"1% low", bc::num(b.low1, 1) + " FPS"}, {"Version", b.version},
+                      {"Also in the form", "your UIT settings, no folder names"}};
+        modal.ok = "Open the form", modal.cancel = "Cancel";
+        modal.on_ok = [this, url] { open_link(url); };
+        modal.open_t = (float)now;
     }
 
     void report_start() {
@@ -2589,6 +2661,7 @@ struct App {
         case B_Update: update_start(); break;
         case B_Report: report_start(); break;
         case B_Speed: pgo_start(); break;
+        case B_Bench: bench_compare(); break;
         case B_Rebuild: rebuild_start(); break;
         case B_Backups: {
             mini::string b = join(dir, "backups");
@@ -4491,7 +4564,7 @@ struct App {
                     "dumped copy of the game. This launcher edits every setting the game reads in ultrainstincttears.cfg, in the game folder, "
                     "with your comments and folder paths kept as they are.", x1 - x0) + d.px(28);
         const char *t[] = {"Open game folder", "Open ultrainstincttears.cfg", "Open logs folder", "Open save backups", "Install update",
-                           "Rebuild the game", "Report a problem", "Faster game code (PGO)"};
+                           "Rebuild the game", "Report a problem", "Faster game code (PGO)", "Compare benchmarks"};
         auto rc = rebuild_changes();
         mini::string sub[] = {dir, "In your default text editor", "Logs from Play with log",
                               "Your saves as they were before each Play (Game > Saves)",
@@ -4501,10 +4574,11 @@ struct App {
                               rc.empty() ? mini::string("Applies settings that need a rebuild. Your saves and settings are kept.")   // [UIT 0389]
                                          : rebuild_names(rc) + (rc.size() == 1 ? " is" : " are") + " waiting: rebuild to apply " + (rc.size() == 1 ? "it" : "them"),
                               "Zips the newest log, settings and version",
-                              "Makes the game code faster from your own play, in three steps"};
-        for (int k = 0; k < 8; k++) {   // [UIT 0389] eight: a little tighter, so the list still ends above the footer
-            button(k, {x0, y}, {x1, y + d.px(54)}, t[k], sub[k]);
-            y += d.px(60);
+                              "Makes the game code faster from your own play, in three steps",
+                              "Shows what a changed setting did, from your last two Shift+F8 runs"};
+        for (int k = 0; k < 9; k++) {   // [UIT 0389] a little tighter, so the list still ends above the footer; [UIT 0572] nine
+            button(k, {x0, y}, {x1, y + d.px(49)}, t[k], sub[k]);
+            y += d.px(54);
         }
         y += d.px(14);
         d.text_fit(d.reg, d.fs(13.5f), {x0, y}, pal::faint, cfg.path, x1 - x0, true);
@@ -5560,7 +5634,7 @@ struct App {
         }
         else if (c == "press") {
             static const char *names[] = {"play", "playlog", "recommend", "reset", "folder", "cfg", "logs", "quit", "-", "update", "report",
-                                           "modfile", "modfolder", "inbox", "allon", "alloff", "modsfolder", "pgo", "backups", "rebuild"};
+                                           "modfile", "modfolder", "inbox", "allon", "alloff", "modsfolder", "pgo", "bench", "backups", "rebuild"};
             for (int b = 0; b < (int)(sizeof names / sizeof *names); b++)
                 if (arg == names[b]) press_button(b);
         } else if (c == "ok" || c == "cancel" || c == "alt") {
