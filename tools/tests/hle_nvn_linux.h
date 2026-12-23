@@ -4,6 +4,5 @@
 #include <malloc.h>
 #include <pthread.h>
 #include <unistd.h>
-#define getpagesize uit_test_getpagesize   /* gfx_compat.h has its own */
 #define _msize malloc_usable_size
 #define __stdcall
