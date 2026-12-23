@@ -33,14 +33,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/sdl3
-          key: sdl3-release-3.2.x-ubuntu-24.04
+          key: sdl3-release-3.4.x-ubuntu-24.04
 
       - name: Build SDL3
         if: steps.sdl.outputs.cache-hit != 'true'
         run: |
-          git clone -q --depth 1 -b release-3.2.x https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl"
+          git clone -q --depth 1 -b release-3.4.x https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl"
           cmake -S "$RUNNER_TEMP/sdl" -B "$RUNNER_TEMP/sdl-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$HOME/sdl3" -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+            -DCMAKE_INSTALL_PREFIX="$HOME/sdl3" -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
           ninja -C "$RUNNER_TEMP/sdl-build" install
 
       - name: Tests

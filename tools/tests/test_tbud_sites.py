@@ -27,7 +27,7 @@ def check_nv(nv):
     if not (0 <= a < b): e.append("the frame interval taken before the report")
     for f in ("NVN(nvnCommandBufferCallCommands,", "NVN(nvnCommandBufferCopyCommands,"):
         bb = body(nv, f)
-        if not re.search(r"uint64_t lt = uit_lay_t0\(\);.*\n\s*for \(int i = 0; i < n; i\+\+\) inline_recording\(c, h\[i\]\);\n\s*uit_lay_add\(LAY_CALLCMD, lt\);", bb):
+        if not re.search(r"uint64_t lt = uit_lay_t0\(\);.*\n\s*inline_recordings\(c, n, h\);\n\s*uit_lay_add\(LAY_CALLCMD, lt\);", bb):
             e.append("%s timed" % f)
     if "if (uit_cp_on()) tb_main_note();" not in nv: e.append("main thread registered from its submits")
     return e
