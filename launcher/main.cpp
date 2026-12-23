@@ -1272,7 +1272,7 @@ struct App {
     void pgo_build(const mini::string &opt) {
         build_args = opt;
         run_helper(T_Build, "setup.py", " " + opt, opt == "--no-pgo" ? "Building the normal version" :
-                   opt == "--pgo" ? "Step 3: building the fast version" : "Step 1: building the profiling version",
+                   opt == "--pgo" ? "Step 3: building the fast version" : opt == "--pgo-shared" ? "Building the fast version" : "Step 1: building the profiling version",
                    "Getting ready...");
     }
     void pgo_guide_done(int code) {
@@ -1299,6 +1299,7 @@ struct App {
             modal.ok = "Step 1: build the profiling version";
             modal.on_ok = [this] { pgo_build("--pgo-profile"); };
             if (raws > 0) { modal.alt = "Step 3: build the fast version"; modal.on_alt = [this] { pgo_build("--pgo"); }; }
+            else { modal.alt = "Use the ready-made one"; modal.on_alt = [this] { pgo_build("--pgo-shared"); }; }   // [UIT 0571]
         } else if (state == "profiling") {
             if (raws > 0) { modal.ok = "Step 3: build the fast version"; modal.on_ok = [this] { pgo_build("--pgo"); }; }
             else modal.ok = "OK";
@@ -1329,6 +1330,8 @@ struct App {
         else if (build_args == "--pgo")
             message("Fast version built", "The game now uses the PGO build made from your play. Later updates keep using it; after a big "
                     "update you can redo the steps.");
+        else if (build_args == "--pgo-shared")
+            message("Fast version built", "The game now uses the ready-made recording. Later updates keep using it, and a newer one when there is one.");
         else message("Back on the normal build", "The normal build (no PGO) is installed again.");
     }
 

@@ -4,7 +4,7 @@ From a Git checkout the build goes to dist\\, or to --output <folder>. The track
 missing build tools are downloaded from the latest GitHub builder release. In a builder package setup runs in place.
 usage: python tools/setup.py [--output <build folder>] [--dump <folder with exefs\\ and romfs\\>] [--cpus N]
                              [--get-dlss] [--no-dlss | --require-dlss]
-                             [--pgo-profile | --pgo | --no-pgo] [--lto | --no-lto] [--O3 | --O2]
+                             [--pgo-profile | --pgo | --pgo-shared | --no-pgo] [--lto | --no-lto] [--O3 | --O2]
 The dump is game\\ in the checkout/build folder unless --dump names another (remembered for later runs); run it again
 to resume, or to rebuild what changed after an update of the port.
 The dump: the ExeFS and RomFS of The Legend of Zelda: Tears of the Kingdom with update 1.4.3 applied, as plain files,
@@ -35,6 +35,8 @@ Speed (the game is CPU-bound; these change only how the C is compiled, nothing i
                   (only sessions saved by the profiling build of the code built now; older ones go to build\\pgo\\older)
                   (later runs keep using it; --no-pgo goes back to a normal build). The two LLVM files PGO needs
                   (the profile runtime and llvm-profdata, MSYS2 CLANG64 23.1.3, pinned SHA-256) are downloaded once.
+  --pgo-shared    builds the fast exe with the project's ready-made recording instead of one of your own (no steps to
+                  go through; one download of about 8 MB; --no-pgo goes back)
   --pgo-guide     prints where you are in the three PGO steps and what to do next (builds nothing)
   --lto           ThinLTO: inlining across the C files at the link (longer link, more memory). On by default; --no-lto:
                   off (remembered). Folders set up before ThinLTO was the default get it once, unless --lto/--no-lto
@@ -118,6 +120,12 @@ PGO_PACKAGES = (
      'be6386e7d28fdea73fdc03f5627183f06486052e1d51e01f2a411f6d0870233c',
      ('clang64/bin/llvm-profdata.exe',)),
 )
+# [UIT 0571] The ready-made speed recording: which functions of the translated code ran how often while the project's owner
+# played (a merged LLVM profile: function names like f_80012345 and counts; no game code or data). The compiler uses it for
+# every function that is the same here and ignores the rest. Made with the pinned clang 23.1.3, which also reads it.
+SHARED_PROFILE = ('uit-speed-recording-1.profdata.xz', 6648060,
+                  'dc33becef8028fa557e7f586ef6046e00876eaf01647b7ea49dfbad445dfd46c',
+                  'https://github.com/SuperSenad/Ultra-Instinct-Tears/releases/download/build-tools/uit-speed-recording-1.profdata.xz')
 SPEED_DEFAULT = {'pgo': 'off', 'lto': 'on', 'opt': 'O2'}   # [UIT] ThinLTO on by default (speed-v 2)
 SPEED_OLD_DEFAULT = {'pgo': 'off', 'lto': 'off', 'opt': 'O2'}   # speed-v 1: before ThinLTO was the default
 SPEED_V = 3   # [UIT 0148] 3: a --no-lto remembered from before is reset once (see resolve_speed)
@@ -395,8 +403,8 @@ def ensure_pgo_tools(home):
 def speed_flags(a):
     """The speed options given on this run's command line, as {key: value}."""
     f = {}
-    if a.pgo_profile or a.pgo or a.no_pgo:
-        f['pgo'] = 'gen' if a.pgo_profile else 'use' if a.pgo else 'off'
+    if a.pgo_profile or a.pgo or a.pgo_shared or a.no_pgo:
+        f['pgo'] = 'gen' if a.pgo_profile else 'use' if a.pgo or a.pgo_shared else 'off'
     if a.lto or a.no_lto:
         f['lto'] = 'on' if a.lto else 'off'
     if a.O3 or a.O2:
@@ -526,7 +534,7 @@ def pgo_outdated(state, home=ROOT):
     The compiler uses a profile only for functions that are still the same and drops the rest without a word (the
     warnings are off, tools/build_game.py), so after an update the new code is built as if there were no profile: an
     updated build could be slower than the one before for that alone, and nothing said so."""
-    if not state.get('pgo-profile'):
+    if not state.get('pgo-profile') or state.get('pgo-shared'):   # [UIT 0571] the ready-made one is looked after by the project
         return ''
     was = state.get('pgo-src')
     if not was:   # merged before 0551: only whether the code is still what the profiling build was
@@ -552,6 +560,26 @@ def pgo_set_aside(stale, home=ROOT):
         except OSError:
             pass
     return moved
+
+
+def pgo_shared(state, home=ROOT):
+    """[UIT 0571] The ready-made recording, unpacked to build\\pgo\\shared-<hash>.profdata, as the profile in use. Raises Fail
+    when it cannot be had; state is changed only once the file is there."""
+    name, size, digest, urls = SHARED_PROFILE
+    out = home / f'build/pgo/shared-{digest[:12]}.profdata'
+    if not out.is_file():
+        import lzma
+        path = fetch_pinned(name, size, digest, urls, 'the ready-made speed recording')
+        out.parent.mkdir(parents=True, exist_ok=True)
+        part = out.with_name(out.name + '.part')
+        with lzma.open(path) as src, open(part, 'wb') as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        fsutil.replace_retry(part, out)
+        for f in out.parent.glob('shared-*.profdata'):
+            if f != out:
+                f.unlink(missing_ok=True)
+    state['pgo-profile'], state['pgo-shared'] = out.relative_to(home).as_posix(), digest
+    state.pop('pgo-key', None), state.pop('pgo-src', None)
 
 
 def pgo_state(state, home=ROOT):
@@ -581,6 +609,7 @@ def pgo_guide(state, home=ROOT, commands=True):
              '2. Play the way you normally do: explore, have a fight, use Ultrahand, visit the sky, a cave and a town. '
              'Then close the game normally. You can play more than once; every session adds to the counts.',
              '3. Build the fast version from your play. Later updates keep using it.',
+             'Or skip the steps and use the ready-made recording, made on the developer\'s PC.',
              '']
     old = ''
     if stale and not cur:
@@ -591,6 +620,9 @@ def pgo_guide(state, home=ROOT, commands=True):
                      + (f' You have {plural(len(cur), "saved play session")}.' if cur else ''))
         lines.append(('Next: play some more if you like, or go on to step 3.' if cur else
                       (old + ' ' if old else '') + 'Next: play (step 2), then come back for step 3.'))
+    elif mode == 'use' and have_prof and state.get('pgo-shared'):   # [UIT 0571]
+        lines.append('Now: the fast version is in use, built with the ready-made recording. Nothing to do. A recording of your own '
+                     'play can fit your game a little better: that is the three steps above.')
     elif mode == 'use' and have_prof:
         outdated = pgo_outdated(state, home)   # [UIT 0551]
         lines.append(f'Now: the fast version is in use, but {outdated[0].lower()}{outdated[1:]} Go through the steps again for full speed.' if outdated else
@@ -609,7 +641,7 @@ def pgo_guide(state, home=ROOT, commands=True):
 
 
 def speed_args(a):
-    return [f for f, on in (('--pgo-profile', a.pgo_profile), ('--pgo', a.pgo), ('--no-pgo', a.no_pgo),
+    return [f for f, on in (('--pgo-profile', a.pgo_profile), ('--pgo', a.pgo), ('--pgo-shared', a.pgo_shared), ('--no-pgo', a.no_pgo),
                             ('--lto', a.lto), ('--no-lto', a.no_lto), ('--O3', a.O3), ('--O2', a.O2)) if on]
 
 
@@ -1108,9 +1140,12 @@ def copy_streamline(sdk):
     return missing
 
 
-def pgo_merge(state):
+def pgo_merge(state):   # [UIT 0571] with the ready-made recording in use it is that one
     """build\\pgo\\*.profraw (the profiling build's counts, one file per game session) -> build\\pgo\\uit-<hash>.profdata.
     The name carries the content hash, so a new profile changes the compile commands and ninja rebuilds with it."""
+    if state.get('pgo-shared'):
+        say(f'  PGO: the ready-made recording ({state["pgo-profile"]})')
+        return state['pgo-profile']
     pgo = ROOT / 'build/pgo'
     raws, stale = pgo_sessions(state, ROOT)   # [UIT 0466] sessions saved by an older build are set aside, never merged
     if stale:
@@ -1446,6 +1481,7 @@ def main():
     pgo = ap.add_mutually_exclusive_group()
     pgo.add_argument('--pgo-profile', action='store_true', help='PGO step 1: build the profiling exe (then play 10+ minutes)')
     pgo.add_argument('--pgo', action='store_true', help='PGO step 2: merge the counts and build the fast exe (remembered)')
+    pgo.add_argument('--pgo-shared', action='store_true', help='build the fast exe with the ready-made recording (remembered)')
     pgo.add_argument('--no-pgo', action='store_true', help='back to a build without PGO')
     ap.add_argument('--pgo-guide', action='store_true', help='print the PGO steps and which one is next (builds nothing)')
     ap.add_argument('--pgo-tsv', action='store_true', help=argparse.SUPPRESS)   # [UIT 0149] + a pgo-state line (launcher)
@@ -1501,13 +1537,28 @@ def main():
         state['dump'] = str(ROOT / 'game')
     dump = pathlib.Path(state['dump'])
     speed, notes = resolve_speed(state, speed_flags(a))
-    if speed['pgo'] == 'use' and not (ROOT / str(state.get('pgo-profile', '-'))).is_file() and not a.pgo:
+    if speed['pgo'] == 'use' and not (ROOT / str(state.get('pgo-profile', '-'))).is_file() and not a.pgo and not state.get('pgo-shared') and not a.pgo_shared:
         speed['pgo'] = 'off'   # the remembered profile is gone (build\\ deleted)
         state['speed']['pgo'] = 'off'
+    if a.pgo or a.pgo_profile or a.no_pgo:   # [UIT 0571] a choice of the player's own ends the use of the ready-made one
+        if state.pop('pgo-shared', None):
+            state.pop('pgo-profile', None)
+    elif a.pgo_shared or (speed['pgo'] == 'use' and state.get('pgo-shared')):   # (an update may bring a newer one)
+        try:
+            pgo_shared(state)
+        except (Fail, OSError, EOFError) as e:
+            if a.pgo_shared:
+                say(f'\nERROR getting the ready-made speed recording: {e}\nNothing was changed.')
+                sys.exit(1)
+            if (ROOT / str(state.get('pgo-profile', '-'))).is_file():
+                say(f'  note: the newer speed recording could not be had ({e}); building with the one that is here')
+            else:
+                say(f'  note: the speed recording is gone and could not be had again ({e}); building the normal version')
+                speed['pgo'] = state['speed']['pgo'] = 'off'
     SPEED.update(speed)
     for n in notes:
         say(f'NOTE: {n}')
-    if speed['pgo'] != 'off':
+    if speed['pgo'] != 'off' and not state.get('pgo-shared'):   # (building with the ready-made recording needs neither tool)
         try:
             ensure_pgo_tools(ROOT)
         except Fail as e:

@@ -12,7 +12,7 @@ def check(c, what):
 
 R = setup.resolve_speed
 def flags(**kw):
-    a = types.SimpleNamespace(pgo_profile=False, pgo=False, no_pgo=False, lto=False, no_lto=False, O3=False, O2=False)
+    a = types.SimpleNamespace(pgo_profile=False, pgo=False, pgo_shared=False, no_pgo=False, lto=False, no_lto=False, O3=False, O2=False)
     for k, v in kw.items(): setattr(a, k, v)
     return setup.speed_flags(a)
 
@@ -214,5 +214,29 @@ with tempfile.TemporaryDirectory() as d:
     (h / 'src/a.c').write_text('int b;'); k3 = setup.pgo_code_key({'lift': 'L1'}, h)
     check(len({k1, k2, k3}) == 3 and setup.pgo_code_key({'lift': 'L1'}, h) == k3, '[0466] code key: lift stamp and sources')
 check(setup.plural(1, 'play session') == '1 play session' and setup.plural(3, 'file') == '3 files', '[0466] plural')
+
+# [UIT 0571] the ready-made recording
+sp, _ = R({}, flags(pgo_shared=True)); check(sp['pgo'] == 'use', '[0571] --pgo-shared: use')
+with tempfile.TemporaryDirectory() as h:
+    import hashlib, lzma
+    h = pathlib.Path(h); blob = lzma.compress(b'profile' * 1000); real = setup.SHARED_PROFILE; saved_root = setup.ROOT; setup.ROOT = h
+    (h / 'src.xz').write_bytes(blob); (h / 'build/pgo').mkdir(parents=True); (h / 'build/pgo/shared-old.profdata').write_text('x')
+    setup.SHARED_PROFILE = ('r.xz', len(blob), hashlib.sha256(blob).hexdigest(), (h / 'src.xz').as_uri())
+    dl, setup.download = setup.download, lambda url, path, what='': path.write_bytes((h / 'src.xz').read_bytes())
+    try:
+        st = {'speed': {'pgo': 'use'}, 'pgo-key': 'k', 'pgo-src': {'lift': 'old', 'files': {}}}
+        setup.pgo_shared(st, h)
+        f = h / st['pgo-profile']
+        check(f.read_bytes() == b'profile' * 1000 and [x.name for x in (h / 'build/pgo').iterdir()] == [f.name], '[0571] unpacked; an older one removed')
+        check(setup.pgo_merge(st) == st['pgo-profile'] and setup.pgo_outdated(st, h) == '' and setup.pgo_state(st, h)[0] == 'fast', '[0571] used for the build, never called outdated')
+        check('ready-made recording. Nothing to do' in setup.pgo_guide(st, h), '[0571] the guide says which one is in use')
+        setup.SHARED_PROFILE = ('q.xz', len(blob), '0' * 64, 'x')
+        before = dict(st)
+        try:
+            setup.pgo_shared(st, h); check(False, '[0571] a wrong file must stop')
+        except setup.Fail:
+            check(st == before and f.is_file(), '[0571] a wrong download is refused and changes nothing')
+    finally:
+        setup.ROOT, setup.SHARED_PROFILE, setup.download = saved_root, real, dl
 
 print('all ok' if ok else 'FAILURES'); sys.exit(0 if ok else 1)

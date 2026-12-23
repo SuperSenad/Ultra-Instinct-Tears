@@ -193,6 +193,7 @@ CASES = [
     ("pgo normal", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Profiling version built;ok;check:TOTK_FPS=60", None),
     ("pgo normal close", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     # [UIT 0466] three long buttons (step 3 waiting): they wrap to stay inside the dialog
+    ("pgo shared", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;alt;waittask;title:Fast version built;bodyhas:ready-made;ok", None),   # [UIT 0571]
     ("pgo buttons fit", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     ("pgo profiling", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Fast version built;ok", None),
     ("pgo profiling none", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);alt;waittask;title:Back on the normal build;ok", None),
@@ -446,7 +447,7 @@ def helper_setup(name, d):
     ph = {"OUT": os.path.join(os.path.dirname(d), "out"), "PKG": ""}
     os.makedirs(ph["OUT"])
     if name.startswith("pgo"):   # [UIT 0149]
-        state = {"pgo normal": "normal 0", "pgo normal close": "normal 0", "pgo buttons fit": "normal 2", "pgo profiling": "profiling 2",
+        state = {"pgo normal": "normal 0", "pgo normal close": "normal 0", "pgo shared": "normal 0", "pgo buttons fit": "normal 2", "pgo profiling": "profiling 2",
                  "pgo profiling none": "profiling 0", "pgo fast": "fast 1", "pgo fail": "normal 0"}[name]
         open(os.path.join(d, "data", "pgo-state.txt"), "w").write(state)
         open(os.path.join(d, "tools", "setup.py"), "w").write(
@@ -458,7 +459,7 @@ def helper_setup(name, d):
             "    sys.exit(0)\n"
             "want = {'normal': '--pgo-profile', 'profiling': '--pgo' if st[1] != '0' else '--no-pgo', 'fast': '--pgo-profile'}.get(st[0], '?')\n"
             "print('[1/1] build ' + ' '.join(sys.argv[1:]), flush=True)\n"
-            "sys.exit(0 if want in sys.argv and %r != 'pgo fail' else 1)\n" % name)
+            "sys.exit(0 if (want in sys.argv or '--pgo-shared' in sys.argv) and %r != 'pgo fail' else 1)\n" % name)
         return ph, lambda: []
     if name.startswith("rebuild"):   # [UIT 0389] the record of the last build; setup.py writes a new one when it finishes
         if name != "rebuild no record":
