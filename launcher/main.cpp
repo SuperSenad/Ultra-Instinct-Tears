@@ -108,6 +108,10 @@ struct Modal {
     float pct = -1;
     // [UIT 0270] the first-run question (which button confirms): alt (2) = Standard, ok (0) = Follow the game
     bool ask_confirm = false;
+    // [UIT 0570] one of the first-start questions after it: a list of answers to pick from (focus ids PICK + n)
+    struct Pick { mini::string title, text, tag; mini::function<void()> fn; };
+    enum { PICK = 10 };
+    mini::vector<Pick> picks;
     // [UIT 0377] release notes laid out as headings, paragraphs and lists (the update dialog), the text under them,
     // and the release page (opened by clicking its line, Y on a controller or M on the keyboard)
     mini::vector<ut::NoteBlock> notes;
@@ -1209,6 +1213,15 @@ struct App {
         SDL_RemovePath(task_prog.c_str());
         run_helper(T_Rebuild, "update.py", " rebuild --progress " + quote(task_prog), "Rebuilding the game", "Getting ready...");
     }
+    // [UIT 0569] the game was built but not this launcher (it used to say "Update installed" all the same)
+    void launcher_failed(const mini::string &lg) {
+        modal.title = "The game was updated, the launcher wasn't";
+        modal.body = "You can play the new version. This launcher couldn't be rebuilt, so the old one stays and new settings may be missing from it. "
+                     "Your settings and saves are kept.\n\nTry About > Rebuild the game. If it happens again, use About > Report a problem.";
+        mini::string l = lg.empty() ? task_out : lg;
+        modal.alt = "View details";
+        modal.on_alt = [l] { open_path(l); };
+    }
     void rebuild_done(int code) {
         mini::string t = read_text(task_prog), st = json_get(t, "state"), msg = json_get(t, "msg"), lg = json_get(t, "log");
         load_built();   // what the game is built with now (unchanged after a failure: the record is put back with it)
@@ -1218,6 +1231,7 @@ struct App {
             modal.kind = Modal::Confirm;
             modal.title = "Game rebuilt";
             modal.body = "Your settings and saves are kept.";
+            if (json_get(t, "launcher") == "failed") launcher_failed(lg);   // [UIT 0569]
 #ifdef _WIN32
             modal.ok = "Play", modal.cancel = "Close";   // the rebuilt launcher (--relaunch) starts the game at once (--play)
             modal.on_ok = [this] {
@@ -1639,6 +1653,7 @@ struct App {
                 modal.kind = Modal::Confirm;
                 modal.title = "Update installed";
                 modal.body = "Your settings and saves are kept.";   // [UIT 0378]
+                if (json_get(t, "launcher") == "failed") launcher_failed(lg);   // [UIT 0569]
 #ifdef _WIN32
                 // [UIT 0378] Play: the new launcher (--relaunch) starts the game at once (--play)
                 modal.ok = "Play", modal.cancel = "Close";
@@ -2370,6 +2385,78 @@ struct App {
         save_at = 0;
         flash(mini::string(confirm_game() ? "Follow the game" : "Standard") + ": " + ok_name() + " confirms, " + back_name() +
               " goes back. Change it in Game > Controller > Confirm button (menus).");
+        if (setup_after_confirm) { setup_after_confirm = false; setup_ask(0); }   // [UIT 0570]
+    }
+
+    // [UIT 0570] First start: the questions after "Which button should confirm?", one screen each in the same style. Without
+    // them a new player got the Switch's 30 FPS in a window and had to find the settings. Every answer is an ordinary
+    // setting (saved at once, changed later in its tab); a setting the cfg already has is not asked about; Skip leaves
+    // the rest as they are. Asked only on the first open, never after an update.
+    bool setup_after_confirm = false;
+    enum { SETUP_QUESTIONS = 4 };
+    void setup_set(const char *key, const char *v) {
+        int i = idx(key);
+        if (i < 0) return;
+        set(i, mini::string(v) == "-" ? default_value(S[i]) : read_value(S[i], mini::string(v)));
+        save_at = 0;
+    }
+    bool setup_open(const char *key) const { int i = idx(key); return i >= 0 && !raw(i); }
+    void setup_ask(int n) {
+        mini::vector<Modal::Pick> p;
+        mini::string title, body;
+        auto add = [&](const char *t, const mini::string &d, const char *tag, const char *key, const char *v) {
+            mini::string k = key, val_ = v;
+            p.push_back({t, d, tag, [this, k, val_, n] { setup_set(k.c_str(), val_.c_str()); setup_ask(n + 1); }});
+        };
+        for (; n < SETUP_QUESTIONS && p.empty(); n++) {
+            if (n == 0 && setup_open("TOTK_FPS")) {
+                title = "How smooth should the game be?";
+                body = "Pick the frame rate to aim for. The game keeps its normal speed whichever you choose.";
+                add("60 FPS", "Smooth and well tested. The best choice for most PCs.", "Recommended", "TOTK_FPS", "60");
+                add("90 FPS", "For a fast PC and a screen of 90 Hz or more. Experimental.", "", "TOTK_FPS", "90");
+                add("120 FPS", "For a very fast PC and a 120 Hz screen. Experimental.", "", "TOTK_FPS", "120");
+                add("30 FPS", "The same as on the Switch. For slower PCs.", "", "TOTK_FPS", "30");
+            } else if (n == 1 && setup_open("TOTK_FULLSCREEN")) {
+                title = "Fullscreen or a window?";
+                body = "You can switch at any time while you play with F11.";
+                add("Fullscreen", "Fills your whole screen. Alt+Tab still works right away.", "Recommended", "TOTK_FULLSCREEN", "1");
+                add("Window", "Plays in a window on your desktop.", "", "TOTK_FULLSCREEN", "-");
+            } else if (n == 2 && setup_open("TOTK_UPSCALER")) {
+                title = "How should the picture be enlarged?";
+                body = "The game draws at the Switch's size and the picture is then enlarged to fit your screen. An upscaler makes that look sharper.";
+                if (want_dlss()) add("NVIDIA DLSS", "The cleanest picture on your card" + (gpu.name.empty() ? mini::string(".") : ", the " + gpu.name + "."), "Recommended", "TOTK_UPSCALER", "dlss");
+                add("AMD FSR 1", "Sharper edges at almost no cost. Works on every graphics card.", want_dlss() ? "" : "Recommended", "TOTK_UPSCALER", "fsr");
+                add("Off", "The picture as the game makes it, a little softer.", "", "TOTK_UPSCALER", "off");
+            } else if (n == 3 && gpu.nvidia && setup_open("TOTK_NV_PRESENT") && idx("TOTK_FULLSCREEN") >= 0 && tok(idx("TOTK_FULLSCREEN")) == "1") {
+                title = "Try NVIDIA's faster fullscreen?";
+                body = "Windows usually draws every frame onto the desktop first, which costs graphics card time. Your NVIDIA driver can send the picture "
+                       "straight to the screen instead. On our test PC (RTX 3080 Ti, 4K) that gave about 8% more frames. It changes one "
+                       "driver setting, for this game only.";
+                add("Turn it on", "If the picture ever stutters or flickers, set it to Off in Graphics > More display settings.", "", "TOTK_NV_PRESENT", "1");
+                add("Not now", "Leaves your NVIDIA settings alone.", "", "TOTK_NV_PRESENT", "-");
+            }
+        }
+        if (p.empty()) { setup_done(); return; }
+        modal = Modal();
+        modal.kind = Modal::Confirm;
+        modal.title = title, modal.body = body;
+        modal.picks = mini::move(p);
+        modal.cancel = "Skip the questions", modal.ok = "";
+        modal.on_cancel = [this] { flash("You can change everything later in the Graphics and Performance tabs."); };
+        modal.focus = Modal::PICK;
+        modal.open_t = (float)now;
+    }
+    void setup_done() {
+        modal = Modal();
+        modal.kind = Modal::Confirm;
+        modal.title = "You're ready to play";
+        modal.body = "These are saved. Change them any time in the Graphics and Performance tabs. Press Play when you're ready.";
+        for (const char *k : {"TOTK_FPS", "TOTK_FULLSCREEN", "TOTK_UPSCALER", "TOTK_NV_PRESENT"}) {
+            int i = idx(k);
+            if (i >= 0 && (raw(i) || k != mini::string("TOTK_NV_PRESENT"))) modal.rows.push_back({S[i].name, shown(i)});
+        }
+        modal.ok = "Done";
+        modal.open_t = (float)now;
     }
     mini::string ask_confirm_body() const {
         return "Pick the controller button that confirms in this launcher and in the in-game overlay. Standard: the bottom "
@@ -2790,19 +2877,24 @@ struct App {
     // modal buttons, left to right: [alt] [cancel] [ok]; ids 0 ok, 1 cancel, 2 alt
     mini::vector<int> modal_order() const {
         mini::vector<int> o;
+        for (int k = 0; k < (int)modal.picks.size(); k++) o.push_back(Modal::PICK + k);   // [UIT 0570]
         if (!modal.alt.empty()) o.push_back(2);
         if (!modal.cancel.empty()) o.push_back(1);
-        o.push_back(0);
+        if (modal.picks.empty()) o.push_back(0);
         return o;
     }
 
     void modal_press(int id) {
         if (modal.busy) return;
         mini::function<void()> ok = mini::move(modal.on_ok), alt = mini::move(modal.on_alt), cn = mini::move(modal.on_cancel);   // the modal is cleared next
+        mini::function<void()> pk;
+        if (id >= Modal::PICK && id < Modal::PICK + (int)modal.picks.size()) pk = mini::move(modal.picks[id - Modal::PICK].fn);
+        else if (id >= Modal::PICK) return;
         close_modal();
         if (id == 0 && ok) ok();
         if (id == 1 && cn) cn();
         if (id == 2 && alt) alt();
+        if (pk) pk();
     }
 
     void osk_type(const mini::string &c) {
@@ -4740,6 +4832,8 @@ struct App {
         if (bind_m) h += d.px(124);
         float pic_h = d.px(168);
         if (modal.ask_confirm) h += pic_h + d.px(18);     // [UIT 0270] the two layouts as pictures                       // the "press now" box, the current binding, the error line
+        float pick_h = d.px(70), pick_g = d.px(10);
+        if (!modal.picks.empty()) h += modal.picks.size() * (pick_h + pick_g) + d.px(10);   // [UIT 0570]
         int nrows = mini::min((int)modal.rows.size(), 9);
         float row_h = d.px(30);
         if (nrows) h += nrows * row_h + (modal.rows.size() > 9 ? row_h : 0) + d.px(16);
@@ -4754,7 +4848,7 @@ struct App {
         mini::vector<mini::pair<int, mini::string>> bs;
         if (edit_m) bs = {{1, "Cancel"}, {0, s ? "Save" : "OK"}};
         else if (bind_m) bs = {{2, "Clear"}, {1, "Cancel"}};
-        else for (int id : modal_order()) bs.push_back({id, id == 0 ? modal.ok : id == 1 ? modal.cancel : modal.alt});
+        else for (int id : modal_order()) if (id < Modal::PICK) bs.push_back({id, id == 0 ? modal.ok : id == 1 ? modal.cancel : modal.alt});
         float bh = d.px(50), bgap = d.px(10);
         int brows = 1;
         auto lay = modal_layout(bs, iw, bh, bgap, &brows);
@@ -4814,6 +4908,27 @@ struct App {
             y += d.px(34);
         }
         if (modal.busy) return;
+        if (!modal.picks.empty()) {   // [UIT 0570] a panel per answer, in the look of the confirm question's
+            for (int k = 0; k < (int)modal.picks.size(); k++) {
+                const Modal::Pick &pk = modal.picks[k];
+                int id = Modal::PICK + k;
+                ImVec2 a = {x, y}, b = {x + iw, y + pick_h};
+                bool foc = modal.focus == id;
+                d.rect(a, b, foc ? alpha(pal::teal, 0.10f) : pal::bg, d.px(10));
+                d.outline(a, b, foc ? pal::teal : pal::line, d.px(10), foc ? d.px(2) : d.px(1));
+                float tw = iw - d.px(36);
+                if (!pk.tag.empty()) {
+                    ImVec2 ts = d.measure(d.semi, d.fs(13.5f), pk.tag);
+                    d.text(d.semi, d.fs(13.5f), {b.x - d.px(18) - ts.x, a.y + d.px(14)}, pal::teal, pk.tag);
+                    tw -= ts.x + d.px(16);
+                }
+                d.text_fit(d.semi, d.fs(18), {a.x + d.px(18), a.y + d.px(11)}, foc ? pal::text : pal::body, pk.title, tw);
+                d.text_fit(d.reg, d.fs(14.5f), {a.x + d.px(18), a.y + d.px(39)}, pal::dim, pk.text, iw - d.px(36));
+                hit(a, b, -1, [this, id] { modal_press(id); });
+                y += pick_h + pick_g;
+            }
+            y += d.px(10);
+        }
         if (modal.ask_confirm) {   // [UIT 0270] a panel per layout: the four face buttons, the confirm one lit
             float gap = d.px(14), pw = (iw - gap) / 2;
             for (int k = 0; k < 2; k++) {
@@ -5246,6 +5361,9 @@ struct App {
         }
         // [UIT 0270] firstrun (open the which-button-confirms question if TOTK_UI_CONFIRM is not set, as on the first open);
         // padbtn:south|east|west|north (by position; a / b / x / y are the same positions)
+        else if (c == "firstsetup") { if (confirm_unasked()) { setup_after_confirm = true; ask_confirm_layout(); } else setup_ask(0); }   // [UIT 0570] the whole first start
+        else if (c == "gpu") { gpu.name = arg; gpu.nvidia = arg.rfind("NVIDIA", 0) == 0; gpu.rtx = arg.find("RTX") != mini::string::npos; }
+        else if (c == "pick") modal_press(Modal::PICK + atoi(arg.c_str()));
         else if (c == "firstrun") { if (confirm_unasked()) ask_confirm_layout(); else SDL_Log("script: firstrun: already chosen"); }
         // [UIT 0270] checkbuttons:OK/BACK, the confirm and back buttons' names as the hints show them (e.g. A/B, B/A, Cross/Circle);
         // nodialog: no dialog is open
@@ -5629,7 +5747,7 @@ static int app_main(int argc, char **argv) {
         app.start_toast = app.plural((long long)app.inbox.size(), "mod is", "mods are") + " waiting in mods-inbox: Mods tab, Install from mods-inbox";
     app.build_items();
     app.clamp_focus();
-    if (app.cmds.empty() && !setup && app.confirm_unasked()) app.ask_confirm_layout();   // [UIT 0270] scripts: the firstrun command
+    if (app.cmds.empty() && !setup && app.confirm_unasked()) app.setup_after_confirm = true, app.ask_confirm_layout();   // [UIT 0270] scripts: the firstrun command
     SDL_ShowWindow(app.win);
     app.now = SDL_GetTicksNS() / 1e9;
     if (app.cmds.empty() && !setup) app.startup_check(App::kUcheckDelay);   // [UIT 0320] scripts: the startupcheck command

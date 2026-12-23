@@ -331,6 +331,27 @@ r10 = fresh('no-version-no-comment'); prog1.unlink(missing_ok=True)
 r = runin(r10, 'install', str(dl / 'UltraInstinctTears-src-p10.zip'), '--progress', str(prog1))
 check(r.returncode == 0 and not (r10 / 'VERSION.txt').exists() and (r10 / 'src/a.c').read_text() == 'tenth a',
       'no VERSION.txt and no commit: the old VERSION.txt is removed, not left naming another version')
+# [UIT 0569] files the version before shipped and this one does not: gone after an update, back after a rollback; what is
+# not a kind of file the project ships there, and everything outside its own folders, stays
+def withold(name):
+    r = fresh(name)
+    for f, x in (('src/vk/gone.c', 'dropped'), ('launcher/gone.ini', 'dropped'), ('src/notes.txt', 'mine'), ('tools/__pycache__/x.py', 'cache')):
+        (r / f).parent.mkdir(parents=True, exist_ok=True); (r / f).write_text(x)
+    (r / 'mods').mkdir(); (r / 'mods/my.ini').write_text('mine')
+    return r
+for light in ((), ('--light',)):
+    rg = withold('dropped' + ''.join(light)); prog1.unlink(missing_ok=True)
+    r = runin(rg, 'install', str(dl / 'UltraInstinctTears-src-p2.zip'), '--progress', str(prog1), *light)
+    check(r.returncode == 0 and not (rg / 'src/vk/gone.c').exists() and 'no longer in this version, removed: src/vk/gone.c' in alllogs(rg), 'dropped files: removed by the update and named in the log')
+    check((rg / 'launcher/gone.ini').exists(), 'dropped files: a folder the package does not have is left alone')
+    check((rg / 'src/notes.txt').exists() and (rg / 'mods/my.ini').exists() and (rg / 'tools/__pycache__/x.py').exists(), 'dropped files: other kinds of file and other folders stay')
+    check('launcher' not in json.loads(prog1.read_text()), 'a build without a warning does not say the launcher failed')
+rg = withold('dropped-fail'); (rg / 'fail.txt').write_text('1'); r = runin(rg, 'install', str(dl / 'UltraInstinctTears-src-p2.zip'), '--progress', str(prog1), '--light')
+check(r.returncode == 1 and (rg / 'src/vk/gone.c').read_text() == 'dropped', 'dropped files: back after a failed build')
+pw = dict(p2, **{'tools/setup.py': "print('  WARNING: UltraInstinctTearsLauncher.exe did not build (the lines above say why)')\nopen('UltraInstinctTears.exe','w').write('new exe')\n"})
+pkg(dl / 'UltraInstinctTears-src-pw.zip', pw); rw = fresh('launcher-failed'); prog1.unlink(missing_ok=True)
+r = runin(rw, 'install', str(dl / 'UltraInstinctTears-src-pw.zip'), '--progress', str(prog1))
+st = json.loads(prog1.read_text()); check(r.returncode == 0 and st['state'] == 'done' and st.get('launcher') == 'failed', 'the launcher did not build: done, and the progress file says so')
 # ---------------------------------------------------------------- [UIT 0440] the backup is the player's choice
 def kept(r): return sorted((r / 'updates').glob('backup-*'))
 def plan_of(p): return json.loads(p.read_text()).get('plan', '')

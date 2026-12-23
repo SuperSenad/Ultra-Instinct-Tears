@@ -1304,6 +1304,30 @@ def light_done(bk, man):
     shutil.rmtree(bk, ignore_errors=True)
 
 
+# [UIT 0569] Files an earlier version shipped and this one no longer does. They used to stay: a source file taken out in a
+# release was still read by the next build's checks (a leftover setting's code stopped the launcher from building). Only in
+# the folders that hold nothing but the project's own files, and only kinds of file a package ships there; the player's
+# data, mods, saves and settings are elsewhere. They go into the update's backup first, so a rollback puts them back.
+OWN_DIRS = ('src/', 'launcher/', 'tools/', 'third_party/')
+OWN_KINDS = {'.c', '.h', '.cpp', '.hpp', '.inc', '.inl', '.py', '.ini', '.s', '.S', '.vert', '.frag', '.comp', '.glsl', '.rc', '.def', '.json'}
+
+
+def dropped_files(names):
+    """Files under OWN_DIRS that are not in the package (names: every path it has)."""
+    out = []
+    for d in OWN_DIRS:
+        if not any(n.startswith(d) for n in names):
+            continue   # a package without the folder says nothing about it
+        for p in sorted((ROOT / d).rglob('*')) if (ROOT / d).is_dir() else ():
+            rel = p.relative_to(ROOT).as_posix()
+            if p.is_file() and p.suffix in OWN_KINDS and '__pycache__' not in p.parts and rel not in names and not protected(rel):
+                out.append(rel)
+    return out
+
+
+LAUNCHER_FAILED = 'WARNING: UltraInstinctTearsLauncher.exe did not build'   # tools/setup.py says it and goes on
+
+
 def launcher_aside(say):
     """The launcher may be running: Windows lets a running .exe be renamed, not overwritten."""
     launcher = ROOT / EXES[1]
@@ -1324,6 +1348,8 @@ def run_setup(py, log, say, env, args=()):
     cur = {}
     def build_line(line):
         log.write(line); log.flush()
+        if LAUNCHER_FAILED in line:   # [UIT 0569] the launcher's dialog says so instead of "Update installed"
+            say.state['launcher'] = 'failed'
         if line.strip():
             say.output(line, build_progress(line, cur))
     say.heartbeat(True)   # [UIT 0430] the clocks keep moving through quiet stretches
@@ -1429,10 +1455,16 @@ def install(pkg, a):
             set_pending(bk)
             if man.get('light') and not resume:
                 exe_aside(bk, man)   # after the manifest names it: an interruption never loses the game's .exe
+            gone = dropped_files({r for _, r in info['entries']})   # [UIT 0569]
+            for rel in gone:
+                if rel not in known:
+                    (files / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / rel, files / rel)
+                    man['replaced'].append(rel)
             same = len(ents) - len(plan)
             say('extract', 10, f'{len(changed)} files change, {len(added)} are new, {same} already match the package '
                                f'({"backup: updates/" + bk.name if full or not man.get("light") else "no full backup"})')
-            for what, names in (('changes', changed), ('new', added)):
+            for what, names in (('changes', changed), ('new', added), ('no longer in this version, removed', gone)):
                 if names:
                     say.line(f'    {what}: ' + ', '.join(names[:40]) + (f' and {len(names) - 40} more' if len(names) > 40 else ''))
             # VERSION.txt last (after the build): until then the folder still says what it had
@@ -1446,6 +1478,9 @@ def install(pkg, a):
                 fsutil.replace_retry(tmp, dst)
                 if n % 200 == 0:
                     say(pct=10 + 15 * n / max(1, len(plan)))
+            (bk / 'manifest.json').write_text(json.dumps(man, indent=1))   # [UIT 0569] names the removed files before they go
+            for rel in gone:
+                (ROOT / rel).unlink(missing_ok=True)
             version_data = [(rel, z.read(i)) for rel, i in version_ents] + synth
 
         def finish(text):

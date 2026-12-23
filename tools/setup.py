@@ -79,7 +79,14 @@ ROMFS_FILES = 304243
 ROMFS_BYTES = 17026725026
 ROMFS_CONTENT = 'b2a2e966a06158e098c03e564f77fd72809bc57275f04eb0725bcde14d522056'
 ENCRYPTED = ('.nsp', '.nsz', '.xci', '.xcz', '.nca', '.ncz')
-GITHUB_RELEASES = 'https://api.github.com/repos/kuraeow/ultratears/releases?per_page=20'
+# [UIT 0568] The build tools (Python, the Clang toolchain, ultrs-shaders.exe): one known file, checked by SHA-256 like every
+# other download. Before, setup took whatever builder package the newest UltraTears release that had one offered (only its
+# first beta has), unchecked, so new installs hung on that page staying up. This project's own copy comes first; the
+# original is the second place to look. Both must be this exact file.
+BUILDER = ('UltraTears-builder-0.1.0-windows-x86_64.zip', 154551282,
+           '94560d340b533106b6af864d8a2dddc1fa18d39a42efa057fafd2ddbbe9484b2',
+           ('https://github.com/SuperSenad/Ultra-Instinct-Tears/releases/download/build-tools/UltraTears-builder-0.1.0-windows-x86_64.zip',
+            'https://github.com/kuraeow/ultratears/releases/download/v0.1.0-beta/UltraTears-builder-0.1.0-windows-x86_64.zip'))
 KEEP = {'game', 'data', 'build', 'userdata', 'diag', 'deps', 'dist', 'dev-local'}
 OUTPUT_OWN = {'setup.bat', 'VERSION.txt', 'THIRD-PARTY-NOTICES.md', 'licenses', 'ultrainstincttears.cfg', 'UltraInstinctTears.exe',
               'UltraInstinctTearsLauncher.exe', 'UltraInstinctTears.pdb', 'setup-files.txt',
@@ -190,22 +197,6 @@ def deps_ready(home):
     return packages.returncode == 0
 
 
-def builder_asset():
-    request = urllib.request.Request(GITHUB_RELEASES, headers={'Accept': 'application/vnd.github+json',
-                                                               'User-Agent': 'UltraTears-setup'})
-    try:
-        with urlopen(request, 30) as response:
-            releases = json.load(response)
-    except Exception as e:
-        raise Fail(f'could not query GitHub releases for the build tools: {e}') from e
-    for release in releases:
-        for asset in release.get('assets', []):
-            name = asset.get('name', '')
-            if name.startswith('UltraTears-builder-') and name.endswith('-windows-x86_64.zip'):
-                return name, asset['browser_download_url']
-    raise Fail('no (upstream) UltraTears builder package was found in the GitHub releases')
-
-
 def tls_context():
     """[UIT 0140] The certificates Windows trusts, checked as strictly as ever (verification is never turned off).
     truststore (when installed) has Windows itself check the chain, as browsers do; else the default context with the
@@ -280,7 +271,7 @@ def download(url, path, what='the build tools'):
         raise Fail(f'could not download {what} ({url}): {e}') from e
 
 
-def fetch_pinned(name, size, digest, url, what):
+def fetch_pinned(name, size, digest, urls, what):
     """dev-local\\downloads\\<name>: kept from an earlier run or put there by hand, else downloaded; SHA-256 checked."""
     cache = ROOT / 'dev-local/downloads'
     cache.mkdir(parents=True, exist_ok=True)
@@ -289,13 +280,22 @@ def fetch_pinned(name, size, digest, url, what):
         bad = path.with_name(name + '.bad')
         path.replace(bad)
         say(f'  {path} is not the expected file (SHA-256 {digest[:16]}...): moved to {bad.name}, downloading again')
-    if not path.is_file():
+    urls = (urls,) if isinstance(urls, str) else urls   # [UIT 0568] several places for the same file, tried in order
+    for n, url in enumerate(urls, 1):
+        if path.is_file():
+            break
         say(f'  downloading {name} ({size / 2**20:.1f} MiB) from {url}')
         part = path.with_name(name + '.part')
-        download(url, part, what)
-        if part.stat().st_size != size or sha256(part) != digest:
-            part.unlink(missing_ok=True)
-            raise Fail(f'{name} from {url} does not have the expected SHA-256 {digest}')
+        try:
+            download(url, part, what)
+            if part.stat().st_size != size or sha256(part) != digest:
+                part.unlink(missing_ok=True)
+                raise Fail(f'{name} from {url} does not have the expected SHA-256 {digest}')
+        except Fail as e:
+            if n == len(urls):
+                raise
+            say(f'  not available there ({e}); trying the next place')
+            continue
         fsutil.replace_retry(part, path)
     return path
 
@@ -303,15 +303,9 @@ def fetch_pinned(name, size, digest, url, what):
 def install_deps(home):
     if deps_ready(home):
         return
-    name, url = builder_asset()
-    cache = ROOT / 'dev-local/downloads'
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / name
-    if not archive.is_file():
-        say(f'Build tools are missing; downloading {name} once.')
-        partial = archive.with_suffix(archive.suffix + '.part')
-        download(url, partial)
-        fsutil.replace_retry(partial, archive)
+    name, size, digest, urls = BUILDER
+    say(f'Build tools are missing; downloading {name} once.')
+    archive = fetch_pinned(name, size, digest, urls, 'the build tools')
     say(f'  installing tools in {home / "deps"}')
     try:
         with zipfile.ZipFile(archive) as zf:

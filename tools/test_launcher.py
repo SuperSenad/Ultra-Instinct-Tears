@@ -97,6 +97,9 @@ CASES = [
     ("update install", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;bodyhas:It takes longer.;bodyhas:put back either way;ok;waittask;title:Update installed;ok;check:TOTK_FPS=60", None),
     # [UIT 0440] each update asks first: Update without backup is the default (ok), Back up, then update is the other button (alt);
     # the answer is for that update only, and a failed update offers Try again (ok) or Close (cancel)
+    # [UIT 0569] the game was built, the launcher was not: said, with the log one press away
+    ("update launcher failed", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;ok;waittask;"
+     "title:The game was updated, the launcher wasn't;bodyhas:Rebuild the game;ok;check:TOTK_FPS=60", None),
     ("update backup", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;alt;waittask;title:Update installed;ok;check:TOTK_FPS=60", None),
     ("update backup cancel", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;cancel;nodialog", None),
     ("update rollback", True, USER_CFG, "press:update;waittask;title:Install this update?;ok;title:Back up the game first?;ok;waittask;title:The update couldn't be installed;bodyhas:Your game is back to how it was.;cancel;nodialog", None),
@@ -286,6 +289,20 @@ CASES = [
      "firstrun;key:Right;accept;check:TOTK_UI_CONFIRM=game", None),
     ("confirm ask buttons", True, USER_CFG, "firstrun;ok;check:TOTK_UI_CONFIRM=game;firstrun;nodialog", None),
     ("confirm ask escape", True, USER_CFG, "firstrun;key:Escape;nodialog;check:TOTK_UI_CONFIRM=-;firstrun;title:Which button should confirm?;alt;check:TOTK_UI_CONFIRM=standard", None),
+    # [UIT 0570] the first-start questions after it: every one, then the summary; what the cfg has already is not asked
+    ("first setup nvidia", True, "", "pad;padtype:xbox;gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;title:Which button should confirm?;padbtn:south;"
+     "title:How smooth should the game be?;padbtn:south;check:TOTK_FPS=60;title:Fullscreen or a window?;padbtn:south;check:TOTK_FULLSCREEN=1;"
+     "title:How should the picture be enlarged?;padbtn:south;check:TOTK_UPSCALER=dlss;title:Try NVIDIA's faster fullscreen?;padbtn:south;"
+     "check:TOTK_NV_PRESENT=1;title:You're ready to play;rowhas:Frame rate target=60;padbtn:south;nodialog;check:TOTK_UI_CONFIRM=standard", None),
+    ("first setup game layout", True, "", "pad;padtype:xbox;gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;padbtn:east;title:How smooth should the game be?;"
+     "down:2;padbtn:east;check:TOTK_FPS=120;title:Fullscreen or a window?", None),
+    ("first setup amd", False, "", "gpu:AMD Radeon RX 7800 XT;firstsetup;accept;down;accept;check:TOTK_FPS=90;accept;"
+     "title:How should the picture be enlarged?;pick:0;check:TOTK_UPSCALER=fsr;title:You're ready to play;ok;nodialog;check:TOTK_NV_PRESENT=-", None),
+    ("first setup window", True, "", "gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;accept;pick:3;check:TOTK_FPS=-;pick:1;check:TOTK_FULLSCREEN=-;pick:2;"
+     "title:You're ready to play;rowhas:Frame rate target=30;ok;check:TOTK_NV_PRESENT=-", None),
+    ("first setup skip", True, "", "gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;accept;pick:0;cancel;nodialog;check:TOTK_FPS=60;check:TOTK_FULLSCREEN=-;"
+     "checkflash:change everything later", None),
+    ("first setup keeps settings", True, USER_CFG, "gpu:AMD Radeon RX 7800 XT;firstsetup;accept;check:TOTK_FPS=60;title:Fullscreen or a window?;pick:0;title:You're ready to play;ok;check:TOTK_UPSCALER=dlss", None),
     ("confirm setting", True, USER_CFG + "TOTK_UI_CONFIRM=game\n",
      "firstrun;nodialog;pad;padtype:xbox;checkbuttons:B/A;jump:TOTK_UI_CONFIRM;left;check:TOTK_UI_CONFIRM=standard;checkbuttons:A/B;"
      "padtype:nintendo;checkbuttons:B/A", None),
@@ -529,7 +546,7 @@ def helper_setup(name, d):
         z.writestr("UltraInstinctTears/src.c", "new\n")
         z.writestr("UltraInstinctTears/src/x.c", "int x;\n")
         z.writestr("UltraInstinctTears/data/keep.bin", "must not land")
-        z.writestr("UltraInstinctTears/tools/setup.py", BUSY_SETUP if name in ("update busy", "update busy backup") else
+        z.writestr("UltraInstinctTears/tools/setup.py", "print('[1/1] build'); print('  WARNING: UltraInstinctTearsLauncher.exe did not build (the lines above say why)')\n" if name == "update launcher failed" else BUSY_SETUP if name in ("update busy", "update busy backup") else
                    "import sys\nprint('[1/2] lift', flush=True)\nprint('[2/2] build', flush=True)\nsys.exit(%d)\n" % code)
     ph["PKG"] = pkg
 

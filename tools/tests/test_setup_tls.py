@@ -53,5 +53,26 @@ with tempfile.TemporaryDirectory() as d:
     except setup.Fail as e:
         got = str(e)
     check(got and 'certificate has expired' in got, 'without curl.exe: the certificate error is reported, nothing downloaded')
+# [UIT 0568] the build tools: one pinned file, this project's copy first, the original second; other bytes refused at both
+with tempfile.TemporaryDirectory() as d:
+    setup.ROOT = pathlib.Path(d)
+    good, asked = b'builder zip', []
+    dg = hashlib.sha256(good).hexdigest()
+    def places(answers):
+        def dl(url, path, what=''):
+            asked.append(url); a = answers[url]
+            if a is None: raise setup.Fail(f'HTTP 404 {url}')
+            pathlib.Path(path).write_bytes(a)
+        asked.clear(); setup.download = dl
+    def fetch():
+        try: return setup.fetch_pinned('b.zip', len(good), dg, ('https://a', 'https://b'), 'the build tools').read_bytes()
+        except setup.Fail as e: return str(e)
+        finally: (pathlib.Path(d) / 'dev-local/downloads/b.zip').unlink(missing_ok=True)
+    places({'https://a': good, 'https://b': good}); check(fetch() == good and asked == ['https://a'], 'build tools: the first place has them')
+    places({'https://a': None, 'https://b': good}); check(fetch() == good and asked == ['https://a', 'https://b'], 'build tools: not there, taken from the second place')
+    places({'https://a': b'builder ziP', 'https://b': good}); check(fetch() == good, 'build tools: other bytes at the first place are not used')
+    places({'https://a': None, 'https://b': b'builder ziP'}); check('expected SHA-256' in fetch(), 'build tools: other bytes at the last place stop setup')
+    name, size, digest, urls = setup.BUILDER
+    check(len(digest) == 64 and size > 1 << 20 and all(u.startswith('https://github.com/') and u.endswith('/' + name) for u in urls), 'build tools: the pinned file and its places')
 print('setup tls: all ok' if ok else 'setup tls: FAILED')
 sys.exit(0 if ok else 1)
