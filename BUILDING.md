@@ -21,10 +21,10 @@ tools-only preparation command, so the ExeFS and RomFS must already be available
 |---|---|---|
 | Windows 10/11 x64 | | |
 | Python | Any maintained Python 3 to start `tools/setup.py`; its local Python 3.14 is downloaded automatically | The build uses the downloaded Python with `lz4` and `capstone` (no Unicorn: jump tables are found by `tools/lifter/a64emu.py`) |
-| Build tools | downloaded automatically | Python 3.14, the trimmed MSYS2 CLANG64 toolchain and `ultrs-shaders.exe` are taken from the latest builder release |
+| Build tools | downloaded automatically | Python 3.14, the trimmed MSYS2 CLANG64 toolchain and `ultrs-shaders.exe` come in one known file, checked by SHA-256 (`BUILDER` in tools/setup.py) |
 | git | | for the clone |
 
-The first run needs network access and downloads the latest builder archive (currently about 150 MiB) once into
+The first run needs network access and downloads the builder archive (currently about 150 MiB) once into
 `dev-local\downloads`. Only its tools and licenses are installed in `<output>\deps`; no game files are downloaded.
 Later builds reuse both the cache and the installed tools.
 

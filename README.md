@@ -27,19 +27,14 @@ playable build. That's the part that made everything else possible, and UltraTea
 source. Go give it a star.
 
 When I forked it there was no settings app, no tests, and the game ran at its original 30 FPS with a lot of stutter.
-This is what I've added since then, counted straight from git:
+Since then I've added:
 
-- 234 commits of my own on top of the upstream commit I forked from (`1970c7a`), carrying 222 numbered changes
-  (UIT 0001 to 0321; numbers that don't appear were skipped or used on side branches that aren't in this build).
-- 212 new settings, on top of the 113 that were already there. The launcher shows all 325 of them,
-  each one with a plain-English explanation.
-- 110 test programs and 109 scripted launcher tests, where upstream had none.
-- About 66,500 lines added across 359 files, not counting the bundled third-party code.
-
-By subject, most of the work went into graphics (around 87 commits: Vulkan, textures, shaders, DLSS, FSR, and the
-see-through or floating ground bugs), then performance and CPU work (about 50), then the launcher and in-game
-overlay (about 50). The rest is mods, amiibo and cheats, controller support, crash fixes and tooling.
-
+- **More than 200 new settings.** The launcher now has 315 in all, each with a plain-English explanation.
+- **Higher frame rates**, from 60 up to an experimental 165 FPS, and a lot of work to make busy places run faster.
+- **DLSS, FSR and HDR**, sharper output up to 4K, and 21:9 ultrawide.
+- **A launcher and an in-game overlay**, with mods, amiibo, cheats, controller support and a save editor.
+- **An installer and updates from inside the launcher**, with a rollback if something goes wrong.
+- **More than 200 test programs** that check all of this, where upstream had none.
 
 ## Why try UIT?
 
@@ -55,6 +50,8 @@ The goal was never just to get the game running on Windows. I wanted to make it 
 - **Useful tools built in.** Take clean screenshots, mute the game when you tab out, and package logs into a report when something goes wrong.
 
 Everything is free. There are no paid features or unlocks.
+
+![The launcher's Graphics tab](docs/images/launcher.png)
 
 ## What's in it
 
@@ -75,7 +72,11 @@ Most of the performance options are under **Performance > Shaders**, **Performan
 Choose the image quality and upscaling approach that makes sense for your hardware:
 
 - **AMD FSR 1** is available across GPUs.
-- **NVIDIA DLSS** supports DLAA and Quality, Balanced, and Performance modes on supported RTX cards. DLSS requires NVIDIA Streamline, which you can download through the setup tool.
+- **AMD FSR 3.1** is there as a test option.
+- **NVIDIA DLSS** supports DLAA and Quality, Balanced, Performance and Ultra Performance modes on supported RTX cards. DLSS requires NVIDIA Streamline, which you can download through the setup tool.
+- **Sharper output**: draw the menus, text and picture at 1440p, 4K or your display's own size instead of the Switch's 1080p (experimental).
+- **Ultrawide**: 21:9 sizes such as 2560x1080 and 3440x1440, with a wider view (experimental). They're under **Graphics > Display > Output resolution (experimental)**.
+- **HDR10** output is there to test on a display with HDR turned on.
 - Shader warm-up happens before the title screen to reduce the amount of shader compilation you run into while playing.
 - Texture streaming is tuned to reduce interruptions.
 - A long list of rendering problems has been fixed, including exploded distant polygons, torn meshes, see-through floors, and floating or missing-looking ground.
@@ -86,7 +87,7 @@ There are also options for sharpening, resolution, and other rendering behavior.
 
 The launcher is a big part of UIT. It isn't just a Play button with a few graphics options.
 
-There are **325 settings** across the Graphics, Performance, Game, Mods, and Advanced sections. Each setting has an explanation of what it does, and many include notes about the trade-offs.
+The first time you open it, it asks a few short questions (which button confirms, frame rate, fullscreen, upscaling) and sets those for you. After that there are **315 settings** across the Graphics, Performance, Game, Mods, and Advanced sections. Each setting has an explanation of what it does, and many include notes about the trade-offs.
 
 You also get:
 
@@ -115,7 +116,7 @@ The default keyboard layout is:
 | Action | Key |
 |---|---|
 | Move | WASD |
-| Camera | Arrow keys |
+| Camera | Mouse or arrow keys |
 | A | J |
 | B | K or Space |
 | X | I |
@@ -150,6 +151,10 @@ There are also four optional cheats you can toggle while playing:
 - Infinite arrows
 
 They're **off by default**. When a cheat is off, the game runs its own code untouched.
+
+### Save editor
+
+The launcher's **Saves** tab can open your save and change what's in it. It works on your own save files, so keep a backup before you try something big.
 
 ### Screenshots
 
@@ -204,10 +209,9 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
 
 ## First-time setup
 
-1. **Download** [UltraInstinctTears-Setup.exe](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases/download/installer/UltraInstinctTears-Setup.exe).
-   It looks up the newest release on GitHub when it starts, so you always get the current version. Every release
-   from now on also has `UltraInstinctTears-Setup.exe` as its first download on the
-   [Releases](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases) page: the installer made from that release.
+1. **Download** [UltraInstinctTears-Setup.exe](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases/latest/download/UltraInstinctTears-Setup.exe).
+   This link always gives you the newest release's installer. It's also the first download of every release on the
+   [Releases](https://github.com/SuperSenad/Ultra-Instinct-Tears/releases) page.
    A test build's installer installs the newest test build.
 2. **Run it.** Windows may warn about an unknown publisher, because the installer isn't code-signed. Choose
    **More info**, then **Run anyway**.
@@ -217,7 +221,7 @@ Linux ports on top of that. The Windows build also doesn't run under Proton or W
    right version before it does anything.
 5. **Wait.** It downloads the build tools (about 150 MB) and builds the game on your PC, which takes about half an
    hour on an 8-core PC. You can keep using your PC meanwhile.
-6. **Press Play.**
+6. **Answer a few short questions** in the launcher (which button confirms, frame rate, fullscreen, upscaling), then **press Play.**
 
 If something goes wrong, it says so plainly. Try again picks up where it stopped, and Close removes everything it put
 on your PC. Updates come through the launcher (see [Updating](#updating)). Running the installer again repairs an
@@ -263,7 +267,7 @@ For when you'd rather not use the installer, or you want to build from a Git clo
    ```
 
    The first run downloads the build tools it needs (Python, a Clang toolchain and the shader translator, about
-   150 MB) from the UltraTears builder release. No game files are ever downloaded. On an 8-core PC the whole build
+   150 MB, checked before it's used). No game files are ever downloaded. On an 8-core PC the whole build
    takes about half an hour. It's done when it says `Done`, and if it gets interrupted, just run the same command
    again and it picks up where it left off. From an extracted zip there's no `.git` folder, so it builds right
    there in that folder. Leave `--output` off in that case.
