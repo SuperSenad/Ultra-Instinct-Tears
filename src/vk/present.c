@@ -498,7 +498,7 @@ static unsigned present_generated(uint64_t n, unsigned slot, out_t *o) {
     out_t between = *o;
     between.img = o->gen; between.frame = 0; between.has_gen = 2;   // (frame 0: not one of the game's, for the low latency markers)
     if (!present_one(n, slot, &between)) return slot;
-    uint64_t now = plat_now_ns(), due = fg_pace_gen(&pace, now), shown = atomic_fetch_add(&g_gen_shown, 1) + 1;
+    uint64_t now = plat_now_ns(), due = fg_pace_gen(&pace, now, o->seq), shown = atomic_fetch_add(&g_gen_shown, 1) + 1;
     if (due > now) plat_sleep_until_ns(due);
     if (!t0) { t0 = now; n0 = shown; }
     else if (now - t0 >= 10000000000ull) {
@@ -526,7 +526,11 @@ static void *present_thread(void *unused) {
         if (pick >= 0) { g_out[pick].state = 2; g_last_out = pick; }
         pthread_mutex_unlock(&mu);
         if (pick >= 0 && fresh && g_out[pick].has_gen) slot = present_generated(shown, slot, &g_out[pick]);   // [UIT 0574]
-        if (present_one(shown, slot, pick >= 0 ? &g_out[pick] : NULL)) slot = (slot + 1) % FRAMES;
+        // [UIT 0576] TOTK_FG_TEST=1 (a test): only the generated pictures, to look at them
+        static int only = -1;
+        if (only < 0) { const char *e = getenv("TOTK_FG_TEST"); only = e && e[0] == '1'; }
+        if (only && pick >= 0 && fresh && g_out[pick].has_gen) ;
+        else if (present_one(shown, slot, pick >= 0 ? &g_out[pick] : NULL)) slot = (slot + 1) % FRAMES;
         if (pick >= 0) {
             pthread_mutex_lock(&mu);
             g_out[pick].state = 0;

@@ -400,6 +400,7 @@ typedef struct {
     uint32_t base_instance, ninst, vb_elems; // vb_elems: vertices in the per-vertex streams the shader reads (0: unknown)
     int32_t topo, restart;                   // VkPrimitiveTopology, primitive restart as drawn
     float vp[6];                             // the viewport as drawn (jittered, flipped: x, y, w, h, min, max)
+    uint64_t sig;                            // [UIT 0576] a hash of the object's matrix and bones (0: it has neither)
 } vkb_dmv_draw;
 void vkb_dmv_walk(const vkb_dl_state *st, const uint8_t *a, const vkb_dmv_draw *d);
 void vkb_dmv_push(const vkb_dl_state *st, const uint8_t *a, uint32_t pc[8]);

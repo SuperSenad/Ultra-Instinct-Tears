@@ -804,14 +804,15 @@ static int easu_site(const vkb_dl_in *d, int images, vkb_image **dst_out, uint32
 #include "vkb_shader.h"
 
 static atomic_int g_dmv_on = -1;
-static int dmv_env(void) { return env_int("TOTK_DLSS_DRAW_MV", 0) == 1; }
+// [UIT 0576] frame generation needs it: without it Link, whom the camera follows, gets the ground's motion and is smeared
+static int dmv_env(void) { const char *e = getenv("TOTK_DLSS_DRAW_MV"); return e && *e ? atoi(e) == 1 : vk_fg_on(); }
 int vkb_dmv_on(void) {
     int v = atomic_load(&g_dmv_on);
     if (v >= 0) return v;
     int want = dmv_env(), ok = want && vkc.has_pos_store && dlss_available();
     int expect = -1;
     if (atomic_compare_exchange_strong(&g_dmv_on, &expect, ok) && want)
-        DLOG("[UIT 0473] TOTK_DLSS_DRAW_MV=1: %s", ok ? "motion vectors of each draw on (vertex shaders store their positions)"
+        DLOG("[UIT 0473] %s: %s", env_int("TOTK_DLSS_DRAW_MV", 0) == 1 ? "TOTK_DLSS_DRAW_MV=1" : "frame generation", ok ? "motion vectors of each draw on (vertex shaders store their positions)"
              : !dlss_available() ? "off: DLSS is not available" : "off: the GPU lacks bufferDeviceAddress or vertexPipelineStoresAndAtomics");
     return atomic_load(&g_dmv_on);
 }
@@ -826,6 +827,7 @@ _Static_assert(sizeof(dmv_rpush) == 80, "dmv_redraw push constants");
 static struct {
     pthread_mutex_t mu;
     dmv_state *s;                        // the walk's (one thread)
+    dmv_ixr ixr[DMV_IXR];                // [UIT 0576]
     VkBuffer buf; VkDeviceMemory mem; VkDeviceAddress addr; uint64_t bytes;
     int tried;                           // the buffer: 0 not tried, 1 made, -1 failed (the walk)
     atomic_int made;                     // the buffer is there (the recording reads this)
@@ -883,12 +885,12 @@ static uint32_t dmv_walk_frame(int jittered) {
     D.nrd[D.s->stamp & 1] = 0;
     if (debug_mv() && ++D.frames >= 300) {
         dmv_state *s = D.s;
-        DLOG("[debug-mv] per-draw motion, %u frames: %llu candidate draws, %llu with a slot (pairs: key 1 %llu, key 2 %llu, none %llu), "
+        DLOG("[debug-mv] per-draw motion, %u frames: %llu candidate draws, %llu not moving, %llu with a slot (pairs: key 1 %llu, key 2 %llu, none %llu), "
              "no slot: budget %llu, unbounded %llu, too many %llu; %.0f vertices a frame; drawn again %llu, index buffer not found %llu",
-             D.frames, (unsigned long long)s->n_cand, (unsigned long long)s->n_slot, (unsigned long long)s->n_k1, (unsigned long long)s->n_k2,
+             D.frames, (unsigned long long)s->n_cand, (unsigned long long)s->n_still, (unsigned long long)s->n_slot, (unsigned long long)s->n_k1, (unsigned long long)s->n_k2,
              (unsigned long long)s->n_none, (unsigned long long)s->n_budget, (unsigned long long)s->n_span, (unsigned long long)s->n_draws_full,
              (double)s->verts / D.frames, (unsigned long long)D.redrawn, (unsigned long long)D.no_index);
-        s->n_cand = s->n_slot = s->n_k1 = s->n_k2 = s->n_none = s->n_budget = s->n_span = s->n_draws_full = s->verts = 0;
+        s->n_still = s->n_cand = s->n_slot = s->n_k1 = s->n_k2 = s->n_none = s->n_budget = s->n_span = s->n_draws_full = s->verts = 0;
         D.frames = 0; D.redrawn = D.no_index = 0;
     }
     return D.s->stamp;
@@ -897,8 +899,14 @@ static uint32_t dmv_walk_frame(int jittered) {
 void vkb_dmv_walk(const vkb_dl_state *st, const uint8_t *a, const vkb_dmv_draw *d) {
     if (!st->dmv_stamp || !D.s || st->dmv_stamp != D.s->stamp) return;
     dmv_in in = {.vs = d->vs, .fs = d->fs, .ibuf = d->ibuf, .vbuf0 = d->vbuf0, .count = d->count, .itype = d->itype,
-                 .first = d->first, .base_instance = d->base_instance, .ninst = d->ninst, .vb_elems = d->vb_elems};
+                 .first = d->first, .base_instance = d->base_instance, .ninst = d->ninst, .vb_elems = d->vb_elems, .sig = d->sig};
     dmv_out o;
+    if (!dmv_wants(D.s, &in)) return;   // [UIT 0576] it does not move: the camera's motion is right for it
+    if (in.itype < 3) {
+        VkBuffer b; VkDeviceSize off;   // (guest addresses are host addresses; only memory the game gave the GPU is read)
+        const void *ix = vkb_gpu_addr(in.ibuf, (uint64_t)in.count << in.itype, &b, &off) ? (const void *)(uintptr_t)in.ibuf : NULL;
+        in.ranged = (uint32_t)dmv_ix_range(D.ixr, ix, in.ibuf, in.count, in.itype, d->restart, D.s->stamp, &in.imin, &in.imax);
+    }
     if (!dmv_assign(D.s, &in, &o)) return;
     uint32_t par = D.s->stamp & 1;
     uint64_t ad = D.addr + (uint64_t)o.off * 16;

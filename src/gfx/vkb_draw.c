@@ -1657,6 +1657,18 @@ static void dmv_walk(const uint8_t *a, int indexed) {
     }
     d.vb_elems = elems > 0xffffffffu ? 0xffffffffu : (uint32_t)elems;
     d.restart = vkb_restart_for(vkb_restart_mode(), strip_topology(topo), S.restart_set, S.restart_on);
+    // [UIT 0576] what places it: the game's vertex shaders read an object's 3x4 matrix at the start of c7 (binding 4) and a
+    // character's bones, more such matrices, from c5 (binding 2) (totk-pc-recomp runtime/vk_mvprev.c, MIT, for which is which)
+    static const struct { int bind; uint32_t bytes; } place[2] = {{4, 48}, {2, 48 * 8}};
+    for (int k = 0; k < 2; k++) {
+        const p_bind_buf *u = &S.ubo[0][place[k].bind];
+        if (!(vs->cbuf_mask >> (place[k].bind + 3) & 1) || !u->addr || u->size < 48) continue;
+        uint64_t w[48], h = d.sig ? d.sig : 0x9e3779b97f4a7c15ull;
+        uint32_t n = u->size < place[k].bytes ? (uint32_t)u->size & ~7u : place[k].bytes;
+        vkb_ucap_read(u->addr, w, n);
+        for (uint32_t i = 0; i < n / 8; i++) h = (h ^ w[i]) * 0xff51afd7ed558ccdull, h ^= h >> 32;
+        d.sig = h ? h : 1;
+    }
     const float *v = S.vp[0];
     float vp[6] = {v[0], v[1], v[2], v[3], v[4], v[5]};
     if (S.has_dr) { vp[4] = S.dr[0]; vp[5] = S.dr[1]; }

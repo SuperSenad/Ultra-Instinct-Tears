@@ -18,6 +18,9 @@ static dmv_in mk(int i) {
     return d;
 }
 
+// every draw gets a slot, as when all of them move
+static int put(dmv_state *s, dmv_in *d, dmv_out *o) { d->nth1 = dmv_nth(s->tab[s->stamp & 1], dmv_key1(d)); return dmv_assign(s, d, o); }
+
 int main(void) {
     static dmv_state s;
     dmv_out o;
@@ -38,11 +41,11 @@ int main(void) {
     dmv_init(&s, 1u << 20);
     uint32_t off1[64];
     dmv_frame_begin(&s);
-    for (int i = 0; i < 64; i++) { dmv_in x = mk(i); CHECK(dmv_assign(&s, &x, &o)); CHECK(o.prev == DMV_NONE); off1[i] = o.off; CHECK(o.off < s.cap); }
+    for (int i = 0; i < 64; i++) { dmv_in x = mk(i); CHECK(put(&s, &x, &o)); CHECK(o.prev == DMV_NONE); off1[i] = o.off; CHECK(o.off < s.cap); }
     CHECK(off1[1] == off1[0] + 1 + 200);   // header + span
     dmv_frame_begin(&s);
     for (int i = 0; i < 64; i++) {
-        dmv_in x = mk(i); dmv_assign(&s, &x, &o);
+        dmv_in x = mk(i); put(&s, &x, &o);
         CHECK(o.prev == off1[i] && o.how == 1 && o.off >= s.cap && o.stamp == 2);
     }
     CHECK(s.n_k1 == 64 && s.n_k2 == 0);
@@ -51,7 +54,7 @@ int main(void) {
     s.n_k1 = s.n_k2 = 0;
     for (int i = 0; i < 64; i++) {
         dmv_in x = mk(i); x.ibuf += 0x800000; x.vbuf0 += 0x800000;
-        dmv_assign(&s, &x, &o);
+        put(&s, &x, &o);
         CHECK(o.prev != DMV_NONE && o.how == 2);
     }
     CHECK(s.n_k2 == 64);
@@ -59,11 +62,11 @@ int main(void) {
     dmv_init(&s, 1u << 20);
     uint32_t c[5];
     dmv_frame_begin(&s);
-    for (int i = 0; i < 5; i++) { dmv_in x = mk(3); dmv_assign(&s, &x, &o); c[i] = o.off; }
+    for (int i = 0; i < 5; i++) { dmv_in x = mk(3); put(&s, &x, &o); c[i] = o.off; }
     dmv_frame_begin(&s);
     for (int i = 0; i < 6; i++) {
         dmv_in x = i == 2 ? mk(40) : mk(3);
-        dmv_assign(&s, &x, &o);
+        put(&s, &x, &o);
         if (i == 2) CHECK(o.prev == DMV_NONE);
         else CHECK(o.prev == c[i < 2 ? i : i - 1]);
     }
@@ -71,42 +74,69 @@ int main(void) {
     // no double pairing: a draw found by key 1 is not taken again by another draw's key 2
     dmv_init(&s, 1u << 20);
     dmv_frame_begin(&s);
-    dmv_in a = mk(9); dmv_assign(&s, &a, &o); uint32_t pa = o.off;
+    dmv_in a = mk(9); put(&s, &a, &o); uint32_t pa = o.off;
     dmv_frame_begin(&s);
-    dmv_in a2 = mk(9); a2.ibuf += 0x100; dmv_assign(&s, &a2, &o); CHECK(o.prev == pa && o.how == 2);   // moved: key 2
-    dmv_in a3 = mk(9); dmv_assign(&s, &a3, &o); CHECK(o.prev == DMV_NONE);   // key 1 would find it: taken already
+    dmv_in a2 = mk(9); a2.ibuf += 0x100; put(&s, &a2, &o); CHECK(o.prev == pa && o.how == 2);   // moved: key 2
+    dmv_in a3 = mk(9); put(&s, &a3, &o); CHECK(o.prev == DMV_NONE);   // key 1 would find it: taken already
     // instance count changes: no pair; same count: instance i with instance i
     dmv_init(&s, 1u << 20);
     dmv_frame_begin(&s);
-    dmv_in g = mk(5); g.ninst = 400; g.itype = DMV_NONINDEXED; g.count = 12; dmv_assign(&s, &g, &o); uint32_t pg = o.off;
+    dmv_in g = mk(5); g.ninst = 400; g.itype = DMV_NONINDEXED; g.count = 12; put(&s, &g, &o); uint32_t pg = o.off;
     CHECK(s.used == 1 + 12 * 400);
     dmv_frame_begin(&s);
-    g.ninst = 401; dmv_assign(&s, &g, &o); CHECK(o.prev == DMV_NONE);
+    g.ninst = 401; put(&s, &g, &o); CHECK(o.prev == DMV_NONE);
     dmv_frame_begin(&s);   // the 401 frame is the last now; 400 again does not pair with it either
-    g.ninst = 400; dmv_assign(&s, &g, &o); CHECK(o.prev == DMV_NONE);
+    g.ninst = 400; put(&s, &g, &o); CHECK(o.prev == DMV_NONE);
     dmv_frame_begin(&s);
-    dmv_assign(&s, &g, &o); CHECK(o.prev != DMV_NONE && o.ninst == 400);
+    put(&s, &g, &o); CHECK(o.prev != DMV_NONE && o.ninst == 400);
     (void)pg;
     // budget: a small buffer fills; what does not fit gets no slot; halves never overlap
     dmv_init(&s, 1000);
     dmv_frame_begin(&s);
     int got = 0;
-    for (int i = 0; i < 20; i++) { dmv_in x = mk(i); got += dmv_assign(&s, &x, &o); if (o.off != DMV_NONE) CHECK(o.off + 1 + o.span <= 1000); }
+    for (int i = 0; i < 20; i++) { dmv_in x = mk(i); got += put(&s, &x, &o); if (o.off != DMV_NONE) CHECK(o.off + 1 + o.span <= 1000); }
     CHECK(got == 4 && s.n_budget == 16 && s.used <= 1000);   // 201 + 202 + 203 + 204 = 810; the fifth needs 205
     dmv_frame_begin(&s);
-    for (int i = 0; i < 20; i++) { dmv_in x = mk(i); dmv_assign(&s, &x, &o); if (o.off != DMV_NONE) CHECK(o.off >= 1000 && o.off + 1 + o.span <= 2000); }
+    for (int i = 0; i < 20; i++) { dmv_in x = mk(i); put(&s, &x, &o); if (o.off != DMV_NONE) CHECK(o.off >= 1000 && o.off + 1 + o.span <= 2000); }
     // a frame DLSS did not finish: nothing pairs with it
     dmv_forget(&s);
     dmv_frame_begin(&s);
-    { dmv_in x = mk(0); dmv_assign(&s, &x, &o); CHECK(o.prev == DMV_NONE); }
+    { dmv_in x = mk(0); put(&s, &x, &o); CHECK(o.prev == DMV_NONE); }
     // many copies: the counter table holds
     dmv_init(&s, 1u << 22);
     dmv_frame_begin(&s);
-    for (int i = 0; i < 3000; i++) { dmv_in x = mk(i % 50); x.count = 30; x.vb_elems = 20; dmv_assign(&s, &x, &o); CHECK(o.off != DMV_NONE); }
+    for (int i = 0; i < 3000; i++) { dmv_in x = mk(i % 50); x.count = 30; x.vb_elems = 20; put(&s, &x, &o); CHECK(o.off != DMV_NONE); }
     dmv_frame_begin(&s);
     int paired = 0;
-    for (int i = 0; i < 3000; i++) { dmv_in x = mk(i % 50); x.count = 30; x.vb_elems = 20; dmv_assign(&s, &x, &o); paired += o.prev != DMV_NONE; }
+    for (int i = 0; i < 3000; i++) { dmv_in x = mk(i % 50); x.count = 30; x.vb_elems = 20; put(&s, &x, &o); paired += o.prev != DMV_NONE; }
     CHECK(paired == 3000);
+    // [UIT 0576] the real index range is the span, wherever the base vertex is
+    {
+        static dmv_ixr tab[DMV_IXR];
+        uint16_t ix[6] = {40, 41, 42, 0xffff, 45, 43};
+        uint32_t lo, hi;
+        CHECK(dmv_ix_range(tab, ix, 0x1000, 6, DMV_IT_U16, 1, 1, &lo, &hi) && lo == 40 && hi == 45);
+        CHECK(dmv_ix_range(tab, ix, 0x1000, 6, DMV_IT_U16, 0, 1, &lo, &hi) && lo == 40 && hi == 0xffff);   // no restart: a real index
+        dmv_ix_range(tab, ix, 0x1000, 6, DMV_IT_U16, 1, 1, &lo, &hi);
+        ix[5] = 90; CHECK(dmv_ix_range(tab, ix, 0x1000, 6, DMV_IT_U16, 1, 2, &lo, &hi) && hi == 90);        // the memory holds other indices now
+        uint16_t cut[3] = {0xffff, 0xffff, 0xffff};
+        CHECK(!dmv_ix_range(tab, cut, 0x2000, 3, DMV_IT_U16, 1, 1, &lo, &hi));
+        CHECK(!dmv_ix_range(tab, NULL, 0x2000, 3, DMV_IT_U16, 1, 1, &lo, &hi));
+        dmv_in x = mk(0); x.ranged = 1; x.imin = 40; x.imax = 45; x.first = 1000;
+        CHECK(dmv_span(&x, &vlo, &ilo) == 6 && vlo == 1040);
+    }
+    // [UIT 0576] only draws that move are wanted, and for DMV_HOLD frames after they stop
+    dmv_init(&s, 1u << 20);
+    for (int f = 0; f < 20; f++) {
+        dmv_frame_begin(&s);
+        dmv_in still = mk(1), run = mk(2), none = mk(3), copy = mk(1);
+        still.sig = 7; none.sig = 0; run.sig = f < 10 ? 100 + (uint64_t)f : 109; copy.sig = 500 + (uint64_t)f;
+        CHECK(!dmv_wants(&s, &still));
+        CHECK(!dmv_wants(&s, &none));
+        CHECK(dmv_wants(&s, &run) == (f >= 1 && f < 9 + DMV_HOLD));
+        CHECK(dmv_wants(&s, &copy) == (f >= 1) && copy.nth1 == 1);   // a second copy of the still model that moves
+        if (f >= 1) { CHECK(dmv_assign(&s, &copy, &o)); CHECK((o.prev != DMV_NONE) == (f >= 2)); }
+    }
     // CPU time: 1,500 candidate draws a frame
     dmv_init(&s, 1u << 22);
     struct timespec t0, t1;
@@ -114,7 +144,7 @@ int main(void) {
     int frames = 400;
     for (int f = 0; f < frames; f++) {
         dmv_frame_begin(&s);
-        for (int i = 0; i < 1500; i++) { dmv_in x = mk(i % 600); x.count = 90; x.vb_elems = 60; dmv_assign(&s, &x, &o); }
+        for (int i = 0; i < 1500; i++) { dmv_in x = mk(i % 600); x.count = 90; x.vb_elems = 60; put(&s, &x, &o); }
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double us = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 1e3 / frames;
