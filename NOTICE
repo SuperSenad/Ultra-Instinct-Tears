@@ -34,6 +34,10 @@ LAS Recomp (MIT License, Copyright (c) 2026 Peiikai)
   - The lifter in tools/lifter is derived from it.
   Full license text: tools/lifter/LICENSE-LASRecomp
 
+NVIDIA NVAPI (MIT License, Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES), https://github.com/NVIDIA/nvapi
+  - src/host/nv_profile.h (UIT 0567): the layouts and numbers of its driver settings functions. No file of it is included.
+  Full license text: third_party/licenses/NVIDIA-nvapi.txt
+
 The save editor's notices are in NOTICE-savegame-editor.md.
 
 RecompLauncher's recomplauncher.json schema (GPL-3.0, https://github.com/elripalda/RecompLauncher, docs/recomplauncher.schema.json at

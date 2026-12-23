@@ -743,7 +743,7 @@ static int create_in(vkb_image *im, const tex_t *t, vkb_steps *S) {
     }
     // [UIT 0075] a place in a shared block (TOTK_VK_SUBALLOC), else one allocation per texture as before (vkb_mem.c);
     // [UIT 0130] render targets, depth and storage images always the latter unless TOTK_VK_SUBALLOC_TARGETS=1
-    int memok = vkb_mem_image(im->img, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &im->mem, &im->alloc);   // [UIT 0130] usage
+    int memok = vkb_mem_image(im->img, usage, compressed, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &im->mem, &im->alloc);   // [UIT 0130] usage
     vkb_steps_mark(S, memok && im->alloc ? IC_MEM_SHARED : IC_MEM_OWN, runtime_now_ns());
     if (!memok) {
         vk.vkDestroyImage(vkc.device, im->img, NULL);
@@ -1973,7 +1973,7 @@ static int to_bc7(vkb_image *im, int srgb, int fmt) {
     if (vk.vkCreateImage(vkc.device, &ci, NULL, &img) != VK_SUCCESS) return 0;
     VkDeviceMemory mem;
     void *alloc;
-    if (!vkb_mem_image(img, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &mem, &alloc)) { vk.vkDestroyImage(vkc.device, img, NULL); return 0; }   // [UIT 0075]
+    if (!vkb_mem_image(img, usage, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &mem, &alloc)) { vk.vkDestroyImage(vkc.device, img, NULL); return 0; }   // [UIT 0075]
     vkb_destroy_image_later(im->img, im->mem, im->alloc);   // the RGBA8 image no command has used
     im->img = img; im->mem = mem; im->alloc = alloc; im->format = f; im->usage = usage; im->compressed = 1; im->bc7 = fmt == VKB_BC_1 ? 2 : 1;
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;

@@ -213,6 +213,7 @@ typedef struct {
     int state;                   // 0 free, 1 written (pending), 2 being shown
     uint64_t seq;                // when it was written (newest pending wins)
     VkSemaphore timeline; uint64_t value; int crop[4];
+    uint64_t frame;              // [UIT 0545] the game frame in it, for vk_latency_present_begin
 } out_t;
 static out_t g_out[OUTS];
 static uint64_t g_out_seq;       // under mu
@@ -335,10 +336,10 @@ fail:
     return -1;
 }
 
-void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int crop[4]) {
+void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int crop[4], uint64_t frame) {
     pthread_mutex_lock(&mu);
     out_t *o = &g_out[slot];
-    o->timeline = timeline; o->value = value; o->seq = ++g_out_seq; o->state = 1;
+    o->timeline = timeline; o->value = value; o->seq = ++g_out_seq; o->state = 1; o->frame = frame;
     if (crop) memcpy(o->crop, crop, sizeof o->crop); else memset(o->crop, 0, sizeof o->crop);
     for (int i = 0; i < OUTS; i++)   // older pending frames are never shown
         if (i != slot && g_out[i].state == 1 && g_out[i].seq < o->seq) g_out[i].state = 0;
@@ -437,9 +438,11 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &render_done[idx], .swapchainCount = 1, .pSwapchains = &swapchain,
                            .pImageIndices = &idx};
-    uint64_t lat_id = vk_latency_present_begin();   // [UIT 0490] the newest game frame's id (0: none)
+    uint64_t lat_id = vk_latency_present_begin(out ? out->frame : 0);   // [UIT 0490] [UIT 0545] the id of the game frame in the picture (0: none)
     VkPresentIdKHR pid = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &lat_id};
     if (lat_id) pi.pNext = &pid;
+    VkLatencySubmissionPresentIdNV lat_sub;   // [UIT 0547] this submit (scaling, overlay) is the same frame's
+    si.pNext = vk_latency_present_tag(lat_id, &lat_sub, si.pNext);
     vk_pqueue_lock();   // [UIT 0248] a queue of its own (TOTK_VK_PRESENT_QUEUE), else the replayer's (it submits on the same queue)
     VkResult s = vk.vkQueueSubmit2(vkc.pqueue, 1, &si, in_flight[slot]);
     r = s == VK_SUCCESS ? vk.vkQueuePresentKHR(vkc.pqueue, &pi) : s;

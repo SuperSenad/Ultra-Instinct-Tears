@@ -84,8 +84,8 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "TOTK_TRIPLE_BUFFER", "-", B(NULL, NULL), "-:Automatic|on:On (3 images)|off:Off (as few as the display allows)",
      0, 0, 0, NULL, NULL, NULL, "Graphics > More display settings > Triple buffering"},
 
-    {OV_FPS, UIT_OV_TAB_PERF, UIT_OVS_CHOICE, "Frame rate target", "60 or 120 while playing; 30 is chosen in the launcher (the game sets up for it at start).",
-     "TOTK_FPS", "30", B(NULL, NULL), "30:30 FPS (original)|60:60 FPS|120:120 FPS (experimental)", 0, 0, 0, NULL, NULL, NULL,
+    {OV_FPS, UIT_OV_TAB_PERF, UIT_OVS_CHOICE, "Frame rate target", "60 to 165 while playing; 30 is chosen in the launcher (the game sets up for it at start).",
+     "TOTK_FPS", "30", B(NULL, NULL), "30:30 FPS (original)|60:60 FPS|90:90 FPS (experimental)|120:120 FPS (experimental)|144:144 FPS (experimental)|165:165 FPS (experimental)", 0, 0, 0, NULL, NULL, NULL,
      "Performance > Frame rate > Frame rate target"},
     {OV_HOLD, UIT_OV_TAB_PERF, UIT_OVS_INT, "Frame pacing hold", "Frames the game must run fast before it goes back up a frame rate step.",
      "TOTK_INTERVAL_HOLD", "8", B(NULL, NULL), NULL, 0, 30, 1, "frames", "Game decides", NULL,

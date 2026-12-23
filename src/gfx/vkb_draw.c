@@ -20,6 +20,9 @@
 #include "vkb_fogprobe.h"   // [UIT 0494]
 #include "vkb_ubov.h"   // [UIT 0518]
 #include "vkb_sampkeep.h"   // [UIT 0207]
+#include "vkb_regmemo.h"   // [UIT 0546]
+#include "vkb_dhash.h"   // [UIT 0548]
+#include "vkb_drawskip.h"   // [UIT 0549]
 #include "vkb_linew.h"   // [UIT 0203]
 #include "vkb_sbsize.h"   // [UIT 0331]
 #include "vkb_polyoff.h"   // [UIT 0204]
@@ -190,14 +193,17 @@ static __thread struct {
     vkb_dl_state dl;   // DLSS (vkb_dlss.c): this frame's G-buffer depth, composed scene and jitter
 } S;   // this recording thread's (vkb_mt.c gives each chunk the state at its start)
 
+// [UIT 0549] versions of what S holds for the dynamic state and for the vertex layout (vkb_drawskip.h)
+static __thread uint64_t t_sv = 1, t_vv = 1;
 void vkb_state_reset(void) {
+    t_sv++; t_vv++;
     memset(&S, 0, sizeof S);
     for (int f = 0; f < 2; f++) { S.stencil[f].value_mask = 0xFF; S.stencil[f].write_mask = 0xFF; }
     S.chmask.mask = 0xFFFFFFFF;
 }
 size_t vkb_state_size(void) { return sizeof S; }
 void vkb_state_save(void *dst) { memcpy(dst, &S, sizeof S); }
-void vkb_state_load(const void *src) { memcpy(&S, src, sizeof S); }
+void vkb_state_load(const void *src) { memcpy(&S, src, sizeof S); t_sv++; t_vv++; }
 
 void vkb_state(uint32_t op, const uint8_t *a) {
     switch (op) {
@@ -210,44 +216,45 @@ void vkb_state(uint32_t op, const uint8_t *a) {
     case OP_BIND_STATE: {
         const p_bind_state *b = (const p_bind_state *)a;
         switch (b->kind) {
-        case 0: { blend_st s; memcpy(&s, b->bytes, sizeof s); S.blend[s.target & 7] = s; S.has_blend[s.target & 7] = 1; break; }
-        case 1: memcpy(&S.color, b->bytes, sizeof S.color); S.has_color = 1; break;
-        case 2: memcpy(&S.chmask, b->bytes, sizeof S.chmask); S.has_chmask = 1; break;
-        case 3: memcpy(&S.ms, b->bytes, sizeof S.ms); S.has_ms = 1; break;
-        case 4: memcpy(&S.poly, b->bytes, sizeof S.poly); S.has_poly = 1; break;
-        case 5: memcpy(&S.ds, b->bytes, sizeof S.ds); S.has_ds = 1; break;
+        case 0: { blend_st s; memcpy(&s, b->bytes, sizeof s); dsk_put(&t_sv, &S.blend[s.target & 7], &s, sizeof s, &S.has_blend[s.target & 7]); break; }
+        case 1: dsk_put(&t_sv, &S.color, b->bytes, sizeof S.color, &S.has_color); break;
+        case 2: dsk_put(&t_sv, &S.chmask, b->bytes, sizeof S.chmask, &S.has_chmask); break;
+        case 3: dsk_put(&t_sv, &S.ms, b->bytes, sizeof S.ms, &S.has_ms); break;
+        case 4: dsk_put(&t_sv, &S.poly, b->bytes, sizeof S.poly, &S.has_poly); break;
+        case 5: dsk_put(&t_sv, &S.ds, b->bytes, sizeof S.ds, &S.has_ds); break;
         }
         break;
     }
     case OP_VIEWPORTS: {
         const p_viewports *v = (const p_viewports *)a;
-        for (int i = 0; i < v->n && v->first + i < 16; i++) memcpy(S.vp[v->first + i], v->v[i], sizeof S.vp[0]);
-        if (v->first + v->n > S.nvp) S.nvp = v->first + v->n > 16 ? 16 : v->first + v->n;
+        for (int i = 0; i < v->n && v->first + i < 16; i++) dsk_put(&t_sv, S.vp[v->first + i], v->v[i], sizeof S.vp[0], NULL);
+        if (v->first + v->n > S.nvp) { S.nvp = v->first + v->n > 16 ? 16 : v->first + v->n; t_sv++; }
         break;
     }
-    case OP_SCISSOR: memcpy(&S.sc, a, sizeof S.sc); S.has_sc = 1; break;
-    case OP_DEPTH_RANGE: { const p_depth_range *d = (const p_depth_range *)a; S.dr[0] = d->n; S.dr[1] = d->f; S.has_dr = 1; break; }
+    case OP_SCISSOR: dsk_put(&t_sv, &S.sc, a, sizeof S.sc, &S.has_sc); break;
+    case OP_DEPTH_RANGE: { const p_depth_range *d = (const p_depth_range *)a; float v[2] = {d->n, d->f}; dsk_put(&t_sv, S.dr, v, sizeof S.dr, &S.has_dr); break; }
     case OP_STENCIL: {
         const p_stencil *s = (const p_stencil *)a;
         for (int f = 0; f < 2; f++) {
             if (!(s->face & (1 << f))) continue;
-            if (s->which == 0) S.stencil[f].value_mask = (uint32_t)s->value_mask;
-            else if (s->which == 1) S.stencil[f].write_mask = (uint32_t)s->mask;
-            else S.stencil[f].ref = (uint32_t)s->ref;
+            if (s->which == 0) dsk_put(&t_sv, &S.stencil[f].value_mask, &s->value_mask, 4, NULL);
+            else if (s->which == 1) dsk_put(&t_sv, &S.stencil[f].write_mask, &s->mask, 4, NULL);
+            else dsk_put(&t_sv, &S.stencil[f].ref, &s->ref, 4, NULL);
         }
         break;
     }
-    case OP_POLY_OFFSET: memcpy(&S.po, a, sizeof S.po); break;
-    case OP_BLEND_COLOR: memcpy(S.blend_color, a, sizeof S.blend_color); break;
+    case OP_POLY_OFFSET: dsk_put(&t_sv, &S.po, a, sizeof S.po, NULL); break;
+    case OP_BLEND_COLOR: dsk_put(&t_sv, S.blend_color, a, sizeof S.blend_color, NULL); break;
     case OP_BIND_VATTR: {
         const p_bind_vattr *v = (const p_bind_vattr *)a;
-        for (int i = 0; i < v->n && v->first + i < 16; i++) S.vattr[v->first + i] = v->st[i];
-        S.nvattr = v->first + v->n > 16 ? 16 : v->first + v->n;
+        for (int i = 0; i < v->n && v->first + i < 16; i++) dsk_put(&t_vv, &S.vattr[v->first + i], &v->st[i], sizeof S.vattr[0], NULL);
+        int nva = v->first + v->n > 16 ? 16 : v->first + v->n;
+        dsk_put(&t_vv, &S.nvattr, &nva, sizeof nva, NULL);
         break;
     }
     case OP_BIND_VSTREAM: {
         const p_bind_vstream *v = (const p_bind_vstream *)a;
-        for (int i = 0; i < v->n && v->first + i < 16; i++) S.vstream[v->first + i] = v->st[i];
+        for (int i = 0; i < v->n && v->first + i < 16; i++) dsk_put(&t_vv, &S.vstream[v->first + i], &v->st[i], sizeof S.vstream[0], NULL);
         S.nvstream = v->first + v->n > 16 ? 16 : v->first + v->n;
         break;
     }
@@ -266,10 +273,10 @@ void vkb_state(uint32_t op, const uint8_t *a) {
         for (int i = 0; i < b->n && b->first + i < max; i++) dst[b->first + i] = b->h[i];
         break;
     }
-    case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_flag *)a)->value; break;
-    case OP_RASTER_DISCARD: S.raster_discard = ((const p_flag *)a)->value; break;
-    case OP_PRIM_RESTART: S.restart_set = 1; S.restart_on = ((const p_prim_restart *)a)->enable != 0; break;
-    case OP_LINE_WIDTH: S.line_w = ((const p_line_width *)a)->width; break;   // [UIT 0203]
+    case OP_DEPTH_CLAMP: dsk_put(&t_sv, &S.depth_clamp, &((const p_flag *)a)->value, sizeof S.depth_clamp, NULL); break;
+    case OP_RASTER_DISCARD: dsk_put(&t_sv, &S.raster_discard, &((const p_flag *)a)->value, sizeof S.raster_discard, NULL); break;
+    case OP_PRIM_RESTART: { int on = ((const p_prim_restart *)a)->enable != 0; dsk_put(&t_sv, &S.restart_on, &on, sizeof on, &S.restart_set); break; }
+    case OP_LINE_WIDTH: dsk_put(&t_sv, &S.line_w, &((const p_line_width *)a)->width, sizeof S.line_w, NULL); break;   // [UIT 0203]
     case OP_COPY_STRIDE: S.copy_stride = ((const p_copy_stride *)a)->stride; break;
     default: break;
     }
@@ -308,6 +315,33 @@ static treg_t *g_treg;
 static sreg_t *g_sreg;
 static int g_ntreg, g_nsreg;
 static vkb_rw g_reg_mu;   // game threads register while the recording threads read
+static _Atomic uint64_t g_samp_gen = 1;         // [UIT 0546] bumped by every change of the sampler table (g_reg_mu held)
+// [UIT 0546] what the handles name, remembered per recording thread (vkb_regmemo.h)
+_Static_assert(sizeof(view_t) == RM_VIEW, "vkb_regmemo.h RM_VIEW");
+static __thread rm_table *t_rm;
+static vkb_cnt g_rm_hit, g_rm_miss, g_rm_bad;
+static int reg_memo_mode(void) {   // 0 off, 1 on, 2 check
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_REG_MEMO");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' || !strcmp(e, "check") ? 2 : 1;
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0546] texture and sampler handles remembered per recording thread: %s (TOTK_VK_REG_MEMO)", m == 2 ? "check" : m ? "on" : "off, every lookup takes the shared lock, as before");
+    return m;
+}
+static rm_table *reg_memo(void) {   // NULL: off, or not a recording thread
+    if (!vkb_mt_recording() || !reg_memo_mode()) return NULL;
+    if (!t_rm && !(t_rm = calloc(1, sizeof *t_rm))) die("handle table");
+    return t_rm;
+}
+void vkb_reg_memo_stats(uint64_t v[3]) { v[0] = vkb_cnt_sum(g_rm_hit); v[1] = vkb_cnt_sum(g_rm_miss); v[2] = vkb_cnt_sum(g_rm_bad); }
+static void reg_memo_bad(const char *what, uint32_t id) {
+    vkb_cnt_add(g_rm_bad, 1);
+    static _Atomic int said;
+    if (atomic_fetch_add(&said, 1) < 16) VLOG("[UIT 0546] check: %s slot %u remembered differently from the registry: the registry's is used", what, id);
+}
 
 static void *grow(void *a, int *n, int need, size_t elem) {
     if (need < *n) return a;
@@ -365,6 +399,7 @@ void mtl_reg_samp(int id, const samp_par *p) {
     if (r->s && (!p || memcmp(&r->p, p, sizeof *p))) { old = r->s; r->s = VK_NULL_HANDLE; }
     r->valid = p != NULL;
     if (p) r->p = *p;
+    atomic_fetch_add_explicit(&g_samp_gen, 1, memory_order_release);   // [UIT 0546] before `old` is given up below
     vkb_rw_write_end(&g_reg_mu);
     // [UIT 0045] The submission being recorded on the translation thread may have bound it (mtl_finish only waited for
     // submitted work): destroyed after that one, without waiting for the GPU here.
@@ -457,7 +492,7 @@ static int sampler_free_on(void) {
     }
     return r;
 }
-static VkSampler sampler(int id) {
+static VkSampler sampler_shared(int id) {
     static VkSampler fallback;   // made before threads record (vkb_draw_mt_init)
     vkb_rw_read(&g_reg_mu, LK_TEXREG);
     int valid = id >= 0 && id < g_nsreg && g_sreg[id].valid;
@@ -505,7 +540,7 @@ static VkSampler sampler(int id) {
         if (ci.anisotropyEnable && ci.maxAnisotropy > lim) ci.maxAnisotropy = lim;
     }
     VkSampler s;
-    if (!vk_check(vk.vkCreateSampler(vkc.device, &ci, NULL, &s), "sampler")) return sampler(-1);
+    if (!vk_check(vk.vkCreateSampler(vkc.device, &ci, NULL, &s), "sampler")) return sampler_shared(-1);
     vkb_rw_write(&g_reg_mu, LK_TEXREG);
     int live = id < g_nsreg && g_sreg[id].valid, same = live && !memcmp(&g_sreg[id].p, &par, sizeof par);
     int what = vkb_samp_keep(live, same, same && g_sreg[id].s, sampler_free_on());
@@ -518,6 +553,19 @@ static VkSampler sampler(int id) {
         vkb_destroy_sampler_later(s);
     } else if (what == VKB_SAMP_LEAK) atomic_fetch_add_explicit(&g_samp_one_use, 1, memory_order_relaxed);
     return s;
+}
+static VkSampler sampler(int id) {   // [UIT 0546] this thread's answer while no sampler changed, else the shared table's
+    rm_table *m = id >= 0 ? reg_memo() : NULL;
+    if (!m) return sampler_shared(id);
+    uint64_t gen = atomic_load_explicit(&g_samp_gen, memory_order_acquire);   // before the lookup
+    VkSampler s = (VkSampler)rm_samp_find(m, id, gen);
+    if (s && reg_memo_mode() != 2) { vkb_cnt_add(g_rm_hit, 1); return s; }
+    VkSampler now = sampler_shared(id);
+    if (s && s != now && gen == atomic_load_explicit(&g_samp_gen, memory_order_acquire)) reg_memo_bad("sampler", (uint32_t)id);
+    vkb_cnt_add(g_rm_miss, 1);
+    // a one-use sampler (UIT 0207) comes with a table changed since `gen` was read: only kept when nothing changed
+    if (gen == atomic_load_explicit(&g_samp_gen, memory_order_acquire)) rm_samp_put(m, id, gen, (void *)now);
+    return now;
 }
 // [UIT 0207] TOTK_VK_SAMPLER_FREE (Advanced > Compatibility switches > Free one-use samplers, default On; 0 = leak as
 // before) and the count of such samplers (vkb_sampler_one_use, in the per-frame stats when non-zero).
@@ -584,11 +632,11 @@ static VkImageViewType view_type_of(uint16_t t) {   // Ryujinx SamplerType
 }
 
 // The image a texture handle names (NULL: none / not an image yet); *view points to a copy of the pool entry's view.
-static vkb_image *handle_image(uint64_t h, const view_t **view) {
-    static __thread view_t views[64];
-    static __thread unsigned next;
+static __thread view_t t_views[64];
+static __thread unsigned t_view_next;
+static vkb_image *handle_image_shared(uint64_t h, const view_t **view, uint64_t asof, int *exact) {   // *exact: [UIT 0546] vkb_regmemo.h
+    view_t *views = t_views;
     int id = (int)(h & 0xFFFFF);
-    uint64_t asof = atomic_load_explicit(&g_reg_asof, memory_order_relaxed);
     vkb_rw_read(&g_reg_mu, LK_TEXREG);
     if (id <= 0 || id >= g_ntreg) { vkb_rw_read_end(&g_reg_mu); *view = NULL; return NULL; }
     const treg_t *r = &g_treg[id];
@@ -608,20 +656,46 @@ static vkb_image *handle_image(uint64_t h, const view_t **view) {
         }
         if (!reg_asof_on()) o = NULL;
     }
+    *exact = asof != UINT64_MAX && reg_asof_on() && (older || r->since <= asof);
     if (o ? !o->valid : !r->valid) { vkb_rw_read_end(&g_reg_mu); if (note[0]) VLOG("%s", note); *view = NULL; return NULL; }
     tex_t t = o ? o->t : r->t;
     view_t *v = NULL;
-    if (o ? o->has_view : r->has_view) { v = &views[next++ & 63]; *v = o ? o->v : r->v; }
+    if (o ? o->has_view : r->has_view) { v = &views[t_view_next++ & 63]; *v = o ? o->v : r->v; }
     vkb_rw_read_end(&g_reg_mu);
     if (note[0]) VLOG("%s", note);
     vkb_image *im = vkb_image_of(&t);
     // [UIT 0124] an image shared with a descriptor of another swizzle: sampled through this descriptor's own
     if (im && vkb_tex_share_swizzle()) {
-        view_t *tmp = &views[next++ & 63];
+        view_t *tmp = &views[t_view_next++ & 63];
         const view_t *sv = vkb_sample_swizzle(im, &t, v, tmp);
         if (sv == tmp) v = tmp;
     }
     *view = v;
+    return im;
+}
+
+static vkb_image *handle_image(uint64_t h, const view_t **view) {
+    uint32_t id = (uint32_t)(h & 0xFFFFF);
+    if (!id) { *view = NULL; return NULL; }   // slot 0 names nothing: no lock for unbound textures
+    uint64_t asof = atomic_load_explicit(&g_reg_asof, memory_order_relaxed);
+    int exact = 0;
+    rm_table *m = reg_memo();
+    if (!m) return handle_image_shared(h, view, asof, &exact);
+    uint64_t seq = vkb_reg_seq(), sub = mtl_last_fence() + 1;   // both before the lookup
+    const rm_tex *e = rm_tex_find(m, id, sub, asof, seq);
+    if (e && reg_memo_mode() != 2) {
+        vkb_cnt_add(g_rm_hit, 1);
+        if (e->has_view) { view_t *v = &t_views[t_view_next++ & 63]; memcpy(v, e->view, sizeof *v); *view = v; }
+        else *view = NULL;
+        return (vkb_image *)e->im;
+    }
+    vkb_cnt_add(g_rm_miss, 1);
+    rm_tex was;
+    int had = e != NULL;
+    if (had) was = *e;
+    vkb_image *im = handle_image_shared(h, view, asof, &exact);
+    if (had && seq == vkb_reg_seq() && (was.im != im || was.has_view != (*view != NULL) || (*view && memcmp(was.view, *view, sizeof(view_t))))) reg_memo_bad("texture", id);
+    if (im) rm_tex_put(m, id, sub, asof, seq, exact, im, *view);
     return im;
 }
 
@@ -1158,12 +1232,13 @@ static void mirrors_prepare(const vkb_shader *sh, int stage) {
         }
     for (int slot = 3; slot < VKB_NCBUF; slot++)
         if (sh->cbuf_mask & (1u << slot)) vkb_pool_use(S.ubo[stage][slot - 3].addr, S.ubo[stage][slot - 3].size > 65536 ? 65536 : S.ubo[stage][slot - 3].size, 0);
-    for (int i = 0; i < sh->nsbuf; i++) {
+    // [UIT 0552] without a mirror nothing can straddle one (always so while several threads record): not looked up at all
+    for (int i = 0; i < sh->nsbuf && g_nmir; i++) {
         uint64_t addr, size;
         sbuf_range(sh, stage, i, &addr, &size);
         if (addr && size && mirrors_straddle(addr, size)) { vkb_pass_end_r(PE_MIRROR); vkb_mirrors_evict(addr, size); }
     }
-    for (int slot = 3; slot < VKB_NCBUF; slot++) {
+    for (int slot = 3; slot < VKB_NCBUF && g_nmir; slot++) {
         const p_bind_buf *u = &S.ubo[stage][slot - 3];
         uint64_t size = u->size > 65536 ? 65536 : u->size;
         if ((sh->cbuf_mask & (1u << slot)) && u->addr && size && mirrors_straddle(u->addr, size)) { vkb_pass_end_r(PE_MIRROR); vkb_mirrors_evict(u->addr, size); }
@@ -1214,6 +1289,7 @@ static void mirrors_prepare(const vkb_shader *sh, int stage) {
 static void mirrors_prepare_fixed(int indexed, const p_draw_idx *di) {
     for (uint32_t s = 0; s < 16; s++) vkb_pool_use(S.vbuf[s].address, S.vbuf[s].size, 0);
     if (indexed && di->ibuf) vkb_pool_use(di->ibuf, (uint64_t)di->count * (di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4), 0);
+    if (!g_nmir) return;   // [UIT 0552]
     for (uint32_t s = 0; s < 16; s++)
         if (S.vbuf[s].address && S.vbuf[s].size && mirrors_straddle(S.vbuf[s].address, S.vbuf[s].size)) {
             vkb_pass_end_r(PE_MIRROR); vkb_mirrors_evict(S.vbuf[s].address, S.vbuf[s].size);
@@ -1303,7 +1379,7 @@ static void write_stage(writes_t *W, VkDescriptorSet set, const vkb_shader *sh, 
 // of every binding, buffer range, view, sampler and layout), else a new one. Each draw allocated and wrote a set of its
 // own before (SavageWind measured ~45 % of them identical in BotW).
 static vkb_cnt g_sets_new, g_sets_reused;
-static vkb_cnt g_us_new[2], g_us_reused[2], g_us_draws, g_us_redo, g_us_bad;   // [UIT 0525] per set (0 the rest, 1 uniform buffers)
+static vkb_cnt g_us_new[2], g_us_reused[2], g_us_draws, g_us_redo, g_us_bad, g_us_again;   // [UIT 0525] per set (0 the rest, 1 uniform buffers)
 static __thread VkDescriptorSet g_bound[3];
 static __thread uint64_t g_bound_rec[3];
 static __thread struct { uint64_t rec, gen; VkDeviceSize off; } g_dbound[3];
@@ -1311,11 +1387,6 @@ static void chk_bad(int layout) {   // [UIT 0525] check mode: a set found by its
     vkb_cnt_add(g_us_bad, 1);
     static _Atomic int said;
     if (said++ < 16) VLOG("[UIT 0525] check: a descriptor set found by its hashes has other contents (layout %d): a new one is made", layout);
-}
-static void hmix(uint64_t *h1, uint64_t *h2, uint64_t v) {
-    *h1 = (*h1 ^ v) * 0x100000001b3ull;
-    *h2 = (*h2 + v) * 0x9e3779b97f4a7c15ull;
-    *h2 ^= *h2 >> 29;
 }
 // [UIT 0525] check mode: a third hash of the same fields, with other constants, kept beside each set; a set found by
 // h1 and h2 whose third hash differs would have been a wrong reuse (logged, counted, and a new set made instead).
@@ -1332,21 +1403,14 @@ static uint64_t chk_hash(const writes_t *W) {
 }
 static VkDescriptorSet resolve_set(writes_t *W, int compute) {   // compute: the layout (vkb_set_layout's index; 2: [UIT 0525])
     uint64_t ts = vkb_dst_begin() ? vkb_ubt_tick() : 0;   // [UIT 0523] every 16th timed (vkb.h DST_*)
-    uint64_t h1 = 0xcbf29ce484222325ull, h2 = 0x84222325cbf29ce4ull;
+    uint64_t h1 = DH_INIT1, h2 = DH_INIT2;
     int chk = vkb_ubo_set_mode() == 2 && compute != 1;
     uint64_t h3 = chk ? chk_hash(W) : 0;
     for (int i = 0; i < W->n; i++) {
         const VkWriteDescriptorSet *w = &W->w[i];
-        hmix(&h1, &h2, (uint64_t)w->dstBinding << 32 | (uint32_t)w->descriptorType);
-        if (w->pBufferInfo) {
-            hmix(&h1, &h2, (uint64_t)(uintptr_t)w->pBufferInfo->buffer);
-            hmix(&h1, &h2, w->pBufferInfo->offset);
-            hmix(&h1, &h2, w->pBufferInfo->range);
-        } else {
-            hmix(&h1, &h2, (uint64_t)(uintptr_t)w->pImageInfo->sampler);
-            hmix(&h1, &h2, (uint64_t)(uintptr_t)w->pImageInfo->imageView);
-            hmix(&h1, &h2, (uint64_t)w->pImageInfo->imageLayout);
-        }
+        uint64_t a = (uint64_t)w->dstBinding << 32 | (uint32_t)w->descriptorType;   // [UIT 0548] vkb_dhash.h
+        if (w->pBufferInfo) dh_add(&h1, &h2, a, (uint64_t)(uintptr_t)w->pBufferInfo->buffer, w->pBufferInfo->offset, w->pBufferInfo->range);
+        else dh_add(&h1, &h2, a, (uint64_t)(uintptr_t)w->pImageInfo->sampler, (uint64_t)(uintptr_t)w->pImageInfo->imageView, (uint64_t)w->pImageInfo->imageLayout);
     }
     uint32_t at = (uint32_t)(h1 ^ h2 >> 32) & (SETS - 1);
     if (vkb_db_on()) {   // an offset in descriptor memory, returned in place of a set
@@ -1442,6 +1506,7 @@ static void bind_split(VkCommandBuffer cb) {   // the writes in B->wsplit (put_b
         uint64_t n2 = g_sets_new[vkb_worker()].v;
         if (vkb_db_on() && vkb_db_gen() != gen && tries < 3) { vkb_cnt_add(g_us_redo, 1); continue; }   // (above)
         vkb_cnt_add(n1 != n0 ? g_us_new[0] : g_us_reused[0], 1);
+        { static __thread VkDescriptorSet prev; static __thread uint64_t prec; if (prev == s0 && prec == g_sub) vkb_cnt_add(g_us_again, 1); prev = s0; prec = g_sub; }   // [UIT 0557] the draw before had the same set 0
         vkb_cnt_add(n2 != n1 ? g_us_new[1] : g_us_reused[1], 1);
         bind_set(cb, s0, 0);
         bind_set(cb, s1, 2);
@@ -1453,6 +1518,7 @@ void vkb_uboset_stats(uint64_t v[7]) {   // [UIT 0525] draws, set 0 made / reuse
     v[0] = vkb_cnt_sum(g_us_draws); v[1] = vkb_cnt_sum(g_us_new[0]); v[2] = vkb_cnt_sum(g_us_reused[0]);
     v[3] = vkb_cnt_sum(g_us_new[1]); v[4] = vkb_cnt_sum(g_us_reused[1]); v[5] = vkb_cnt_sum(g_us_redo); v[6] = vkb_cnt_sum(g_us_bad);
 }
+uint64_t vkb_uboset_again(void) { return vkb_cnt_sum(g_us_again); }
 
 // The program's shaders, resolved once per program serial.
 // Programs resolved before, by serial (a new serial with every SetShaders): resolving hashes the shaders' code
@@ -1515,6 +1581,7 @@ static VkStencilOp stencil_op(uint32_t o) { return o >= 1 && o <= 8 ? (VkStencil
 // used to record ~45 state commands, the shaders and the vertex input; on the Great Sky Island (~6000 draws a frame) the
 // driver's share of recording was ~60 % of the replay thread (2026-10-24).
 static vkb_cnt g_dc_hits, g_dc_calls, g_local_barriers;
+static __thread int t_dyn_rec;   // [UIT 0549] check mode: states recorded since it was cleared
 static int dyn(int k, const void *v, size_t n) {   // 1: record it (changed since the last time in this command buffer)
     if (B->dc.rec != g_rec) { memset(B->dc.valid, 0, sizeof B->dc.valid); B->dc.rec = g_rec; }
     vkb_cnt_add(g_dc_calls, 1);
@@ -1523,6 +1590,7 @@ static int dyn(int k, const void *v, size_t n) {   // 1: record it (changed sinc
     memcpy(B->dc.v[k], v, n);
     B->dc.len[k] = (uint16_t)n;
     B->dc.valid[k] = 1;
+    t_dyn_rec++;   // [UIT 0549]
     return 1;
 }
 #define DYN(k, T, val, call) do { T v_ = (val); if (dyn(k, &v_, sizeof v_)) call; } while (0)
@@ -1722,7 +1790,44 @@ static int strip_topology(VkPrimitiveTopology t) {
 }
 static _Atomic uint64_t g_strip_restart, g_strip_norestart;   // [UIT 0158] the first strip/fan draw with restart on / off is logged
 
+// [UIT 0549] (vkb_drawskip.h)
+static vkb_cnt g_dsk_all, g_dsk_dyn, g_dsk_vin, g_dsk_bad;
+static int draw_skip_mode(void) {   // 0 off, 1 on, 2 check
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_DRAW_SKIP");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' || !strcmp(e, "check") ? 2 : 1;
+    if (no_cache() || getenv("TOTK_VK_DEPTH_ALWAYS")) m = 0;   // development switches that look at more than the state
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0549] state and vertex layout a draw did not change are left out: %s (TOTK_VK_DRAW_SKIP)", m == 2 ? "check" : m ? "on" : "off, worked out for every draw, as before");
+    return m;
+}
+void vkb_draw_skip_stats(uint64_t v[4]) { v[0] = vkb_cnt_sum(g_dsk_all); v[1] = vkb_cnt_sum(g_dsk_dyn); v[2] = vkb_cnt_sum(g_dsk_vin); v[3] = vkb_cnt_sum(g_dsk_bad); }
+static void draw_skip_checked(const char *what) {   // check mode: after the work a skip would have left out
+    if (!t_dyn_rec) return;
+    vkb_cnt_add(g_dsk_bad, 1);
+    static _Atomic int said;
+    if (atomic_fetch_add(&said, 1) < 16) VLOG("[UIT 0549] check: a draw's %s would have been left out, but %d states changed", what, t_dyn_rec);
+}
+static void set_dynamic_state_(VkCommandBuffer cb, int ncolor, VkExtent2D ext, VkPrimitiveTopology topo);
 static void set_dynamic_state(VkCommandBuffer cb, int ncolor, VkExtent2D ext, VkPrimitiveTopology topo) {
+    static __thread dsk_dyn last;
+    int m = draw_skip_mode();
+    if (!m) { set_dynamic_state_(cb, ncolor, ext, topo); return; }
+    vkb_cnt_add(g_dsk_all, 1);
+    dsk_dyn now = {g_rec, t_sv, (uint32_t)ncolor, ext.width, ext.height, (uint32_t)topo, g_dl_jit && !g_fb, g_dl_jx, g_dl_jy};
+    // a depth bias also depends on the depth target's format (depth_bias_units): worked out every time
+    int same = dsk_dyn_same(&last, &now) && !(S.has_poly && S.poly.offset_en);
+    if (same) vkb_cnt_add(g_dsk_dyn, 1);
+    if (same && m != 2) return;
+    t_dyn_rec = 0;
+    set_dynamic_state_(cb, ncolor, ext, topo);
+    if (same) draw_skip_checked("state");
+    last = now;
+}
+static void set_dynamic_state_(VkCommandBuffer cb, int ncolor, VkExtent2D ext, VkPrimitiveTopology topo) {
     // viewports (TOTK uses the upper-left window origin, as Vulkan) and the depth range
     VkViewport vps[16];
     int nvp = S.nvp ? S.nvp : 1;
@@ -1957,7 +2062,7 @@ static void vfetch_check(const vkb_shader *vs, int indexed, const p_draw_idx *di
     }
 }
 
-static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
+static uint32_t vertex_layout(VkCommandBuffer cb, uint32_t int_inputs) {   // the attributes and bindings; returns the streams they use
     VkVertexInputBindingDescription2EXT bind[16];
     VkVertexInputAttributeDescription2EXT attr[16];
     memset(bind, 0, sizeof bind);
@@ -2020,6 +2125,18 @@ static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
         bind[nb++] = (VkVertexInputBindingDescription2EXT){VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, .binding = s,
             .stride = S.vstream[s].stride, .inputRate = S.vstream[s].divisor ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
             .divisor = 1};
+    }
+    struct { uint32_t nb, na; VkVertexInputBindingDescription2EXT b[16]; VkVertexInputAttributeDescription2EXT a[16]; } vi;
+    memset(&vi, 0, sizeof vi);
+    vi.nb = nb; vi.na = na;
+    memcpy(vi.b, bind, sizeof bind[0] * nb);
+    memcpy(vi.a, attr, sizeof attr[0] * na);
+    if (dyn(D_VINPUT, &vi, sizeof vi)) vk.vkCmdSetVertexInputEXT(cb, nb, bind, na, attr);
+    return used;
+}
+static void vertex_buffers(VkCommandBuffer cb, uint32_t used) {
+    for (uint32_t s = 0; s < 16; s++) {
+        if (!(used & (1u << s))) continue;
         VkBuffer buf;
         VkDeviceSize off;
         VkDeviceSize size = S.vbuf[s].size;
@@ -2040,12 +2157,22 @@ static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
             if (dyn(D_VB0 + (int)s, key, sizeof key)) vk.vkCmdBindVertexBuffers2(cb, s, 1, &g_zero, &z, &zs, NULL);
         }
     }
-    struct { uint32_t nb, na; VkVertexInputBindingDescription2EXT b[16]; VkVertexInputAttributeDescription2EXT a[16]; } vi;
-    memset(&vi, 0, sizeof vi);
-    vi.nb = nb; vi.na = na;
-    memcpy(vi.b, bind, sizeof bind[0] * nb);
-    memcpy(vi.a, attr, sizeof attr[0] * na);
-    if (dyn(D_VINPUT, &vi, sizeof vi)) vk.vkCmdSetVertexInputEXT(cb, nb, bind, na, attr);
+}
+static void set_vertex_input(VkCommandBuffer cb, uint32_t int_inputs) {
+    static __thread dsk_vin last;   // [UIT 0549] (vkb_drawskip.h)
+    static __thread uint32_t used;
+    int m = draw_skip_mode();
+    dsk_vin now = {g_rec, t_vv, S.sh[0], int_inputs};
+    int same = m && dsk_vin_same(&last, &now);
+    if (same) vkb_cnt_add(g_dsk_vin, 1);
+    if (!same || m == 2) {
+        uint32_t was = used;
+        t_dyn_rec = 0;
+        used = vertex_layout(cb, int_inputs);
+        if (same) { if (used != was) t_dyn_rec++; draw_skip_checked("vertex layout"); }
+        last = now;
+    }
+    vertex_buffers(cb, used);   // the buffers change from draw to draw
 }
 
 static VkPrimitiveTopology topology(int prim, int *ok) {
@@ -3318,7 +3445,7 @@ void vkb_draw(const uint8_t *a, int indexed) {
     vkb_cnt_add(g_draws, 1);
     if ((indexed ? di->count : dr->count) <= 0) vkb_cnt_add(g_why[DS_ZERO_COUNT], 1);   // [UIT 0053]
     if ((indexed ? di->instances : dr->instances) == 0) vkb_cnt_add(g_why[DS_ZERO_INST], 1);
-    ds_hit(&g_ds, vs, fs, vs->key, fs ? fs->key : NULL);
+    ds_hit(&g_ds, vkb_worker(), vs, fs, vs->key, fs ? fs->key : NULL);
     if (snap_after) {
         snap_after = 0;
         vkb_pass_end_r(PE_SNAP);

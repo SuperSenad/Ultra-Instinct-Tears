@@ -28,7 +28,7 @@ int main(void) {
         {"src/gfx/nvn/nvn_obj.h", "OP_PRIM_RESTART, OP_LINE_WIDTH, OP_COUNT_", 1},
         {"src/gfx/nvn/hle_nvn.c", "REC(c, OP_LINE_WIDTH, p_line_width)", 1},
         {"src/gfx/nvn/totk_nvn_ext.c", "NVN(nvnCommandBufferSetLineWidth", 0},
-        {"src/gfx/vkb_draw.c", "case OP_LINE_WIDTH: S.line_w =", 1},
+        {"src/gfx/vkb_draw.c", "case OP_LINE_WIDTH: dsk_put(&t_sv, &S.line_w,", 1},
         {"src/gfx/vkb_draw.c", "vkb_line_width(S.line_w, line_width_on(), vkc.has_wide_lines", 1},
         {"src/gfx/backend_vk.c", "case OP_LINE_WIDTH:", 2},
         {"src/vk/vk.c", "vkc.has_wide_lines = f2.features.wideLines", 1},

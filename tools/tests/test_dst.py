@@ -68,7 +68,7 @@ if m and enum and w:
     check(every is not None and not good(every), "the time-every-call variant was not caught")
 # the hooks
 rs = draw[draw.index("static VkDescriptorSet resolve_set("):draw.index("static void bind_set_(VkCommandBuffer cb, VkDescriptorSet set, int compute);")]
-check(rs.count("vkb_dst_begin()") == 1 and rs.index("vkb_dst_begin()") < rs.index("hmix("), "resolve_set: one vkb_dst_begin, before the hash")
+check(rs.count("vkb_dst_begin()") == 1 and rs.index("vkb_dst_begin()") < rs.index("dh_add("), "resolve_set: one vkb_dst_begin, before the hash")
 check(rs.count("return ") == rs.count("if (ts) vkb_dst_add(DST_HASH, ts);") + 2, "resolve_set: every early return adds DST_HASH")
 check("if (tg) vkb_dst_add(DST_GET, tg);" in rs and rs.index("vkUpdateDescriptorSets") < rs.index("if (tg) vkb_dst_add(DST_GET, tg);"),
       "resolve_set: set allocation + update timed as the driver")

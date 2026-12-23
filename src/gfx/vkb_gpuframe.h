@@ -16,6 +16,20 @@ static inline uint64_t gpu_busy_part(uint64_t *last_end, uint64_t s, uint64_t e)
     if (e > *last_end) *last_end = e;
     return e > from ? e - from : 0;
 }
+// [UIT 0544] The same for a submission that went to the GPU in parts while the rest of it was still being recorded
+// (TOTK_VK_EARLY_STREAM): between two parts the GPU often had nothing to do, and that wait is not busy time. Before, a
+// submission counted from its first command to its last, so with the stream on "GPU busy" mostly followed the recording
+// threads (2026-12-21: 10-11 ms a frame with the 3D scene at 3200x1800 and at 1280x720 alike, about 7 ms in one part).
+// first / last: the submission's first and last timestamp. p: 2 * n of them in between, for its n early parts: the end
+// of part 0, the start of part 1, its end, ... the start of the last part. n = 0: one part.
+static inline uint64_t gpu_busy_parts(uint64_t *last_end, uint64_t first, uint64_t last, const uint64_t *p, int n) {
+    uint64_t sum = 0, s = first;
+    for (int i = 0; i < n; i++) {
+        sum += p[2 * i] > s ? gpu_busy_part(last_end, s, p[2 * i]) : 0;
+        s = p[2 * i + 1];
+    }
+    return sum + (last > s ? gpu_busy_part(last_end, s, last) : 0);
+}
 static inline void gpu_frame_put2(gpu_frame *g, uint64_t f, uint64_t beg, uint64_t end, uint64_t dur, uint64_t busy);
 static inline void gpu_frame_put(gpu_frame *g, uint64_t f, uint64_t beg, uint64_t end, uint64_t dur) { gpu_frame_put2(g, f, beg, end, dur, dur); }
 static inline void gpu_frame_put2(gpu_frame *g, uint64_t f, uint64_t beg, uint64_t end, uint64_t dur, uint64_t busy) {

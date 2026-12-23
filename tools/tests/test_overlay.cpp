@@ -322,8 +322,9 @@ static void test_state() {
     CHECK(g_val[OV_FPS] == 1);
     uit_ov_input(&o, OVIN_RIGHT);
     CHECK(g_val[OV_FPS] == 2);
+    g_val[OV_FPS] = 5;                // the last choice (165)
     uit_ov_input(&o, OVIN_RIGHT);
-    CHECK(g_val[OV_FPS] == 2);
+    CHECK(g_val[OV_FPS] == 5);
     uit_ov_input(&o, OVIN_CONFIRM);   // wraps, skipping 30
     CHECK(g_val[OV_FPS] == 1);
     // a greyed-out row does not change and says why

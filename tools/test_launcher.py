@@ -193,7 +193,7 @@ CASES = [
     ("pgo buttons fit", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     ("pgo profiling", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Fast version built;ok", None),
     ("pgo profiling none", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);alt;waittask;title:Back on the normal build;ok", None),
-    ("pgo fast", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;title:", None),
+    ("pgo fast", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Profiling version built;ok", None),
     ("pgo fail", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:The build failed;ok", None),
     # Mods tab (0059): the real tools/mods.py on fixture mods Beta (top) and Alpha (info.json "Alpha Pack"), no game files
     ("mods order", True, USER_CFG, "tab:4;checkmods:Beta+,Alpha+;focusmod:Alpha;accept;checkmods:Beta+,Alpha-;modup;checkmods:Alpha-,Beta+;"
@@ -264,7 +264,7 @@ CASES = [
     ("search pad", True, USER_CFG,
      "tab:2;pad;padbtn:view;checkfocus:osk;padbtn:down;padbtn:right;padbtn:right;padbtn:right;padbtn:a;padbtn:up;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:a;padbtn:down;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:a;"
      "checkquery:fps;padbtn:x;checkquery:fp;padbtn:a;checkquery:fps;padbtn:lb;checktab:2;padbtn:start;checkfocus:TOTK_FPS;"
-     "padbtn:right;check:TOTK_FPS=120;padbtn:b;checkfocus:search;padbtn:a;checkfocus:osk;padbtn:b;checkfocus:search;"
+     "padbtn:right;check:TOTK_FPS=90;padbtn:b;checkfocus:search;padbtn:a;checkfocus:osk;padbtn:b;checkfocus:search;"
      "padbtn:b;checkquery:-;padbtn:b;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:3", None),
     ("search other tabs", True, USER_CFG,
      "tab:1;search:clock;checkrows:-;checkfocus:button:Show 3 matches in Performance;accept;checktab:2;checkquery:clock;"
@@ -300,7 +300,7 @@ CASES = [
     ("search pad game layout", True, USER_CFG + "TOTK_UI_CONFIRM=game\n",
      "tab:2;pad;padbtn:view;checkfocus:osk;padbtn:down;padbtn:right;padbtn:right;padbtn:right;padbtn:b;padbtn:up;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:b;padbtn:down;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:b;"
      "checkquery:fps;padbtn:x;checkquery:fp;padbtn:b;checkquery:fps;padbtn:lb;checktab:2;padbtn:start;checkfocus:TOTK_FPS;"
-     "padbtn:right;check:TOTK_FPS=120;padbtn:a;checkfocus:search;padbtn:b;checkfocus:osk;padbtn:a;checkfocus:search;"
+     "padbtn:right;check:TOTK_FPS=90;padbtn:a;checkfocus:search;padbtn:b;checkfocus:osk;padbtn:a;checkfocus:search;"
      "padbtn:a;checkquery:-;padbtn:a;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:3", None),
     # [UIT 0304] when a change takes effect: restart / live / setup / launcher, and the note for a change made while the game
     # runs (gamerunning:1 makes the launcher behave as while the game runs; nothing is started)
@@ -434,7 +434,7 @@ def helper_setup(name, d):
             "    print('Profile-guided optimization (PGO): ...')\n"
             "    if '--pgo-tsv' in sys.argv: print('pgo-state\\t%%s\\t%%s' %% (st[0], st[1]))\n"
             "    sys.exit(0)\n"
-            "want = {'normal': '--pgo-profile', 'profiling': '--pgo' if st[1] != '0' else '--no-pgo'}.get(st[0], '?')\n"
+            "want = {'normal': '--pgo-profile', 'profiling': '--pgo' if st[1] != '0' else '--no-pgo', 'fast': '--pgo-profile'}.get(st[0], '?')\n"
             "print('[1/1] build ' + ' '.join(sys.argv[1:]), flush=True)\n"
             "sys.exit(0 if want in sys.argv and %r != 'pgo fail' else 1)\n" % name)
         return ph, lambda: []

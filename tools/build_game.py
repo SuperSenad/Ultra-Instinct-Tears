@@ -35,7 +35,7 @@ TARGETS = {'probe_cpu': ['src/probe/probe_cpu.c'],
                     'src/host/audio_reverb.c', 'src/host/opus_codec.c', 'src/host/movie_host.c', 'src/host/hid_feedback.c',
                     'src/host/shared_font.c',
                     'src/host/window_sdl.c', 'src/vk/vk.c', 'src/vk/present.c', 'src/vk/present_fsr.c', 'src/vk/present_color.c', 'src/vk/present_hdr.c', 'src/vk/latency.c', 'src/vk/dlss.c', 'src/host/motion_fusion.c', 'src/host/mouse_direct.c',
-                    'src/host/profiler.c', 'src/host/watch.c', 'src/host/fps_unlock.c', 'src/host/pgo.c',
+                    'src/host/profiler.c', 'src/host/nv_profile.c', 'src/host/watch.c', 'src/host/fps_unlock.c', 'src/host/pgo.c',
                     'src/host/uit_overlay.c', 'src/host/overlay_live.c', 'src/vk/overlay_vk.c',
                     'src/host/uit_bench.c', 'src/host/bench_live.c',   # [UIT 0302] the benchmark
                     'src/host/screenshot.c',   # [UIT 0346] screenshots
@@ -510,6 +510,8 @@ def compile_then_link(run_ninja, lto, retry_jobs, check_objs=None, remake=None, 
         r = plain(target)
         return (r, '') if isinstance(r, int) else r
 
+    failed = 1
+
     def compile_all():
         reset = False
         for again in (False, True):
@@ -522,6 +524,8 @@ def compile_then_link(run_ninja, lto, retry_jobs, check_objs=None, remake=None, 
                 rc, out = run_ninja('objs')
             if rc:
                 print('Compiling failed: the lines above say which file and why.', flush=True)
+                nonlocal failed
+                failed = OWN_SOURCE_FAILED if own_source_failed(out) else 1   # [UIT 0562]
                 return False
             bad = (check_objs(again) if again else check_objs()) if check_objs else []
             if not bad:
@@ -534,7 +538,7 @@ def compile_then_link(run_ninja, lto, retry_jobs, check_objs=None, remake=None, 
                   f'({names}).', flush=True)
         return True
     if not compile_all():
-        return 1
+        return failed
     rc, out = run_ninja(None)
     if rc and remake:
         again = remake(out)
@@ -543,7 +547,7 @@ def compile_then_link(run_ninja, lto, retry_jobs, check_objs=None, remake=None, 
                   f'that was interrupted ({", ".join(pathlib.Path(o).name for o in again[:5])}'
                   f'{", ..." if len(again) > 5 else ""}). Making them again and trying once more...', flush=True)
             if not compile_all():
-                return 1
+                return failed
             rc, out = run_ninja(None)
     if not rc:
         return 0
@@ -559,6 +563,16 @@ def compile_then_link(run_ninja, lto, retry_jobs, check_objs=None, remake=None, 
         return 0
     print('The ThinLTO link failed again.', flush=True)
     return LTO_LINK_FAILED
+
+
+OWN_SOURCE_FAILED = 5   # [UIT 0562] exit code: only the project's own files did not compile (nothing in the game code is wrong)
+
+
+def own_source_failed(out):
+    """[UIT 0562] Every file that did not compile (ninja's "FAILED:" lines) is one of the project's own, not translated game
+    code: translating the game again (tools/setup.py relift_unsplit) would take an hour and end at the same error."""
+    objs = [w for l in out.splitlines() if l.startswith('FAILED:') for w in l.replace('\\', '/').split() if w.endswith('.o')]
+    return bool(objs) and all('build/obj/' in o for o in objs)   # (the game's are in build/game/)
 
 
 GEN_DAMAGED = 4   # [UIT 0432] exit code: translated game files are damaged (tools/setup.py translates them again)

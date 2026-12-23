@@ -167,7 +167,76 @@ static void list_threads(DWORD self) {
     CloseHandle(snap);
 }
 
+// [UIT 0560] TOTK_PROF_TRACE=1 (with the profiler on): every running sample of a Shift+F8 benchmark with its time, thread
+// and call chain, and the time of every present, written to <report>-trace<N>.bin (+ .txt: threads and function names)
+// when the benchmark ends. The reports above add samples up over many frames; this tells what runs in some frames only
+// (work the game does 30 times a second, whatever the frame rate). tools/prof_trace.py reads it.
+enum { TR_DEPTH = 14, TR_RECS = 900000, TR_FRAMES = 1 << 16 };
+typedef struct { uint32_t t_us; uint16_t thread; uint8_t depth, guest; uint64_t pc[TR_DEPTH]; } TraceRec;
+static TraceRec *g_tr;
+static uint32_t *g_tr_frame;
+static volatile LONG g_tr_nf, g_tr_live;
+static unsigned g_tr_n, g_tr_lost;
+static uint64_t g_tr_t0;
+void runtime_profiler_frame(uint64_t now_ns) {   // the game's present call (fps_unlock.c)
+    if (!g_tr_live) return;
+    LONG i = InterlockedIncrement(&g_tr_nf) - 1;
+    if (i < TR_FRAMES && now_ns >= g_tr_t0) g_tr_frame[i] = (uint32_t)((now_ns - g_tr_t0) / 1000);
+}
+// Up the stack from ctx: the return addresses in the executable. Recompiled code does not always keep what the unwinder
+// needs (a frame register in other use at the sampled instruction), so every step is checked against the thread's stack,
+// and trace_add catches a fault that still happens: the chain then ends early.
+static __attribute__((noinline)) void trace_walk(TraceRec *r, CONTEXT *ctx, uint64_t lo, uint64_t hi) {
+    uint64_t pc = ctx->Rip;
+    for (int d = 0; r->depth < TR_DEPTH && d < 64; d++) {
+        DWORD64 base;
+        PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(pc, &base, NULL);
+        uint64_t sp = ctx->Rsp;
+        if (sp < lo || sp + 256 > hi) return;
+        if (fe) {
+            const uint8_t *ui = (const uint8_t *)(uintptr_t)(base + fe->UnwindData);
+            if (!(fe->UnwindData & 1) && (ui[3] & 15)) {   // a frame register: its value must be on this stack too
+                uint64_t v = (&ctx->Rax)[ui[3] & 15];
+                if (v < sp || v + 256 > hi) return;
+            }
+            void *hd; DWORD64 fr;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, pc, fe, ctx, &hd, &fr, NULL);
+        } else { ctx->Rip = *(DWORD64 *)(uintptr_t)sp; ctx->Rsp += 8; }
+        pc = ctx->Rip;
+        if (!pc || ctx->Rsp <= sp) return;
+        if (pc >= exe_lo && pc < exe_hi) r->pc[r->depth++] = pc;
+    }
+}
+static volatile unsigned g_tr_faults;
+static CONTEXT g_tr_back;          // where a fault in trace_walk goes on
+static volatile DWORD g_tr_walker; // the sampler's thread while it is in trace_walk (0: not in it)
+static LONG CALLBACK trace_fault(EXCEPTION_POINTERS *ep) {
+    if (!g_tr_walker || GetCurrentThreadId() != g_tr_walker || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    g_tr_walker = 0;
+    g_tr_faults++;
+    *ep->ContextRecord = g_tr_back;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static __attribute__((noinline)) void trace_add(const CONTEXT *c0, unsigned t, uint32_t t_us) {   // the thread is suspended
+    if (g_tr_n >= TR_RECS) { g_tr_lost++; return; }
+    TraceRec *r = &g_tr[g_tr_n++];
+    r->t_us = t_us; r->thread = (uint16_t)t; r->guest = (uint8_t)is_guest(tids[t]);
+    CONTEXT ctx = *c0;
+    r->pc[0] = ctx.Rip; r->depth = 1;
+    MEMORY_BASIC_INFORMATION mi;
+    if (!VirtualQuery((void *)(uintptr_t)ctx.Rsp, &mi, sizeof mi) || mi.State != MEM_COMMIT) return;
+    uint64_t lo = ctx.Rsp, hi = (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize;
+    static volatile unsigned before;
+    before = g_tr_faults;
+    RtlCaptureContext(&g_tr_back);
+    if (g_tr_faults != before) return;   // came back here from trace_fault
+    g_tr_walker = GetCurrentThreadId();
+    trace_walk(r, &ctx, lo, hi);
+    g_tr_walker = 0;
+}
+
 static void sample_all(void) {
+    uint32_t tr_us = g_tr_live ? (uint32_t)((runtime_now_ns() - g_tr_t0) / 1000) : 0;   // [UIT 0560]
     for (unsigned i = 0; i < nhandles; i++) {
         HANDLE h = handles[i];
         if (SuspendThread(h) == (DWORD)-1) continue;   // exited
@@ -178,6 +247,7 @@ static void sample_all(void) {
             int waiting = (rip >= ntdll_lo && rip < ntdll_hi) || (rip >= win32u_lo && rip < win32u_hi);
             count_sample(t, waiting);
             if (!waiting) add(rip, t);
+            if (!waiting && g_tr_live) trace_add(&ctx, t, tr_us);   // [UIT 0560]
             uint64_t callee = 0;   // [UIT 0521] the DLL function running (its start), for the call-site pairs
             // outside the game executable (a DLL: the GPU driver, the C runtime; or a wait in the kernel): the game
             // executable's functions on the stack, by unwinding - the first (VIA) and, for waits, the fourth (WAIT4:
@@ -661,8 +731,49 @@ static void bench_path(unsigned k, char *out, size_t n) {
     size_t stem = dot && dot > (sl ? sl : out_path) ? (size_t)(dot - out_path) : strlen(out_path);
     snprintf(out, n, "%.*s-bench%u%s", (int)stem, out_path, k, out_path + stem);
 }
+// [UIT 0560] <report>-trace<N>.bin: "UITTRC1\0", u32 records, frames, depth, lost; the frames' times (us); the records.
+// .txt: "T <index> <tid> <guest> <label>" a thread, "P <address> <function start> <name>" a sampled address.
+static int by_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static void trace_write(unsigned k) {
+    if (!g_tr_live) return;
+    InterlockedExchange(&g_tr_live, 0);
+    uint32_t nf = g_tr_nf < TR_FRAMES ? (uint32_t)g_tr_nf : TR_FRAMES, h[4] = {g_tr_n, nf, TR_DEPTH, g_tr_lost};
+    char path[640];
+    CreateDirectoryA("diag", NULL);
+    snprintf(path, sizeof path, "diag/profile-trace%u.bin", k);
+    FILE *f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "[prof] cannot write %s\n", path); return; }
+    fwrite("UITTRC1", 1, 8, f); fwrite(h, 4, 4, f); fwrite(g_tr_frame, 4, nf, f); fwrite(g_tr, sizeof *g_tr, g_tr_n, f);
+    fclose(f);
+    size_t n = 0, m = 0;
+    uint64_t *u = malloc(((size_t)g_tr_n * TR_DEPTH + 1) * sizeof *u);
+    if (!u) return;
+    for (unsigned i = 0; i < g_tr_n; i++) for (int d = 0; d < g_tr[i].depth; d++) u[n++] = g_tr[i].pc[d];
+    qsort(u, n, sizeof *u, by_u64);
+    for (size_t i = 0; i < n; i++) if (!m || u[m - 1] != u[i]) u[m++] = u[i];
+    snprintf(path, sizeof path, "diag/profile-trace%u.txt", k);
+    f = fopen(path, "w");
+    if (!f) { free(u); return; }
+    HANDLE proc = GetCurrentProcess();
+    sym_init(proc);
+    for (unsigned t = 0; t < nthreads; t++) {
+        char label[96];
+        thread_label(tids[t], label, sizeof label);
+        fprintf(f, "T %u %lu %d %s\n", t, tids[t], is_guest(tids[t]), label);
+    }
+    for (size_t i = 0; i < m; i++) {
+        char name[240];
+        uint64_t fn = describe(proc, u[i], name, sizeof name);
+        fprintf(f, "P %llx %llx %s\n", (unsigned long long)u[i], (unsigned long long)fn, name);
+    }
+    fclose(f);
+    free(u);
+    fprintf(stderr, "[prof] [UIT 0560] trace of the benchmark: %u samples (%u lost, %u chains cut short), %u frames, %zu addresses: diag/profile-trace%u.bin\n",
+            g_tr_n, g_tr_lost, g_tr_faults, nf, m, k);
+}
 static void bench_report(uint64_t now, int cut) {
     g_bench_on = 0;
+    trace_write(bench_n + 1);   // [UIT 0560]
     char path[600];
     bench_path(++bench_n, path, sizeof path);
     double sec = (now - bench_t0) / 1e9;
@@ -680,6 +791,7 @@ static void bench_track(uint64_t now) {
         memset(g_bench.thread_wait, 0, sizeof g_bench.thread_wait);
         bench_t0 = now;
         g_bench_on = 1;
+        if (g_tr) { g_tr_n = g_tr_lost = 0; g_tr_nf = 0; g_tr_t0 = now; InterlockedExchange(&g_tr_live, 1); }   // [UIT 0560]
         fprintf(stderr, "[prof] [benchmark window] %u: sampling the benchmark on its own too\n", bench_n + 1);
     } else if (!b && g_bench_on) bench_report(now, 0);
 }
@@ -760,6 +872,14 @@ void runtime_profiler_start(void) {
     g_bench.table = calloc(TABLE, sizeof *g_bench.table);   // [UIT 0521]
     g_all.pairs = calloc(PAIRS, sizeof *g_all.pairs);
     g_bench.pairs = calloc(PAIRS, sizeof *g_bench.pairs);
+    const char *tr = getenv("TOTK_PROF_TRACE");   // [UIT 0560]
+    if (tr && *tr == '1') {
+        g_tr = malloc(TR_RECS * sizeof *g_tr);
+        g_tr_frame = malloc(TR_FRAMES * sizeof *g_tr_frame);
+        if (!g_tr || !g_tr_frame) { free(g_tr); g_tr = NULL; }
+        else AddVectoredExceptionHandler(1, trace_fault);
+        fprintf(stderr, "[prof] [UIT 0560] each benchmark's samples are also written with their times (TOTK_PROF_TRACE)%s\n", g_tr ? "" : ": no memory, off");
+    }
     if (!g_all.table || !g_bench.table || !g_all.pairs || !g_bench.pairs) runtime_fail("profiler table");
     for (unsigned k = 1; k <= 32; k++) {   // [UIT 0521] an earlier run's benchmark reports never look like this run's
         char bp[600];

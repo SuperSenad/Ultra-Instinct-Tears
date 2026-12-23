@@ -336,7 +336,8 @@ static uwlog g_wl;
 static _Thread_local uwl_view t_wv;
 static uint64_t g_wl_said, g_wl_over_said;
 // [UIT 0336] CPU reads of uniform memory: all, changed by a logged GPU write, under a GPU write not kept (from several threads)
-static _Atomic uint64_t g_wl_reads, g_wl_rd_all, g_wl_rd_over;
+static _Atomic uint64_t g_wl_reads, g_wl_rd_over;
+static vkb_cnt g_wl_rd_all;   // [UIT 0546] per recording thread: several a draw
 static int gpuview_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -547,7 +548,7 @@ void vkb_ucap_read(uint64_t addr, void *out, size_t n) {   // CPU reads of unifo
     ucap_base(addr, out, n);
     // [UIT 0335] with the GPU's writes before this position laid over (the copy and game memory hold neither)
     if (!gpuview_on()) return;
-    atomic_fetch_add_explicit(&g_wl_rd_all, 1, memory_order_relaxed);
+    vkb_cnt_add(g_wl_rd_all, 1);
     if (uwl_over_hit(&g_wl, vkb_seq(), addr, n)) {
         static _Atomic int said;
         atomic_fetch_add_explicit(&g_wl_rd_over, 1, memory_order_relaxed);
@@ -583,7 +584,7 @@ void vkb_ucap_note_copy(uint64_t src, uint64_t dst, uint64_t n) {
 }
 void vkb_ucap_gpuview_stats(uint64_t s[VKB_GV_N]) {   // [UIT 0336] totals since the start (vkb.h)
     s[0] = g_wl.logged; s[1] = g_wl.logged_bytes; s[2] = g_wl.over; s[3] = g_wl.over_bytes;
-    s[4] = atomic_load(&g_wl_rd_all); s[5] = atomic_load(&g_wl_reads); s[6] = atomic_load(&g_wl_rd_over);
+    s[4] = vkb_cnt_sum(g_wl_rd_all); s[5] = atomic_load(&g_wl_reads); s[6] = atomic_load(&g_wl_rd_over);
 }
 void vkb_ucap_drop(uint64_t addr, uint64_t len) {   // a GPU write to [addr, addr+len): copies it overlaps are dropped
     if (vkb_mt_recording()) return;   // the walk of the submission dropped it already (vkb_mt.c)

@@ -30,14 +30,19 @@ __attribute__((noinline)) void uit_ap_yield(void) {
     sched_yield();
 }
 
+extern const char __start_uit_ap_work[], __stop_uit_ap_work[];
 static void on_sig(int s, siginfo_t *i, void *uc_) {
     (void)s; (void)i;
     ucontext_t *uc = uc_;
-    t_rip = uc->uc_mcontext.gregs[REG_RIP];
+    uintptr_t rip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    // [UIT 0543] a second signal inside the stub overwrote t_rip before the stub had read it: on a busy PC the test failed
+    if (rip < (uintptr_t)__start_uit_ap_work || rip >= (uintptr_t)__stop_uit_ap_work) return;
+    t_rip = rip;
     uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)uit_ap_stub;
 }
 
-__attribute__((noinline)) static double work(uint64_t n, uint64_t *ih) {
+// in a section of its own: preempt_win.c only sends a thread to the stub when it was inside the lifted code (ap_ranges.h)
+__attribute__((noinline, section("uit_ap_work"))) static double work(uint64_t n, uint64_t *ih) {
     double d = 0.5, e = 1.25; float f = 3.f; uint64_t h = 1469598103934665603ull, g = 7;
     __m256d v = _mm256_set1_pd(1.0);
     for (uint64_t k = 0; k < n; k++) {

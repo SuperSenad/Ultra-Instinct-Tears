@@ -647,6 +647,13 @@ void runtime_sched_log(unsigned long long frame) {
                 frame, (unsigned long long)(sk - psk), (unsigned long long)(df - pdf));
             psk = sk; pdf = df;
         }
+        if (tw_spin_limit()) {   // [UIT 0556]
+            static uint64_t pn, ph, pns;
+            uint64_t n = __atomic_load_n(&tw_n_spin, __ATOMIC_RELAXED), h = __atomic_load_n(&tw_n_spin_hit, __ATOMIC_RELAXED), ns = __atomic_load_n(&tw_n_spin_ns, __ATOMIC_RELAXED);
+            LOG("[sched] through frame %llu: [UIT 0556] looks before sleeping: %.1f a frame, %.1f of them saw the signal, %.3f ms of CPU time a frame (TOTK_WAIT_SPIN_US=%d)",
+                frame, (double)(n - pn) / 300, (double)(h - ph) / 300, (double)(ns - pns) / 300e6, tw_spin_limit());
+            pn = n; ph = h; pns = ns;
+        }
     }
     {
         uint64_t yf = __atomic_load_n(&g_yield_fast, __ATOMIC_RELAXED);

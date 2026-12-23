@@ -18,6 +18,7 @@ extern _Atomic int g_uit_ft_users;           // readers (graph, benchmark): 0 = 
 extern _Atomic uint64_t g_uit_ft_head;       // frames recorded so far; the newest is at (head - 1) % UIT_FT_RING
 extern float g_uit_ft_ring[UIT_FT_RING];
 extern _Atomic uint64_t g_uit_bg_period_ns;  // [UIT 0303] 0: no cap (the window has the focus, or the cap is Off)
+extern _Atomic uint64_t g_uit_bg_frames;     // [UIT 0543] frames shown while that cap was on, so far (game thread)
 
 // [UIT 0498] The GPU busy time of each frame (overlapping submissions counted once, the timing line's "GPU busy"), added
 // up while a benchmark runs so its report can say how much of the frame the graphics card was working (microseconds).

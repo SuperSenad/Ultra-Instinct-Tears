@@ -7,9 +7,9 @@ at -O1, -O2 and -Os and linked at a fixed address. For every computed `br`:
   * the symbolic result must cover every target seen (a missing target would crash the game at "no function at")
     and lie in the function; it is compared with the emulation-based resolver;
   * the share it resolves is reported, with how many neither resolves (those stay all-labels / -O0).
-Needs clang and ld.lld with the AArch64 target (CLANG_BIN, default the builder's LLVM).
+Needs clang and ld.lld with the AArch64 target (CLANG_BIN, default the clang on PATH).
     python3 tools/tests/test_jt_symbolic.py"""
-import collections, os, pathlib, random, subprocess, sys, tempfile, types
+import collections, os, pathlib, random, shutil, subprocess, sys, tempfile, types
 HERE = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HERE / 'tools' / 'lifter'))
 os.environ['TOTK_LIFT_JT_SYMBOLIC'] = '1'
@@ -17,7 +17,7 @@ import gen  # noqa: E402
 from a64emu import Emu, Stop  # noqa: E402
 from lifter import Lifter, bits  # noqa: E402
 
-BIN = pathlib.Path(os.environ.get('CLANG_BIN', '/workspace/totk/builder/LLVM-23.1.3-Linux-X64/bin'))
+BIN = pathlib.Path(os.environ.get('CLANG_BIN') or os.path.dirname(os.path.realpath(shutil.which('clang') or 'clang')))
 BASE = 0x8000100000
 fails = 0
 def check(c, w):

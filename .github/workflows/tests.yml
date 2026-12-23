@@ -1,0 +1,47 @@
+# Runs the tests of tools/tests on every push and pull request (tools/run_tests.py). No game files are needed.
+name: Tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  box-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tools and libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld llvm libclang-rt-18-dev ninja-build glslang-tools spirv-tools libzstd-dev libvulkan-dev
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q lz4 capstone zstandard jsonschema
+
+      - name: SDL3 (kept between runs)
+        id: sdl
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl3
+          key: sdl3-release-3.4.x-ubuntu-24.04
+
+      - name: Build SDL3
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 -b release-3.4.x https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl"
+          cmake -S "$RUNNER_TEMP/sdl" -B "$RUNNER_TEMP/sdl-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/sdl3" -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          ninja -C "$RUNNER_TEMP/sdl-build" install
+
+      - name: Tests
+        run: UIT_SDL3="$HOME/sdl3" "$RUNNER_TEMP/venv/bin/python" tools/run_tests.py --timeout 1200

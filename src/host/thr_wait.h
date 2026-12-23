@@ -29,7 +29,7 @@
 #ifndef TW_RELOCK
 #define TW_RELOCK(m) pthread_mutex_lock(m)
 #endif
-typedef struct { pthread_cond_t cv; uint32_t seq, waiters; } thr_wait_t;   // waiters: [UIT 0361] threads inside tw_wait
+typedef struct { pthread_cond_t cv; uint32_t seq, waiters, miss; } thr_wait_t;   // waiters: [UIT 0361] threads inside tw_wait; miss: [UIT 0556] (below)
 
 // [UIT 0361] TOTK_SCHED_DEFER_WAKE (with TOTK_WAIT_ON_ADDRESS=1; [UIT 0366] default on, =0 off): fewer trips through the lock and the
 // kernel per wake-up. (1) A signal still changes the counter with the lock held, but the wake-up call is made once the
@@ -71,7 +71,7 @@ static inline int tw_defer_on(void) {   // read once, like tw_mode
     }
     return m;
 }
-static inline void tw_init(thr_wait_t *w) { pthread_cond_init(&w->cv, NULL); w->seq = 0; w->waiters = 0; }
+static inline void tw_init(thr_wait_t *w) { pthread_cond_init(&w->cv, NULL); w->seq = 0; w->waiters = 0; w->miss = 0; }
 static inline void tw_destroy(thr_wait_t *w) { pthread_cond_destroy(&w->cv); }
 
 static inline void tw_wake_addr(uint32_t *a) {
@@ -100,6 +100,53 @@ static inline void tw_signal(thr_wait_t *w) {   // with the lock held
     tw_wake_addr(&w->seq);
 }
 
+// [UIT 0556] TOTK_WAIT_SPIN_US=N (0: off, as before): before it sleeps, a waiting thread checks its counter for up to N
+// microseconds. The game splits a frame's work into jobs that threads hand to each other, up to eight hand-overs in a
+// row in Lookout Landing, and each one paid Windows' wake-up of a sleeping thread. Only the look changes: the counter
+// was read with the lock held, so a signal is seen by the check or by WaitOnAddress, whichever comes first, and the
+// thread already gave its virtual core back. A thread whose last TW_SPIN_MISS looks all ran out sleeps at once and
+// tries again every 16th wait; at most TW_SPIN_MAX threads look at the same time, so the CPUs are left to others.
+enum { TW_SPIN_MISS = 4, TW_SPIN_MAX = 2 };
+static int tw_spin_us = -1;
+static uint32_t tw_spinning;
+static uint64_t tw_n_spin, tw_n_spin_hit, tw_n_spin_ns;   // statistics: looks, of those that saw the signal, time spent
+static inline uint64_t tw_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+static inline int tw_spin_limit(void) {
+    int v = __atomic_load_n(&tw_spin_us, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("TOTK_WAIT_SPIN_US");
+        v = e && *e ? atoi(e) : 0;
+        if (v < 0) v = 0;
+        if (v > 200) v = 200;
+        __atomic_store_n(&tw_spin_us, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+static inline int tw_spin(thr_wait_t *w, uint32_t seen, int64_t left_ns) {   // without the lock; 1: signalled
+    int us = tw_spin_limit();
+    if (!us) return 0;
+    uint32_t miss = __atomic_load_n(&w->miss, __ATOMIC_RELAXED);
+    if (miss >= TW_SPIN_MISS && (miss & 15)) { __atomic_store_n(&w->miss, miss + 1, __ATOMIC_RELAXED); return 0; }
+    if (__atomic_add_fetch(&tw_spinning, 1, __ATOMIC_RELAXED) > TW_SPIN_MAX) { __atomic_sub_fetch(&tw_spinning, 1, __ATOMIC_RELAXED); return 0; }
+    uint64_t t0 = tw_now(), t = t0, lim = (uint64_t)us * 1000;
+    if (left_ns >= 0 && (uint64_t)left_ns < lim) lim = (uint64_t)left_ns;
+    int hit = 0;
+    while (!(hit = __atomic_load_n(&w->seq, __ATOMIC_ACQUIRE) != seen) && (t = tw_now()) - t0 < lim)
+        for (int k = 0; k < 4; k++) {
+#if defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#elif defined(__aarch64__)
+            __asm__ volatile("yield");
+#endif
+        }
+    __atomic_sub_fetch(&tw_spinning, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&w->miss, hit ? 0 : miss + 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&tw_n_spin, 1, __ATOMIC_RELAXED);
+    if (hit) __atomic_add_fetch(&tw_n_spin_hit, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&tw_n_spin_ns, t - t0, __ATOMIC_RELAXED);
+    return hit;
+}
+
 // With m held; returns with m held. dl: a CLOCK_REALTIME deadline (as pthread_cond_timedwait), or NULL for none.
 // Returns 0 or ETIMEDOUT (either may also be an early return: the caller looks again, as with a condition variable).
 static inline int tw_wait(thr_wait_t *w, pthread_mutex_t *m, const struct timespec *dl) {
@@ -117,6 +164,7 @@ static inline int tw_wait(thr_wait_t *w, pthread_mutex_t *m, const struct timesp
     if (dw) tw_flush();   // [UIT 0361] this thread's own signals, before it sleeps
     __atomic_add_fetch(&tw_n_wait, 1, __ATOMIC_RELAXED);
     int rc = 0;
+    if (tw_spin(w, seen, left_ns)) goto woken;   // [UIT 0556]
 #ifdef _WIN32
     DWORD ms = INFINITE;
     if (dl) { int64_t v = (left_ns + 999999) / 1000000; ms = v >= (int64_t)INFINITE ? INFINITE - 1 : (DWORD)v; }
@@ -131,6 +179,7 @@ static inline int tw_wait(thr_wait_t *w, pthread_mutex_t *m, const struct timesp
         if (now.tv_sec < dl->tv_sec || (now.tv_sec == dl->tv_sec && now.tv_nsec < dl->tv_nsec)) rc = 0;
     }
     if (rc == ETIMEDOUT) __atomic_add_fetch(&tw_n_timeout, 1, __ATOMIC_RELAXED);
+woken:
     if (dw) __atomic_sub_fetch(&w->waiters, 1, __ATOMIC_SEQ_CST);
     TW_RELOCK(m);
     return rc;

@@ -160,6 +160,7 @@ static const char *default_exefs(void) {
 #define NVC_SEP "/"
 #endif
 #define NVC_SIZE "10737418240"
+void nv_present_apply(void);   // nv_profile.c
 static void nv_shader_cache(void) {
     const char *e = getenv("TOTK_NV_SHADER_CACHE");
     if (e && e[0] == '0' && !e[1]) {
@@ -209,6 +210,7 @@ int main(int argc, char **argv) {
     apply_default_env();   // [UIT 0511] after the settings file: what it lacks gets the launcher's default
     plat_log_settings();   // [UIT 0362] the settings file's TOTK_LOG_UNBUFFERED
     nv_shader_cache();   // [UIT 0471] before anything loads the Vulkan driver (window_init)
+    nv_present_apply();   // [UIT 0567] TOTK_NV_PRESENT, likewise
     plat_crash_handler_install();
     if (!g_window) {
 #ifdef _WIN32

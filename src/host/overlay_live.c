@@ -76,7 +76,7 @@ void runtime_amiibo_log(const char *fmt, ...);   // nfp.c [UIT 0180]: the log an
 static int is_fullscreen(void) { return (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0; }
 
 // ---------------------------------------------------------------- the settings hooks
-static const int kFps[3] = {30, 60, 120};
+static const int kFps[6] = {30, 60, 90, 120, 144, 165};   // [UIT 0550] the choices of TOTK_FPS (launcher/settings.ini)
 static const int kMaxIv[4] = {2, 1, 3, 0};   // TOTK_MAX_INTERVAL choices "-", 1, 3, 0 (hle_nvn.c: 2 = half rate)
 static const int kBgFps[4] = {0, 15, 30, 60};   // [UIT 0303] TOTK_BG_FPS choices 0, 15, "-" (30), 60
 
@@ -124,7 +124,7 @@ static double hk_get(int id) {
     case OV_PRESENT: return vkp_present_mode_choice();
     case OV_TRIPLE: return vkp_triple_buffer_choice();
     case OV_FPS:
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 6; i++)
             if (kFps[i] == totk_fps_target()) return i;
         return -1;
     case OV_HOLD: return nvn_interval_hold();
@@ -189,7 +189,7 @@ static void hk_set(int id, double v) {
     }
     case OV_PRESENT: vkp_set_present_mode(i); break;
     case OV_TRIPLE: vkp_set_triple_buffer(i); break;
-    case OV_FPS: if (i >= 0 && i < 3 && totk_fps_retarget(kFps[i])) nvn_fps_retarget(kFps[i]); break;
+    case OV_FPS: if (i >= 0 && i < 6 && totk_fps_retarget(kFps[i])) nvn_fps_retarget(kFps[i]); break;
     case OV_HOLD: nvn_set_interval_hold(i); break;
     case OV_MAXIV: if (i >= 0 && i < 4) nvn_set_max_interval(kMaxIv[i]); break;
     case OV_BGFPS: if (i >= 0 && i < 4) uit_bg_set_fps(kBgFps[i]); break;
@@ -234,8 +234,8 @@ static const char *hk_why(int id) {
     case OV_DLSS_SHARP: return dlss_active() ? NULL : "Applies with NVIDIA DLSS on";
     case OV_FOV: return uit_fov_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     case OV_WINSIZE: return is_fullscreen() ? "Leave fullscreen to change the window size" : NULL;
-    case OV_FPS: return totk_fps_start() > 30 ? NULL : "This run started at 30 FPS: pick 60 or 120 in the launcher (Performance > Frame rate)";
-    case OV_HOLD: case OV_MAXIV: return totk_fps_start() > 30 ? NULL : "Applies at 60 or 120 FPS";
+    case OV_FPS: return totk_fps_start() > 30 ? NULL : "This run started at 30 FPS: pick 60 or more in the launcher (Performance > Frame rate)";
+    case OV_HOLD: case OV_MAXIV: return totk_fps_start() > 30 ? NULL : "Applies above 30 FPS";
     case OV_TEXBUD: case OV_TEXGRACE: return vkb_tex_live(&b, &g) ? NULL : "Texture streaming was off at start (Performance > Textures > Texture streaming)";
     case OV_RUMBLE: runtime_hid_feedback_on("rumble", &started);
         return started ? NULL : "Off when the game started: turn it on in the launcher (Game > Controller)";

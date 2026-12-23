@@ -133,6 +133,23 @@ check('lto-failed' in st and st.get('lto-failed-checked') and st['speed']['lto']
 check('ThinLTO link failed' in res, 'step_compile: the result line says so plainly')
 sp, notes = R(st, {}); check(sp['lto'] == 'off' and notes, 'next run: stays on the normal link, with a note')
 
+# [UIT 0551] a profile recorded with other code is said to be so
+with tempfile.TemporaryDirectory() as d:
+    h = pathlib.Path(d); (h / 'src').mkdir(); (h / 'src/a.c').write_text('a'); (h / 'src/b.c').write_text('b')
+    (h / 'build/pgo').mkdir(parents=True); (h / 'build/pgo/uit.profdata').write_text('x')
+    st = {'lift': 'L', 'speed': {'pgo': 'use'}, 'pgo-profile': 'build/pgo/uit.profdata'}
+    check(setup.pgo_outdated({}, h) == '', '[0551] no profile: nothing to say')
+    check('older version' in setup.pgo_outdated(st, h), '[0551] a profile from before 0551, other code')
+    check(setup.pgo_outdated({**st, 'pgo-gen-key': setup.pgo_code_key(st, h)}, h) == '', '[0551] ... and the same code')
+    st['pgo-src'] = {'lift': 'L', 'files': setup.pgo_file_hashes(h)}
+    check(setup.pgo_outdated(st, h) == '' and 'Nothing to do' in setup.pgo_guide(st, h), '[0551] same code: nothing to do')
+    (h / 'src/b.c').write_text('B')
+    check(setup.pgo_outdated(st, h).startswith('1 source file changed'), '[0551] one file changed')
+    check('but 1 source file changed' in setup.pgo_guide(st, h) and 'Nothing to do' not in setup.pgo_guide(st, h), '[0551] the guide says so')
+    (h / 'src/c.h').write_text('c'); (h / 'src/a.c').unlink()
+    check(setup.pgo_outdated(st, h).startswith('3 source files changed'), '[0551] changed, new and removed files count')
+    check('converted again' in setup.pgo_outdated({**st, 'lift': 'M'}, h), '[0551] the game code converted again')
+
 # --pgo-guide
 with tempfile.TemporaryDirectory() as d:
     h = pathlib.Path(d)

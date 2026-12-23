@@ -15,6 +15,7 @@
 #include "../vk/present.h"
 #include "../vk/vk.h"
 #include "uit_display.h"
+#include "uit_gpu_others.h"   // [UIT 0561]
 #include "version.h"   // build/: ULTRS_VERSION, ULTRS_COMMIT
 
 #ifdef _WIN32
@@ -108,8 +109,13 @@ static int SDLCALL writer(void *arg) {
     SDL_CreateDirectory(dir);
     int ok = 1;
     int n = uit_bench_report(NULL, 0, &st, &in);
-    char *t = (char *)SDL_malloc((size_t)n + 1);
+    static char others[4096];   // [UIT 0561] (one writer at a time)
+    go_finish(others, sizeof others);
+    char *t = (char *)SDL_malloc((size_t)n + 1 + sizeof others);
     uit_bench_report(t, (size_t)n + 1, &st, &in);
+    memcpy(t + n, others, strlen(others) + 1);
+    n += (int)strlen(others);
+    if (others[0]) fprintf(stderr, "[bench] [UIT 0561]%s", others);
     snprintf(path, sizeof path, "%s" SEP "%s.txt", dir, j->name);
     ok &= write_file(path, t, (size_t)n);
     SDL_free(t);
@@ -157,7 +163,9 @@ static void live_state(Job *j) {
     uint64_t bn = atomic_load_explicit(&g_uit_gpu_busy_n, memory_order_relaxed);
     double busy = bn ? atomic_load_explicit(&g_uit_gpu_busy_us, memory_order_relaxed) / 1000.0 / (double)bn : -1;
     char gb[96];
-    if (busy >= 0) snprintf(gb, sizeof gb, "%.2f ms a frame (%llu frames)", busy, (unsigned long long)bn);
+    int vkb_parts_time(void);   // [UIT 0544]
+    if (busy >= 0) snprintf(gb, sizeof gb, "%.2f ms a frame (%llu frames)%s", busy, (unsigned long long)bn,
+                            vkb_parts_time() ? ", without its waits" : ", its waits for the CPU included");
     else snprintf(gb, sizeof gb, "not measured");
     int mtl_frame_ahead_on(void);
     const char *bm = getenv("TOTK_VK_BARRIER_MERGE"), *sa = getenv("TOTK_SHADER_ASYNC");
@@ -247,6 +255,7 @@ int uit_bench_toggle(void) {
     running = 1;
     res_until = 0;
     fprintf(stderr, "[bench] started: %d s\n", seconds);
+    go_start();   // [UIT 0561]
     rt_dispatch_stats(disp0);   // [UIT 0528]
     warm_at_start = warm_note_on() && vkb_shader_warm_left(&warm_left0, &warm_total0);   // [UIT 0384]
     if (warm_at_start)
@@ -265,6 +274,11 @@ void uit_bench_poll(uint64_t now) {
             res_until = now + 10000;
         }
         SDL_UnlockMutex(mx);
+    }
+    {   // [UIT 0564] TOTK_BENCH_AT=<s>: a benchmark by itself that long after the start, once the window is in front
+        static int64_t at = -1;
+        if (at < 0) { const char *e = SDL_getenv("TOTK_BENCH_AT"); at = e ? (int64_t)atoi(e) * 1000 : 0; }
+        if (at > 0 && now >= (uint64_t)at && !running && !saving && !uit_bg_away()) { at = 0; uit_bench_toggle(); }
     }
     if (!running) return;
     if (uit_bg_away()) background = 1;

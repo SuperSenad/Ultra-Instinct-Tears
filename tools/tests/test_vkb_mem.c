@@ -27,6 +27,12 @@ static int release(int cap, unsigned long long now) {   // vkb_tex_release: one 
 }
 
 int main(void) {
+    {   // [UIT 0566] compressed textures may share although they carry the attachment usage; real targets may not
+        const uint32_t samp = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, col = samp | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        CHECK(vkb_mem_shared_tex(samp, 0, 0, 1) && vkb_mem_shared_tex(samp, 1, 0, 0) && vkb_mem_shared_tex(col, 1, 0, 1));
+        CHECK(!vkb_mem_shared_tex(col, 1, 0, 0) && !vkb_mem_shared_tex(col, 0, 0, 1) && vkb_mem_shared_tex(col, 0, 1, 1));
+        CHECK(!vkb_mem_shared_tex(col | VK_IMAGE_USAGE_STORAGE_BIT, 1, 0, 1) && !vkb_mem_shared_tex(samp | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, 0, 1));
+    }
     const unsigned long long G = 1ull << 30;
     CHECK(vkb_mem_room(0, 8 * G, 512ull << 20));
     CHECK(vkb_mem_room(6 * G, 8 * G, 512ull << 20));            // 6.5 of 8 GiB: 81%

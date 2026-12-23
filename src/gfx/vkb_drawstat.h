@@ -3,6 +3,8 @@
 // in one frame, at the same instant as the lighting changes, and never returns; Test A's log shows the game issuing ~530
 // fewer draws a frame from that moment on. These lines show whether the port dropped them (a reason counter rises) or
 // the game stopped issuing them, and which shaders (vertex / fragment key prefixes) the vanished draws used.
+// [UIT 0546] each recording thread counts in a column of its own (`who`): one shared counter per pair was a locked write
+// per draw to a cache line the other recording threads were writing too.
 // Plain C, no Vulkan: recording threads count (atomics), the translation thread reads (box test: tools/tests/test_drawstat.c).
 #pragma once
 #include <stdint.h>
@@ -26,9 +28,10 @@ static const char *const ds_names[DS_N] = {"no program", "shader refused", "topo
 
 #define DS_SLOTS 4096u
 #define DS_NAME 13
+#define DS_WHO 8   // VKB_MAXREC (vkb_lock.h)
 typedef struct {
     uint64_t key[DS_SLOTS];          // 0: free; else the pair's hash (vertex, fragment shader)
-    uint64_t n[DS_SLOTS];            // draws recorded with that pair
+    uint64_t n[DS_WHO][DS_SLOTS];    // draws recorded with that pair, by recording thread
     int ready[DS_SLOTS];             // names written
     char vs[DS_SLOTS][DS_NAME], fs[DS_SLOTS][DS_NAME];
     uint64_t full;                   // draws not counted: table full
@@ -49,8 +52,8 @@ static inline void ds_name(char *d, const char *s) {
     if (!s) { memcpy(d, "-", 2); return; }
     d[i] = 0;
 }
-// A recorded draw with this pair (any thread).
-static inline void ds_hit(ds_table *t, const void *vs, const void *fs, const char *vs_key, const char *fs_key) {
+// A recorded draw with this pair; who: the recording thread (0..DS_WHO-1, each used by one thread at a time).
+static inline void ds_hit(ds_table *t, int who, const void *vs, const void *fs, const char *vs_key, const char *fs_key) {
     uint64_t k = ds_key(vs, fs);
     for (uint32_t i = (uint32_t)(k % DS_SLOTS), probe = 0; probe < 64; probe++, i = (i + 1) % DS_SLOTS) {
         uint64_t cur = __atomic_load_n(&t->key[i], __ATOMIC_ACQUIRE);
@@ -63,7 +66,7 @@ static inline void ds_hit(ds_table *t, const void *vs, const void *fs, const cha
                 cur = k;
             } else cur = zero;
         }
-        if (cur == k) { __atomic_fetch_add(&t->n[i], 1, __ATOMIC_RELAXED); return; }
+        if (cur == k) { uint64_t *n = &t->n[who & (DS_WHO - 1)][i]; __atomic_store_n(n, *n + 1, __ATOMIC_RELAXED); return; }
     }
     __atomic_fetch_add(&t->full, 1, __ATOMIC_RELAXED);
 }
@@ -76,7 +79,8 @@ static inline int ds_window(ds_table *t, double frames, double min, int limit, d
     int changed = 0, gone = 0, born = 0;
     for (uint32_t i = 0; i < DS_SLOTS; i++) {
         if (!__atomic_load_n(&t->key[i], __ATOMIC_ACQUIRE)) continue;
-        uint64_t n = __atomic_load_n(&t->n[i], __ATOMIC_RELAXED);
+        uint64_t n = 0;
+        for (int w = 0; w < DS_WHO; w++) n += __atomic_load_n(&t->n[w][i], __ATOMIC_RELAXED);
         double now = frames > 0 ? (double)(n - t->seen[i]) / frames : 0, before = t->rate[i];
         int ready = __atomic_load_n(&t->ready[i], __ATOMIC_ACQUIRE);
         if (t->windows > 0 && ready) {

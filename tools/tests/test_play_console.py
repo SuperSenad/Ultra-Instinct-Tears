@@ -29,7 +29,7 @@ def pe_subsystem(exe):
 
 bg = (ROOT / 'tools/build_game.py').read_text()
 check("GUI_SUBSYSTEM = '-Wl,--subsystem,windows'" in bg, 'build_game.py: GUI_SUBSYSTEM is -Wl,--subsystem,windows')
-check(re.search(r"rule link',\n\s+f'  command = .*\$subsystem'", bg) is not None, 'build_game.py: the link rule takes $subsystem')
+check(re.search(r"rule link',\n(?:\s+f?'[^\n]*'\n)*\s+f'[^\n]*\$subsystem',\n", bg) is not None, 'build_game.py: the link rule takes $subsystem')
 check(re.search(r"if a\.target == 'ultratears':.*\n\s+lines\.append\(f'  subsystem = \{GUI_SUBSYSTEM\}'\)", bg) is not None,
       'build_game.py: only the game (--target ultratears) is a GUI program; probes and tests stay console programs')
 check('--subsystem' not in bg.split('LIBS = ', 1)[1].split('\n\n', 1)[0].split('GUI_SUBSYSTEM')[0],

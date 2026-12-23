@@ -20,11 +20,13 @@
 #include "nvn/nvn_dirty.h"
 #include "nvn/nvn_obj.h"
 #include "../vk/present.h"
+#include "../vk/latency.h"   // [UIT 0547]
 #include "vkb_hdr.h"   // [UIT 0492]
 #include "../vk/present_hdr.h"
 #include "vkb.h"
 #include "vkb_imgwb.h"
 #include "vkb_pool_tcache.h"
+#include "vkb_pool_l2.h"   // [UIT 0557]
 #include "vkb_wb3.h"
 #include "vkb_shadow_gap.h"
 #include "vkb_shader.h"
@@ -1325,7 +1327,53 @@ static int plast_mode(void) {
     }
     return g_plast;
 }
+// [UIT 0557] the larger table behind it (vkb_pool_l2.h). Modes: 0 off, 1 on, 2 check (answers compared with the pool table)
+static __thread pl2_t *t_pl2;
+static __thread vkb_bcnt_local t_pl2_hits, t_pl2_ends, t_pl2_endlk;
+static uint64_t g_pl2_hits[PTC_SLOTS], g_pl2_ends[PTC_SLOTS], g_pl2_endlk[PTC_SLOTS], g_pl2_bad;
+static int pl2_mode(void) {
+    static _Atomic int v = -1;
+    int m = atomic_load_explicit(&v, memory_order_relaxed);
+    if (m >= 0) return m;
+    const char *e = getenv("TOTK_VK_POOL_L2");
+    m = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' ? 2 : 1;
+    int was = -1;
+    if (atomic_compare_exchange_strong(&v, &was, m))
+        VLOG("[UIT 0557] memory pools remembered per thread: %s (TOTK_VK_POOL_L2)", m == 2 ? "256, every answer checked" : m ? "256 behind the first 8" : "8, as before");
+    return m;
+}
+static pl2_t *pl2(void) {
+    if (!t_pl2 && !(t_pl2 = calloc(1, sizeof *t_pl2))) die("pool lookup table");
+    return t_pl2;
+}
+static int pl2_w(void) { return t_worker > 0 && t_worker < PTC_SLOTS ? t_worker : 0; }
+static void pl2_bad(const char *what, uint64_t addr) {
+    uint64_t n = __atomic_add_fetch(&g_pl2_bad, 1, __ATOMIC_RELAXED);
+    if (n <= 16) VLOG("[UIT 0557] check: %s for %#llx remembered differently from the pool table", what, (unsigned long long)addr);
+}
+static const pool_ent *pool_find(uintptr_t addr, uint64_t len);
+static const ptc_read *pl2_lookup(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
+    int m = pl2_mode();
+    if (!m || !t_pl2) return NULL;
+    const ptc_read *e = pl2_find(t_pl2, addr, len, sub, gen);
+    if (!e) return NULL;
+    if (m == 2) {   // the pool table may have changed since gen was read: then nothing can be said
+        vkb_rw_read(&g_pool_mu, LK_POOLS);
+        const pool_ent *p = pool_find((uintptr_t)addr, len);
+        int same = atomic_load_explicit(&g_pool_gen, memory_order_acquire) != gen ||
+                   (p && (p->no_shadow ? e->ns && e->sbuf == (void *)p->buf && e->base == p->base : e->copy && p->sh && p->sync_sub == sub && e->base == p->base && e->soff == p->soff && e->sbuf == (void *)p->sbuf));
+        vkb_rw_read_end(&g_pool_mu);
+        if (!same) { pl2_bad("a pool", addr); return NULL; }
+    }
+    vkb_bcnt_add(&t_pl2_hits, &g_pl2_hits[pl2_w()]);
+    return e;
+}
+static const ptc_read *ptc_lookup1(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen);
 static const ptc_read *ptc_lookup(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
+    const ptc_read *e = ptc_lookup1(addr, len, sub, gen);
+    return e ? e : pl2_lookup(addr, len, sub, gen);
+}
+static const ptc_read *ptc_lookup1(uint64_t addr, uint64_t len, uint64_t sub, uint64_t gen) {
     int m = plast_mode(), fast = 0;
     const ptc_read *e = ptc_find_last(&t_ptc, addr, len, sub, gen, m != 0, &fast);
     if (fast) {
@@ -1350,11 +1398,12 @@ static void ptc_flush(void) {   // the end of a chunk: this thread's counts so f
     vkb_bcnt_flush(&t_ptc_hits, ptc_total(1));
     vkb_bcnt_flush(&t_ptc_misses, ptc_total(0));
 }
-static void ptc_note(const pool_ent *p, uint64_t sub, uint64_t gen) {   // g_pool_mu held: p is done for sub
+static void ptc_note(const pool_ent *p, uint64_t addr, uint64_t sub, uint64_t gen) {   // g_pool_mu held: p is done for sub
     int copy = p->sh && !p->no_shadow && p->sync_sub == sub;
     if (!copy && !p->no_shadow) return;
-    ptc_read e = {p->lo, p->hi, sub, gen, p->base, p->soff, (void *)p->sbuf, copy, p->no_shadow};
+    ptc_read e = {p->lo, p->hi, sub, gen, p->base, p->soff, (void *)(copy ? p->sbuf : p->buf), copy, p->no_shadow};   // [UIT 0557] never copied: game memory's own buffer
     ptc_put(&t_ptc, &e);
+    if (pl2_mode()) pl2_put(pl2(), addr, &e);   // [UIT 0557]
 }
 // [UIT 0449] TOTK_VK_FENCE_EARLY: the last chunk of this submission with a GPU write to a pool's copy (vkb_fwait.h
 // fe_pos_word; outside a chunk: unknown), noted for every write, also those the per-thread cache answers (vkb_mt_submit:
@@ -1376,7 +1425,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
         pool_ent *p = pool_find_mut((uintptr_t)addr, len);
         int done = !p || p->no_shadow || p->sync_sub == sub;
         if (p) { __atomic_store_n(&p->used_sub, sub, __ATOMIC_RELAXED); pbc_note(p, sub); }
-        if (fp && p && done) ptc_note(p, sub, gen);
+        if (fp && p && done) ptc_note(p, addr, sub, gen);
         vkb_rw_read_end(&g_pool_mu);
         if (done) return;
     }
@@ -1392,7 +1441,7 @@ void vkb_pool_use(uint64_t addr, uint64_t len, int write) {
         sync_flush();
         if (ok && write) wb_add(p, addr, len);
         if (fp && (ok || p->no_shadow)) {
-            ptc_note(p, sub, gen);
+            ptc_note(p, addr, sub, gen);
             if (ok && write) ptc_wput(&t_ptc, addr, len, sub, gen);
         }
     }
@@ -1404,6 +1453,8 @@ int vkb_pool_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off)
     if (ptc_on()) {
         const ptc_read *e = ptc_lookup(addr, len, g_fence + 1, atomic_load_explicit(&g_pool_gen, memory_order_acquire));   // [UIT 0538]
         if (e && e->copy) { *buf = (VkBuffer)e->sbuf; *off = e->soff + (addr - e->base); ptc_count(1); return 1; }
+        if (e && e->ns && pl2_mode()) { *buf = (VkBuffer)e->sbuf; *off = addr - e->base; fw_gm(FWG_POOL); ptc_count(1); return 1; }   // [UIT 0557]
+        ptc_count(0);   // [UIT 0557] (these takes of the lock were not counted)
     }
     vkb_rw_read(&g_pool_mu, LK_POOLS);
     pool_ent *p = pool_find_mut((uintptr_t)addr, len);
@@ -1420,7 +1471,11 @@ int vkb_pool_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off)
 static pool_ent *pool_find_mut(uintptr_t addr, uint64_t len) { return (pool_ent *)pool_find(addr, len); }
 uint64_t vkb_pool_extent(uint64_t addr) {   // [UIT 0331] the farthest end among the pools holding addr
     if (g_ok != 1 || !addr) return 0;
-    uint64_t best = 0;
+    uint64_t best = 0, was = 0;
+    int m = pl2_mode(), had = 0;   // [UIT 0557] asked several times for every storage buffer behind a pointer
+    uint64_t gen = m ? atomic_load_explicit(&g_pool_gen, memory_order_acquire) : 0;   // before the lookup
+    if (m && (had = pl2_end(pl2(), addr, gen, &was)) && m != 2) { vkb_bcnt_add(&t_pl2_ends, &g_pl2_ends[pl2_w()]); return was; }
+    vkb_bcnt_add(&t_pl2_endlk, &g_pl2_endlk[pl2_w()]);
     vkb_rw_read(&g_pool_mu, LK_POOLS);
     int lo = 0, hi = g_npools - 1, found = -1;
     while (lo <= hi) {
@@ -1430,6 +1485,8 @@ uint64_t vkb_pool_extent(uint64_t addr) {   // [UIT 0331] the farthest end among
     for (int i = found; i >= 0 && i > found - 4; i--)   // nested / adjacent pools, as pool_find
         if (addr >= g_pools[i].lo && addr < g_pools[i].hi && g_pools[i].hi - addr > best) best = g_pools[i].hi - addr;
     vkb_rw_read_end(&g_pool_mu);
+    if (had && was != best && atomic_load_explicit(&g_pool_gen, memory_order_acquire) == gen) pl2_bad("a pool's end", addr);
+    if (m) pl2_end_put(pl2(), addr, gen, best);
     return best;
 }
 
@@ -1479,7 +1536,8 @@ static int g_op_said[OP_COUNT_];
 
 typedef struct job { uint64_t fence; post_op *ops; int n; int slot; uint64_t *wb; int nwb; struct job *next; uint64_t *vf; int nvf; wb3_snap *m3;
                     vkb_iwb_rec *iw; int niw; uint64_t frame;
-                    _Atomic int fe_st; uint64_t fe_t; int fe_wbv; } job;   // iw: [UIT 0054] images copied back (the slot's g_iwbst); frame: [UIT 0439] mtl_set_frame's at commit
+                    _Atomic int fe_st; uint64_t fe_t; int fe_wbv; int ts_parts; } job;   // ts_parts: [UIT 0544] early parts whose times are in g_tspq
+                    // iw: [UIT 0054] images copied back (the slot's g_iwbst); frame: [UIT 0439] mtl_set_frame's at commit
 // fe_st, fe_t: [UIT 0449] TOTK_VK_FENCE_EARLY: who lays its image copy backs down and writes its events and counters
 // (vkb_fwait.h fe_claim / fe_retire_take), and when the game's wait did (mtl_fence_early_wait); fe_wbv: its buffer
 // copy backs went with the image copy backs (FW_WBV), so the wait merges those too
@@ -1648,6 +1706,14 @@ static void checkpoint_report(void) {
         const ckpt_t *c = &g_ckpt[m - 1];
         VLOG("  stage %#llx: #%u present %llu %s %s %s%s%s", (unsigned long long)d[i].stage, c->n, (unsigned long long)c->frame, c->what, c->k1, c->k2,
              c->info[0] ? "; " : "", c->info);
+        if (!i || d[i].pCheckpointMarker != d[i - 1].pCheckpointMarker) {   // [UIT 0554] the commands around it, in recording order
+            uint32_t all = atomic_load(&g_ckpt_n), from = c->n > 6 ? c->n - 6 : 0;
+            for (uint32_t k = from; k < c->n + 7 && k < all; k++) {
+                const ckpt_t *q = &g_ckpt[k % CKPT_RING];
+                if (q->n == k && k != c->n) VLOG("    %s #%u present %llu %s %s %s%s%s", k < c->n ? "before" : "after ", q->n, (unsigned long long)q->frame,
+                                                 q->what, q->k1, q->k2, q->info[0] ? "; " : "", q->info);
+            }
+        }
         // [UIT 0135] only the mirror checkpoints carry an address; a draw's k1 is its vertex shader's key (31-32 hex
         // digits), which strtoull turned into 0xffffffffffffffff (ERANGE) in the 2026-10-31 08:53 D2 log: not an address
         unsigned long long a = !strncmp(c->what, "mirror", 6) ? strtoull(c->k1, NULL, 16) : 0;
@@ -1696,7 +1762,7 @@ static void dead_reap(uint64_t done) {   // the GPU finished up to `done`
 }
 
 static void gpu_span(int slot, uint64_t fence);
-static void gpu_frame_add(int slot);
+static void gpu_frame_add(int slot, int parts);
 // Retires submissions in order: waits for the GPU, writes their events and counters, completes their fence.
 // ---- [UIT 0054] GPU-drawn images copied back to game memory (vkb_tex.c records the copies; TOTK_VK_IMAGE_WRITEBACK) ----
 // The copies go to host memory of their own per slot (cached: the CPU reads it), apart from the buffer copy back's:
@@ -1878,7 +1944,7 @@ static void *retire_thread(void *unused) {
         uint64_t rt0 = runtime_now_ns();   // [UIT 0250]
         if (fw_times_on()) fw_time(&g_fw, j->fence, FW_T_GPU, rt0);   // [UIT 0441]
         if (totk_tl_on()) gpu_span(j->slot, j->fence);   // TOTK_TIMELINE: when the GPU ran this command buffer
-        gpu_frame_add(j->slot);   // [UIT native] GPU time per game frame (mtl_gpu_ms)
+        gpu_frame_add(j->slot, j->ts_parts);   // [UIT native] GPU time per game frame (mtl_gpu_ms)
         int early = 0;   // [UIT 0449] the game's wait did the rest already (mtl_fence_early_wait)
         if (mtl_fence_early_on()) { int t; while ((t = fe_retire_take(&j->fe_st)) < 0) sched_yield(); early = t; }
         if (j->wb && !(early && j->fe_wbv)) wb_merge(j->wb, j->nwb, g_wbst[j->slot].map, j->m3, j->frame + 1);   // GPU writes into game memory ([UIT 0439] GPU-only ones held)
@@ -2034,15 +2100,22 @@ typedef struct sub_req {
     int partial;       // [UIT 0236] an early part (vkb_early.h): submitted without a signal; the fence's turn goes on
     job *j;
     int out_slot, has_crop, crop[4];   // >= 0: the frame mtl_present copied (vkp_out_ready after the submit)
+    uint64_t out_frame;   // [UIT 0545] that game frame's number
+    uint64_t lat_frame;   // [UIT 0547] the game frame its GPU work is for (0: none), for NVIDIA Reflex
     int vis_at;        // [UIT 0449] > 0: the first vis_at command buffers signal g_vis (the image copy backs are in them)
     int ncbi;
     VkCommandBufferSubmitInfo cbi[];
 } sub_req;
 static __thread int t_present_slot = -1, t_present_has_crop, t_present_crop[4];   // mtl_present -> mtl_sub_commit
+static __thread uint64_t t_present_frame;   // [UIT 0545] the game frame the next mtl_present on this thread shows (hle_nvn.c)
+void mtl_present_frame(uint64_t frame) { t_present_frame = frame; }
+static __thread uint64_t t_sub_frame;    // [UIT 0547] the game frame this thread's submissions are for (0: none, hle_nvn.c)
+static _Atomic uint64_t g_early_frame;   // the same for the early parts of the submission being recorded (sent by any recording thread)
+void mtl_sub_frame(uint64_t frame) { t_sub_frame = frame; }
 // A submission's last part: signals the fence on g_timeline; [UIT 0449] with vis_at > 0, in two batches, the first
 // (up to and with the image copy backs) also signalling g_vis = fence. Semaphore signals cover all work before them in
 // submission order, so g_vis = f says the copy backs and everything before them are done.
-static VkResult submit_last(const VkCommandBufferSubmitInfo *cbi, int ncbi, int vis_at, uint64_t fence) {
+static VkResult submit_last(const VkCommandBufferSubmitInfo *cbi, int ncbi, int vis_at, uint64_t fence, uint64_t frame) {
     VkSemaphoreSubmitInfo sig[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_timeline, .value = fence,
                                      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
                                     {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_vis, .value = fence,
@@ -2060,6 +2133,9 @@ static VkResult submit_last(const VkCommandBufferSubmitInfo *cbi, int ncbi, int 
             n = 2;
         }
     }
+    VkLatencySubmissionPresentIdNV lat;   // [UIT 0547]
+    const void *tag = vk_latency_tag(frame, &lat, NULL);
+    for (uint32_t i = 0; i < n; i++) si[i].pNext = tag;
     vk_queue_lock();
     VkResult res = vk.vkQueueSubmit2(vkc.queue, n, si, VK_NULL_HANDLE);
     vk_queue_unlock();
@@ -2074,7 +2150,9 @@ static void *submit_thread(void *unused) {
         uint64_t fence = r->q.fence;
         if (r->partial) {   // [UIT 0236] an early part of `fence`: no signal, no retire job; its last part comes later
             uint64_t ts0 = runtime_now_ns();
-            VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = (uint32_t)r->ncbi, .pCommandBufferInfos = r->cbi};
+            VkLatencySubmissionPresentIdNV lat;   // [UIT 0547]
+            VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = vk_latency_tag(r->lat_frame, &lat, NULL),
+                                .commandBufferInfoCount = (uint32_t)r->ncbi, .pCommandBufferInfos = r->cbi};
             vk_queue_lock();
             VkResult res = vk.vkQueueSubmit2(vkc.queue, 1, &si, VK_NULL_HANDLE);
             vk_queue_unlock();
@@ -2087,14 +2165,15 @@ static void *submit_thread(void *unused) {
             uint64_t ts0 = runtime_now_ns();
             atomic_fetch_add_explicit(&g_async_lag_ns, ts0 - r->q.t_push, memory_order_relaxed);
             atomic_fetch_add_explicit(&g_async_n, 1, memory_order_relaxed);
-            VkResult res = submit_last(r->cbi, r->ncbi, r->vis_at, fence);
+            VkResult res = submit_last(r->cbi, r->ncbi, r->vis_at, fence, r->lat_frame);
             vkb_step_add(PK_SUBMIT, ts0);
             if (res != VK_SUCCESS) { vk_check(res, "vkQueueSubmit2"); die("GPU submission %llu failed", (unsigned long long)fence); }
             if (fw_times_on()) fw_time(&g_fw, fence, FW_T_SUB, runtime_now_ns());   // [UIT 0441]
             jobs_push(r->j);
         }
         vkb_subq_done(&g_subq, fence);
-        if (r->out_slot >= 0) vkp_out_ready(r->out_slot, g_timeline, fence, r->has_crop ? r->crop : NULL);
+        if (r->out_slot >= 0) vk_latency_submitted(r->out_frame);   // [UIT 0547] before the present thread may show it
+        if (r->out_slot >= 0) vkp_out_ready(r->out_slot, g_timeline, fence, r->has_crop ? r->crop : NULL, r->out_frame);
         free(r);
     }
     return NULL;
@@ -2119,13 +2198,37 @@ void submit_start(void) {
 // time the recording thread waits for a free command slot (the GPU is behind).
 static VkQueryPool g_tsq;
 static int g_ts_used[SLOTS];
+// [UIT 0544] the start and end of every part of a submission sent early (vkb_gpuframe.h gpu_busy_parts): part k's start is
+// query 2k of its slot's range, its end 2k + 1. The first part's start and the last one's end are g_tsq's as before.
+// g_ts_np: the early parts of the submission being recorded whose end is timed (one thread at a time: g_early_gate).
+enum { TS_PARTS = 32 };
+// TOTK_GPU_PARTS_TIME=1 only, off by default: a development measurement. Off, nothing is recorded for it: the GPU gets the
+// same commands as before 0544. (It was first blamed for hitches with NVIDIA Reflex on; they came back with it off, see
+// vk/latency_rules.h.)
+static VkQueryPool g_tspq;
+static int g_ts_np;
+int vkb_parts_time(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_GPU_PARTS_TIME");
+        v = e && *e == '1';
+        if (v) VLOG("[UIT 0544] TOTK_GPU_PARTS_TIME=1: GPU busy leaves out the GPU's waits between the parts of a frame");
+    }
+    return v;
+}
 static uint64_t g_gpu_ns, g_slot_wait_ns;
 static void gpu_time_begin(int slot) {   // into the slot's own command buffer (the submission's first)
     if (!g_tsq) {
         VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * SLOTS};
         if (!vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tsq), "timestamp pool")) return;
         vk.vkResetQueryPool(vkc.device, g_tsq, 0, 2 * SLOTS);
+        ci.queryCount = 2 * SLOTS * TS_PARTS;   // [UIT 0544]
+        if (!vkb_parts_time()) g_tspq = VK_NULL_HANDLE;
+        else if (vk_check(vk.vkCreateQueryPool(vkc.device, &ci, NULL, &g_tspq), "part timestamp pool")) vk.vkResetQueryPool(vkc.device, g_tspq, 0, 2 * SLOTS * TS_PARTS);
+        else g_tspq = VK_NULL_HANDLE;
     }
+    g_ts_np = 0;
+    if (g_tspq) vk.vkCmdResetQueryPool(g_slots[slot].cb, g_tspq, (uint32_t)(2 * TS_PARTS * slot), 2 * TS_PARTS);
     if (g_ts_used[slot]) {   // the slot's previous submission is complete
         uint64_t t[2];
         if (vk.vkGetQueryPoolResults(vkc.device, g_tsq, (uint32_t)(2 * slot), 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
@@ -2134,6 +2237,18 @@ static void gpu_time_begin(int slot) {   // into the slot's own command buffer (
     }
     vk.vkCmdResetQueryPool(g_slots[slot].cb, g_tsq, (uint32_t)(2 * slot), 2);
     vk.vkCmdWriteTimestamp2(g_slots[slot].cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g_tsq, (uint32_t)(2 * slot));
+}
+// [UIT 0544] part k of the submission: k early parts went before it. Start: into its first command buffer (not the first
+// part's, which has g_tsq's). End: of an early part, into a command buffer after its last chunk. No room: not timed, the
+// rest of the submission counts as one part.
+static void gpu_part_begin(VkCommandBuffer cb, int k) {
+    if (g_tspq && k > 0 && k == g_ts_np && k < TS_PARTS)
+        vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g_tspq, (uint32_t)(2 * (TS_PARTS * g_cur + k)));
+}
+static int gpu_part_timed(int k) { return g_tspq && k == g_ts_np && k + 1 < TS_PARTS; }
+static void gpu_part_end(VkCommandBuffer cb, int k) {
+    vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, g_tspq, (uint32_t)(2 * (TS_PARTS * g_cur + k) + 1));
+    g_ts_np = k + 1;
 }
 // The GPU span of a completed command buffer on the host clock: it ended about when the retire thread saw its fence
 // (the thread waits on fences in order), and lasted what its two timestamps say.
@@ -2155,13 +2270,16 @@ static _Atomic uint64_t g_slot_frame[SLOTS];   // the frame of each slot's last 
 #include "vkb_gpuframe.h"
 static gpu_frame g_gf[GFN];
 void mtl_set_frame(uint64_t f) { atomic_store_explicit(&g_vk_frame, f, memory_order_relaxed); }
-static void gpu_frame_add(int slot) {   // the retire thread, after the slot's fence
-    uint64_t t[2], end = runtime_now_ns();
+static void gpu_frame_add(int slot, int parts) {   // the retire thread, after the slot's fence; parts: [UIT 0544] early parts timed
+    uint64_t t[2], p[2 * TS_PARTS], end = runtime_now_ns();
     if (!g_tsq || slot < 0 || slot >= SLOTS) return;
     if (vk.vkGetQueryPoolResults(vkc.device, g_tsq, (uint32_t)(2 * slot), 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0]) return;
     uint64_t dur = (uint64_t)((double)(t[1] - t[0]) * vkc.props.limits.timestampPeriod), beg = end > dur ? end - dur : 0;
     static uint64_t last_end;   // [UIT 0476] the retire thread only
-    uint64_t busy = (uint64_t)((double)gpu_busy_part(&last_end, t[0], t[1]) * vkc.props.limits.timestampPeriod);
+    if (parts > 0 && (!g_tspq || parts >= TS_PARTS ||   // [UIT 0544] end of part 0 .. start of the last part: 2 * parts in a row
+                      vk.vkGetQueryPoolResults(vkc.device, g_tspq, (uint32_t)(2 * TS_PARTS * slot + 1), (uint32_t)(2 * parts), sizeof *p * 2 * (size_t)parts,
+                                               p, sizeof *p, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)) parts = 0;
+    uint64_t busy = (uint64_t)((double)gpu_busy_parts(&last_end, t[0], t[1], p, parts) * vkc.props.limits.timestampPeriod);
     gpu_frame_put2(g_gf, atomic_load_explicit(&g_slot_frame[slot], memory_order_relaxed), beg, end, dur, busy);
 }
 double mtl_gpu_ms(uint64_t f) { return gpu_frame_ms(g_gf, f); }
@@ -2181,8 +2299,8 @@ static void gpu_frames_recent2(uint64_t n, double *avg, double *worst, uint64_t 
     if (busy) *busy = c ? b / c : 0;
 }
 static void gpu_frames_recent(uint64_t n, double *avg, double *worst, uint64_t *got) { gpu_frames_recent2(n, avg, worst, got, NULL); }
-// [UIT 0232] the [critical path] line's GPU time: the average of the last 300 measured frames, -1 when none
-double vkb_gpu_ms_recent(void) { double a, w; uint64_t g; gpu_frames_recent(300, &a, &w, &g); return g ? a : -1; }
+// [UIT 0232] the [critical path] line's GPU time: the average of the last 300 measured frames, -1 when none ([UIT 0544] busy time)
+double vkb_gpu_ms_recent(void) { double a, w, b; uint64_t g; gpu_frames_recent2(300, &a, &w, &g, &b); return g ? b : -1; }
 static void gpu_time_end(int slot, VkCommandBuffer cb) {   // into the submission's last command buffer
     if (!g_tsq) return;
     vk.vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, g_tsq, (uint32_t)(2 * slot + 1));
@@ -3002,6 +3120,12 @@ static int pass_begin(VkExtent2D bare, uint32_t fb) {
         .colorAttachmentCount = (uint32_t)ncolor, .pColorAttachments = color,
         .pDepthAttachment = depth.imageView ? &depth : NULL, .pStencilAttachment = stencil.imageView ? &stencil : NULL};
     vkb_checkpoint("begin pass", NULL, NULL);
+    if (vkc.has_checkpoints) {   // [UIT 0554] which targets, for a lost device's report
+        const vkb_image *c0 = ncolor && g_rt.color[0] ? vkb_image_of(g_rt.color[0]) : NULL;
+        vkb_checkpoint_info("%ux%u, %d colour, first %llu format %#x view %#llx, depth %llu format %#x view %#llx, feedback %#x", w, h, ncolor,
+                            c0 ? (unsigned long long)c0->serial : 0ull, c0 ? (unsigned)c0->d.format : 0u, (unsigned long long)(uintptr_t)color[0].imageView,
+                            dim ? (unsigned long long)dim->serial : 0ull, dim ? (unsigned)dim->d.format : 0u, (unsigned long long)(uintptr_t)depth.imageView, (unsigned)fb);
+    }
     pp_begin(cb, g_pass_extent);
     vk.vkCmdBeginRendering(cb, &ri);
     g_in_pass = 1;
@@ -3397,8 +3521,10 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
             double ga, gw, gb; uint64_t gn; gpu_frames_recent2(300, &ga, &gw, &gn, &gb);
             VLOG("per frame: GPU %.1f ms (whole submissions), recording waited %.1f ms for a free command slot; "
                  "GPU per game frame: %.1f ms average, %.1f ms worst (%llu frames measured); [UIT 0476] GPU busy %.1f ms average "
-                 "(overlapping submissions counted once)",
-                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb);
+                 "(overlapping submissions counted once; [UIT 0544] %s)",
+                 (double)(g_gpu_ns - pgpu) / 1e6 / f, (double)(g_slot_wait_ns - pwait) / 1e6 / f, ga, gw, (unsigned long long)gn, gb,
+                 vkb_parts_time() ? "without the GPU's waits for the rest of a frame, which the times before it include"
+                                  : "with the GPU's waits for the rest of a frame: more than its real work");
             vkb_mem_log();   // [UIT native] TOTK_VK_MEMLOG=1: video memory budget and process memory
             pgpu = g_gpu_ns; pwait = g_slot_wait_ns;
             static uint64_t pl[LK_COUNT], pn[LK_COUNT];
@@ -3408,6 +3534,24 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                  (double)(l1 - pl[1]) / 1e6 / f, (double)(atomic_load(&vkb_lock_waits[1]) - pn[1]) / f,
                  (double)(l2 - pl[2]) / 1e6 / f, (double)(atomic_load(&vkb_lock_waits[2]) - pn[2]) / f);
             for (int k = 0; k < LK_COUNT; k++) { pl[k] = atomic_load(&vkb_lock_wait_ns[k]); pn[k] = atomic_load(&vkb_lock_waits[k]); }
+            {   // [UIT 0546] takes of the registry's reader lock by the recording threads: each moves its cache line between cores
+                static uint64_t pr[3];
+                uint64_t r[3];
+                vkb_reg_memo_stats(r);
+                if (r[0] + r[1] != pr[0] + pr[1])
+                    VLOG("per frame: [UIT 0546] texture and sampler handles: %.0f answered without the shared lock, %.0f with it (%.1f%%); wrong answers found by the check: %llu",
+                         (double)(r[0] - pr[0]) / f, (double)(r[1] - pr[1]) / f, 100.0 * (double)(r[1] - pr[1]) / (double)(r[0] + r[1] - pr[0] - pr[1]), (unsigned long long)r[2]);
+                memcpy(pr, r, sizeof pr);
+            }
+            {   // [UIT 0549]
+                static uint64_t pd[4];
+                uint64_t d[4];
+                vkb_draw_skip_stats(d);
+                if (d[0] != pd[0])
+                    VLOG("per frame: [UIT 0549] draws %.0f: state unchanged and left out %.0f%%, vertex layout %.0f%%; wrong ones found by the check: %llu", (double)(d[0] - pd[0]) / f,
+                         100.0 * (double)(d[1] - pd[1]) / (double)(d[0] - pd[0]), 100.0 * (double)(d[2] - pd[2]) / (double)(d[0] - pd[0]), (unsigned long long)d[3]);
+                memcpy(pd, d, sizeof pd);
+            }
             {   // [UIT 0230] scans for images with the images lock held (TOTK_VK_IMAGE_INDEX): count, images looked at, time
                 static uint64_t pn5[5], pv5[5], pt5[5];
                 uint64_t n5[5], v5[5], t5[5];
@@ -3441,6 +3585,17 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                 uint64_t h = 0, m = 0;
                 for (int k = 0; k < PTC_SLOTS; k++) { h += __atomic_load_n(&g_ptc_n[k].hits, __ATOMIC_RELAXED); m += __atomic_load_n(&g_ptc_n[k].misses, __ATOMIC_RELAXED); }
                 VLOG("per frame: pool lookups without the lock %.0f, with it %.0f (TOTK_VK_POOL_FASTPATH)", (double)(h - ph) / f, (double)(m - pm) / f);
+                {   // [UIT 0557]
+                    static uint64_t p2[3];
+                    uint64_t v[3] = {0, 0, 0};
+                    for (int k = 0; k < PTC_SLOTS; k++) { v[0] += __atomic_load_n(&g_pl2_hits[k], __ATOMIC_RELAXED); v[1] += __atomic_load_n(&g_pl2_ends[k], __ATOMIC_RELAXED); v[2] += __atomic_load_n(&g_pl2_endlk[k], __ATOMIC_RELAXED); }
+                    VLOG("per frame: [UIT 0557] pools found in the larger table %.0f; pool ends answered from it %.0f, with the lock %.0f; wrong answers found by the check: %llu",
+                         (double)(v[0] - p2[0]) / f, (double)(v[1] - p2[1]) / f, (double)(v[2] - p2[2]) / f, (unsigned long long)__atomic_load_n(&g_pl2_bad, __ATOMIC_RELAXED));
+                    memcpy(p2, v, sizeof p2);
+                    uint64_t vkb_uboset_again(void); static uint64_t pg; uint64_t g = vkb_uboset_again();
+                    if (g != pg) VLOG("per frame: [UIT 0557] draws with the texture set of the draw before them %.0f", (double)(g - pg) / f);
+                    pg = g;
+                }
                 {   // [UIT 0538]
                     static uint64_t pfa;
                     uint64_t fa = 0;
@@ -3670,7 +3825,8 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     int took = t_present_slot < 0;
     t_present_slot = -1;
     if (shot) shot_write(fence, im->width, im->height);   // waits for completion (so for the submit too)
-    if (!took) vkp_out_ready(slot, g_timeline, fence, crop);
+    if (!took) vk_latency_submitted(t_present_frame);   // [UIT 0547]
+    if (!took) vkp_out_ready(slot, g_timeline, fence, crop, t_present_frame);
     return n;
 }
 
@@ -3923,6 +4079,7 @@ uint64_t mtl_sub_commit(void) {
     g_wb_m3 = NULL;
     g_wb_ranges = NULL; g_vf_ranges = NULL; g_vf_nranges = 0;
     j->fe_wbv = pre_wb && vis_at;   // [UIT 0449]
+    j->ts_parts = g_ts_np;   // [UIT 0544]
     if (fw_times_on()) {   // [UIT 0441] before it can reach the GPU; [UIT 0449] with what the game can see of it (vkb_fwait.h)
         // FW_GM: touched for any submission number from this recording's start to the one after it (what was recorded
         // here after the fence count went up, mirrors written back); a recording that overlapped this one (another
@@ -3946,9 +4103,10 @@ uint64_t mtl_sub_commit(void) {
     if (atomic_load(&g_async)) {   // [perf-mt] TOTK_VK_ASYNC_SUBMIT=1: submit_thread submits it, then queues the job
         sub_req *rq = malloc(sizeof *rq + (size_t)ncbi * sizeof *cbi);
         if (!rq) die("submit request");
-        *rq = (sub_req){.q = {.fence = fence, .t_push = runtime_now_ns()}, .j = j, .out_slot = t_present_slot, .vis_at = vis_at, .ncbi = ncbi};
+        *rq = (sub_req){.q = {.fence = fence, .t_push = runtime_now_ns()}, .j = j, .out_slot = t_present_slot, .vis_at = vis_at, .ncbi = ncbi, .lat_frame = t_sub_frame};
         if (t_present_slot >= 0) {   // mtl_present's frame: ready for the present thread once submitted
             rq->has_crop = t_present_has_crop;
+            rq->out_frame = t_present_frame;   // [UIT 0545]
             memcpy(rq->crop, t_present_crop, sizeof rq->crop);
             t_present_slot = -1;
         }
@@ -3957,7 +4115,7 @@ uint64_t mtl_sub_commit(void) {
         vkb_subq_push(&g_subq, &rq->q);
     } else {
         uint64_t ts0 = runtime_now_ns();
-        VkResult r = submit_last(cbi, ncbi, vis_at, fence);
+        VkResult r = submit_last(cbi, ncbi, vis_at, fence, t_sub_frame);
         vkb_step_add(PK_SUBMIT, ts0);
         if (r != VK_SUCCESS) { vk_check(r, "vkQueueSubmit2"); die("GPU submission failed"); }
         if (fw_times_on()) fw_time(&g_fw, fence, FW_T_SUB, runtime_now_ns());   // [UIT 0441]
@@ -4538,6 +4696,7 @@ static void early_try(int wait) {
         g_slot_cb_sent = 1;
     } else {
         VkCommandBuffer m = wp_get(g_cur, VKB_MAXREC);
+        gpu_part_begin(m, g_early_sent);   // [UIT 0544]
         glue(m, &g_pro_trk);
         vk.vkEndCommandBuffer(m);
         EARLY_CB(m);
@@ -4552,17 +4711,25 @@ static void early_try(int wait) {
         EARLY_CB(m);
         EARLY_CB(g_ch[k].cb);
     }
+    if (gpu_part_timed(g_early_sent)) {   // [UIT 0544]
+        VkCommandBuffer m = wp_get(g_cur, VKB_MAXREC);
+        gpu_part_end(m, g_early_sent);
+        vk.vkEndCommandBuffer(m);
+        EARLY_CB(m);
+    }
     pthread_mutex_unlock(&g_pro_mu);
 #undef EARLY_CB
     g_early_fence = mtl_last_fence() + 1;   // the translation thread takes it in mtl_sub_commit (it alone commits)
     if (atomic_load(&g_async)) {   // [UIT 0236] the submit thread, in queue order: after every earlier submission
         sub_req *rq = malloc(sizeof *rq + (size_t)n * sizeof *cbi);
         if (!rq) die("submit request");
-        *rq = (sub_req){.q = {.fence = g_early_fence, .t_push = runtime_now_ns()}, .partial = 1, .out_slot = -1, .ncbi = n};
+        *rq = (sub_req){.q = {.fence = g_early_fence, .t_push = runtime_now_ns()}, .partial = 1, .out_slot = -1, .ncbi = n, .lat_frame = atomic_load_explicit(&g_early_frame, memory_order_relaxed)};
         memcpy(rq->cbi, cbi, (size_t)n * sizeof *cbi);
         vkb_subq_push(&g_subq, &rq->q);
     } else {   // submitted on the committing thread: every earlier submission is on the queue already
-        VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = (uint32_t)n, .pCommandBufferInfos = cbi};
+        VkLatencySubmissionPresentIdNV lat;   // [UIT 0547]
+        VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = vk_latency_tag(atomic_load_explicit(&g_early_frame, memory_order_relaxed), &lat, NULL),
+                            .commandBufferInfoCount = (uint32_t)n, .pCommandBufferInfos = cbi};
         vk_queue_lock();
         VkResult r = vk.vkQueueSubmit2(vkc.queue, 1, &si, VK_NULL_HANDLE);
         vk_queue_unlock();
@@ -4579,6 +4746,7 @@ static void early_try(int wait) {
 void vkb_mt_submit(const uint64_t *h, int n) {   // after mtl_sub_begin and the uniform capture; commits
     uint64_t t0 = runtime_now_ns();
     g_mt_t0 = t0;
+    atomic_store_explicit(&g_early_frame, t_sub_frame, memory_order_relaxed);   // [UIT 0547] before a recording thread gets a chunk
     vkb_tex_quiesce();   // [UIT 0233] no recording thread is reading the images table: old tables and snapshots go
     static uint64_t walk_ns, wall_ns, subs, chunks, said_at, glue_images, big_ns, big_draws, pro_ns, wait_ns, glue_ns;
     static int started;
@@ -4673,6 +4841,7 @@ void vkb_mt_submit(const uint64_t *h, int n) {   // after mtl_sub_begin and the 
     if (!g_slot_cb_sent) glue(g_slots[g_cur].cb, &g_pro_trk);
     else {   // [native-1031] early parts went first: the last prologue segment's moves get their own command buffer
         VkCommandBuffer m = wp_get(g_cur, VKB_MAXREC);
+        gpu_part_begin(m, g_early_sent);   // [UIT 0544]
         glue(m, &g_pro_trk);
         vk.vkEndCommandBuffer(m);
         g_mt_list[g_mt_nlist++] = m;

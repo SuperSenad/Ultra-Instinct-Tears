@@ -130,6 +130,7 @@ HLE_NATIVE("nvnBootstrapLoader", h_nvnBootstrapLoader, 'x')   /* [port] the SDK'
 #include "nvn_obj.h"
 #include "totk_timeline.h"
 #include "uit_prof.h"   /* [UIT 0019] TOTK_PROFILE */
+#include "uit_longframe.h"   /* [UIT 0543] which frames get a [long frame] line */
 #include "uit_frametime.h"   /* [UIT 0301] the overlay's frame-time graph, the benchmark; [UIT 0303] the background cap */
 #include "uit_crit.h"   /* [UIT 0232] TOTK_CRITPATH */
 #include "uit_tbud.h"   /* [UIT 0526] thread budget, emulation layers */
@@ -939,7 +940,8 @@ NVN(nvnQueueFinish, void, NVNqueue *q) { NVN_BLOCKING(); (void)q; totk_tl(TL_FIN
 NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
     memset(c, 0, sizeof(cmd_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d; CB(c)->inline_cur = ~0ull; CB(c)->inline_end = 0; return 1;
 }
-NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { free(CB(c)->seg); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0; }
+static void cmd_seg_free(uint8_t *seg, size_t cap);   // [UIT 0555] below
+NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { cmd_seg_free(CB(c)->seg, (size_t)(CB(c)->end - CB(c)->seg)); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0; }
 NVN(nvnCommandBufferSetMemoryCallback, void, NVNcommandBuffer *c, PFNNVNCOMMANDBUFFERMEMORYCALLBACKPROC cb) { CB(c)->cb = cb; }
 NVN(nvnCommandBufferSetMemoryCallbackData, void, NVNcommandBuffer *c, void *d) { CB(c)->cb_data = d; }
 static uint8_t *align8(uint8_t *p) { return (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7); }
@@ -967,6 +969,8 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, si
 // Games hand the same command memory to several command buffers recording concurrently (budgeted for real NVN
 // encodings); our records are larger and would overwrite each other there. The game's memory is accounted only.
 #include "nvn_cmd_hint.h"   // [UIT 0534] TOTK_CMD_SIZE_HINT
+#include "nvn_cmd_pool.h"   // [UIT 0555] TOTK_CMD_BUF_POOL
+static void cmd_seg_free(uint8_t *seg, size_t cap) { cmd_pool_put(seg, cap); }   // the game finalizes ~50 command buffers a frame
 static void cmd_reserve(cmd_t *o, size_t need) {
     if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
     size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
@@ -974,7 +978,7 @@ static void cmd_reserve(cmd_t *o, size_t need) {
     if (!cap) cap = cmd_hint_cap(o, need + OP_RESERVE);   // [UIT 0534] 64 KiB, or 5/4 of this buffer's last large recording
     else atomic_fetch_add_explicit(&g_cmd_hint_grows, 1, memory_order_relaxed);
     while (used + need + OP_RESERVE > cap) cap *= 2;
-    uint8_t *b = realloc(o->seg, cap); if (!b) die("command recording buffer allocation (%zu bytes)", cap);
+    uint8_t *b = cmd_pool_grow(o->seg, o->seg ? (size_t)(o->end - o->seg) : 0, used, &cap); if (!b) die("command recording buffer allocation (%zu bytes)", cap);   // [UIT 0555]
     o->seg = b; o->cur = b + used; o->end = b + cap;
 }
 
@@ -1033,6 +1037,7 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) {
    BindVertexAttribState 1+n words, BindVertexStreamState 16+n words, BindVertexBuffer 6 words each (address + limit). */
 static void hw_fix(cmd_t *o, size_t bytes) { o->hw_used += bytes; o->hw_used -= o->last_rec; o->last_rec = bytes; }
 static int reclog_limit(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RECLOG"); v = e ? atoi(e) : 0; } return v; }
+static uint64_t call_stat(int k); static int call_prefetching(void);   /* [UIT 0558] below */
 static int cmd_nocopy_on(void); static void nocopy_begin(cmd_t *o);   /* [UIT 0385] below, at EndRecording */
 NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
     cmd_t *o = CB(c);
@@ -1176,7 +1181,7 @@ static void copy_drop(copy_bucket *b, uint32_t i, int by_token) {   /* g_copy_mu
     copy_prefix *pf = (copy_prefix *)(c->copy - sizeof(copy_prefix));
     if (cmdlog_env()) LOG("[cmd] free copy=%p%s", (void *)c->copy, by_token ? " (its mark in the control memory is gone)" : "");
     g_freed[g_nfreed++ % FREED_RING] = (typeof(g_freed[0])){(uintptr_t)c->copy, g_submits, c->stale_at, pf->used_at, pf->made_at, c->ctl_lo};
-    pf->magic = 0; g_copy_bytes -= malloc_size(pf); free(pf); b->v[i] = b->v[--b->n]; g_ncopies--;
+    pf->magic = 0; { size_t sz = malloc_size(pf); g_copy_bytes -= sz; cmd_pool_put(pf, sz); }   /* [UIT 0555] */ b->v[i] = b->v[--b->n]; g_ncopies--;
     if (!b->n) g_cbk_live[b->page & (CBK_LIVE_N - 1)]--;   /* [UIT 0461] */
     if (by_token) g_copy_drop_token++; else g_copy_drop_readd++;
     if (!b->n && !b->empty) { b->empty = 1; g_cbk_empty++; }
@@ -1342,7 +1347,12 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
         if (cmd_nocopy_on()) LOG("[UIT 0385] recordings without a copy: %llu (%.1f MiB not copied), %llu copied (small)",
                                  (unsigned long long)g_nocopy_n, g_nocopy_bytes / 1048576.0, (unsigned long long)g_nocopy_copied);
         LOG("[UIT 0534] recording buffers started at their last large size: %llu; buffer growths (realloc) %llu (TOTK_CMD_SIZE_HINT=%d)",
-            (unsigned long long)g_cmd_hint_used, (unsigned long long)g_cmd_hint_grows, cmd_hint_on()); } }
+            (unsigned long long)g_cmd_hint_used, (unsigned long long)g_cmd_hint_grows, cmd_hint_on());
+        LOG("[UIT 0555] recording buffers used again: %llu, new from the heap: %llu, %.1f MiB kept (TOTK_CMD_BUF_POOL=%d)", (unsigned long long)g_cmd_pool_hit,
+            (unsigned long long)g_cmd_pool_miss, g_cmd_pool_bytes / 1048576.0, cmd_pool_on());
+        { static uint64_t p[4]; uint64_t v[4] = {call_stat(0), call_stat(1), call_stat(2), g_submits}, d = v[3] > p[3] ? v[3] - p[3] : 1;
+          LOG("[UIT 0558] called lists, a submission: %.0f calls, %.0f lists, %.0f KiB (TOTK_CMD_PREFETCH=%d)", (double)(v[0] - p[0]) / (double)d, (double)(v[1] - p[1]) / (double)d,
+              (double)(v[2] - p[2]) / 1024 / (double)d, call_prefetching()); memcpy(p, v, sizeof p); } } }
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
@@ -1432,20 +1442,52 @@ static void inline_recording(NVNcommandBuffer *c, NVNcommandHandle hd) {
         p += h.size;
     }
 }
+/* [UIT 0558] The lists of one call were recorded a while ago, mostly by other threads, so each one's header and first
+   records were a wait for memory before the copy could start. The next list's are asked for while this one is copied
+   (TOTK_CMD_PREFETCH=0: not), and the room for all of them is made at once, so the caller's buffer grows at most once.
+   Same lists, same order, same bytes. */
+static _Atomic uint64_t g_call_n, g_call_lists, g_call_bytes;
+static int cmd_prefetch_on(void) { static _Atomic int v = -1; int m = atomic_load_explicit(&v, memory_order_relaxed); if (m < 0) { const char *e = getenv("TOTK_CMD_PREFETCH"); m = !(e && *e == '0'); atomic_store_explicit(&v, m, memory_order_relaxed); } return m; }
+static uint64_t call_stat(int k) { return atomic_load_explicit(k == 0 ? &g_call_n : k == 1 ? &g_call_lists : &g_call_bytes, memory_order_relaxed); }
+static int call_prefetching(void) { return cmd_prefetch_on(); }
+static void list_prefetch(NVNcommandHandle hd, int body) {
+    const char *p = (const char *)(uintptr_t)hd;
+    if (!p) return;
+    __builtin_prefetch(p - sizeof(copy_prefix));
+    if (body) for (int k = 0; k < 6; k++) __builtin_prefetch(p + 64 * k);
+}
+static void inline_recordings(NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
+    size_t before = CB(c)->cmd_used;
+    if (n > 1 && cmd_prefetch_on()) {
+        for (int i = 1; i < n && i < 4; i++) list_prefetch(h[i], 1);
+        if (inline_bulk_on() && !cs_on()) {
+            size_t sum = 0;
+            for (int i = 0; i < n; i++) {
+                if (i + 4 < n) list_prefetch(h[i + 4], 0);
+                if (h[i] && copy_of(h[i])->magic == COPY_MAGIC) sum += copy_of(h[i])->body_bytes;   /* (a dead handle is reported by copy_touch below) */
+            }
+            if (sum && sum < ((size_t)64 << 20)) cmd_reserve(CB(c), sum);
+        }
+        for (int i = 0; i < n; i++) { if (i + 3 < n) list_prefetch(h[i + 3], 1); inline_recording(c, h[i]); }
+    } else for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    atomic_fetch_add_explicit(&g_call_n, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_call_lists, (uint64_t)(n > 0 ? n : 0), memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_call_bytes, CB(c)->cmd_used - before, memory_order_relaxed);
+}
 static void life_call(NVNcommandBuffer *c, int n, const NVNcommandHandle *h, const char *what) {   // DM_NVN_LIFELOG
     if (totk_life_on()) for (int i = 0; i < n; i++) if (totk_life_handle_has(h[i])) { totk_life_log("%s cb=%p handle=%#llx", what, (void *)c, (unsigned long long)h[i]); totk_life_cb_mark(c); }
 }
 NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     life_call(c, n, h, "copy");
     uint64_t lt = uit_lay_t0();   // [UIT 0526] an emulation layer: the lists copied into their caller
-    for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    inline_recordings(c, n, h);
     uit_lay_add(LAY_CALLCMD, lt);
 }
 NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     if (cmdlog_env()) for (int i = 0; i < n; i++) LOG("[cmd] CallCommands cb=%p handle=%#llx", (void *)c, (unsigned long long)h[i]);
     life_call(c, n, h, "call");
     uint64_t lt = uit_lay_t0();   // [UIT 0526]
-    for (int i = 0; i < n; i++) inline_recording(c, h[i]);
+    inline_recordings(c, n, h);
     uit_lay_add(LAY_CALLCMD, lt);
     if (lt) tb_main_note();
 }
@@ -2340,7 +2382,7 @@ _Atomic int dm_submit_busy;   // TOTK diagnostic: submissions being replayed (ru
 // TOTK_ASYNC_REPLAY=0 runs everything on the calling thread as before. [Windows port] On by default since 2026-10-24: with
 // the Vulkan replay on the game's thread the Great Sky Island ran at ~95 ms a frame, with this thread at ~58 ms.
 enum { XJ_SUBMIT = 1, XJ_PRESENT, XJ_TEXREL, XJ_CALL };
-typedef struct { int kind, n; uint64_t *h; void *ucap; win_t *win; int idx; double period; int crop[4]; uint64_t frame, sub, regseq; tex_t tex;
+typedef struct { int kind, n; uint64_t *h; void *ucap; win_t *win; int idx; double period; int crop[4]; uint64_t frame, sub, regseq, shown; tex_t tex;   // shown: [UIT 0545] XJ_PRESENT: the present's number (uit_latency_frame_end's); [UIT 0547] XJ_SUBMIT: the present it is for
                  void (*fn)(void *); void *arg; } xjob;   // fn(arg): XJ_CALL, GPU work of another thread (nvn_x_call)   // tex: copy of a finalized texture (XJ_TEXREL); ucap: uniforms captured at the submit call
 #define XQ 64
 #define XF 4096
@@ -2357,7 +2399,10 @@ static int async_replay(void) {
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap);
 uint64_t vkb_reg_seq(void); void vkb_reg_asof(uint64_t seq);   /* [UIT 0156] vkb_draw.c */
-static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame);
+static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame, uint64_t shown);
+__attribute__((weak)) void mtl_sub_frame(uint64_t frame) { (void)frame; }   // [UIT 0547] backend_vk.c: the game frame the next submissions on this thread are for
+static _Atomic uint64_t g_frames_presented;   // [UIT 0547] the window's presents so far: what is submitted now is for the next one
+__attribute__((weak)) void mtl_present_frame(uint64_t frame) { (void)frame; }   // [UIT 0545] backend_vk.c (absent in graphics unit tests)
 static __thread int t_is_x;   // this is the translation thread
 static void *x_thread(void *unused) {
     (void)unused; pthread_setname_np("totk-translate");
@@ -2373,7 +2418,7 @@ static void *x_thread(void *unused) {
         pthread_mutex_unlock(&g_xq_mu);
         uint64_t pi1 = pi0 ? now_ns() : 0;
         if (pi0) { uit_prof_add(UP_X_IDLE, pi1 - pi0); uit_cx_add(CX_IDLE, pi1 - pi0); }
-        if (j.kind == XJ_SUBMIT) { vkb_reg_asof(j.regseq); submit_exec(j.n, j.h, j.ucap); vkb_reg_asof(UINT64_MAX); if (copy_token_async()) for (int i = 0; i < j.n; i++) copy_queue((const uint8_t *)(uintptr_t)j.h[i], -1, 0); free(j.h); if (pi0) { uint64_t dt = now_ns() - pi1; uit_prof_add(UP_X_SUBMIT, dt); uit_cx_add(CX_SUBMIT, dt); } }
+        if (j.kind == XJ_SUBMIT) { mtl_sub_frame(j.shown); vkb_reg_asof(j.regseq); submit_exec(j.n, j.h, j.ucap); vkb_reg_asof(UINT64_MAX); if (copy_token_async()) for (int i = 0; i < j.n; i++) copy_queue((const uint8_t *)(uintptr_t)j.h[i], -1, 0); free(j.h); if (pi0) { uint64_t dt = now_ns() - pi1; uit_prof_add(UP_X_SUBMIT, dt); uit_cx_add(CX_SUBMIT, dt); } }
         else if (j.kind == XJ_TEXREL) { void live_del_x(const tex_t *o); live_del_x(&j.tex); mtl_tex_release(&j.tex); }
         else if (j.kind == XJ_CALL) j.fn(j.arg);
         else {
@@ -2381,7 +2426,7 @@ static void *x_thread(void *unused) {
             // worker threads preempt the replay (measured: replay 6.6 -> 13 ms, 10 fps). Half the period is declared.
             static uint64_t rt; uint64_t per = (uint64_t)(j.period * 1e9);
             if (per && rt != per) { rt = per; void set_time_constraint_comp_x(uint64_t, uint64_t); set_time_constraint_comp_x(per, per / 2); }
-            present_exec(j.win, j.idx, j.period, j.crop, j.frame);
+            present_exec(j.win, j.idx, j.period, j.crop, j.frame, j.shown);
             if (pi0) { uint64_t dt = now_ns() - pi1; uit_prof_add(UP_X_PRESENT, dt); uit_cx_add(CX_PRESENT, dt); }
         }
         pthread_mutex_lock(&g_xq_mu);
@@ -2531,11 +2576,14 @@ static void submit_call(NVNqueue *q, int n, const NVNcommandHandle *h) {
         j.regseq = vkb_reg_seq();   /* [UIT 0156] texture pool entries as of this call (vkb_draw.c reg_find) */
         if (u0) uit_prof_add(UP_G_UCAP, now_ns() - u0);
         if (copy_token_async()) for (int i = 0; i < n; i++) copy_queue((const uint8_t *)(uintptr_t)h[i], +1, 0);
+        j.shown = atomic_load(&g_frames_presented) + 1;   // [UIT 0547]
         x_push(&j);
         totk_tl(TL_SUB_OUT, 1, 0);
         return;
     }
+    mtl_sub_frame(atomic_load(&g_frames_presented) + 1);   // [UIT 0547]
     submit_exec(n, (const uint64_t *)h, NULL);
+    mtl_sub_frame(0);
     totk_tl(TL_SUB_OUT, 0, 0);
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap) {
@@ -2798,7 +2846,7 @@ NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {
             const char *e = getenv("TOTK_MAX_INTERVAL");
             max_iv = e && *e ? atoi(e) : 2;
             if (totk_fps_target() <= 30) {
-                if (e && *e) LOG("[nvn] TOTK_MAX_INTERVAL=%s ignored: it applies to a 60 or 120 FPS target only (30 = the game's own pacing)", e);
+                if (e && *e) LOG("[nvn] TOTK_MAX_INTERVAL=%s ignored: it applies to a target above 30 FPS only (30 = the game's own pacing)", e);
                 max_iv = 0;
             } else LOG("[nvn] present interval limit %d (TOTK_MAX_INTERVAL; 0 = the game's own limit)", max_iv);
         }
@@ -2976,7 +3024,8 @@ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // 缺省（Mac�
 // 长帧日志的逐帧环（GPU 时间滞后 8 帧才有，所以先存后判）
 // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
 #define LFN 16
-typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup; int ls; int nx; double x[12]; } lf_rec;   // x: [UIT native] the replay's other work in the frame's time (vkb_lf_counters deltas, ms; x[6] MB)   // ls：这一帧出图时读取画面是否盖着 | ls: whether the loading screen was covering the picture when this frame was presented
+typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup; int ls; int bg; int nx; double x[12]; } lf_rec;   // bg: [UIT 0543] shown under the background cap
+   // x: [UIT native] the replay's other work in the frame's time (vkb_lf_counters deltas, ms; x[6] MB)   // ls：这一帧出图时读取画面是否盖着 | ls: whether the loading screen was covering the picture when this frame was presented
 static lf_rec g_lf[LFN];
 /* [UIT 0443] TOTK_SYNC_LOG: hitch attribution (uit_hitch.h). At present f, its waits (the frame thread's and the main
    thread's since present f - 1) go into a pending record; 8 presents later, with its GPU time, the record gets the
@@ -3037,6 +3086,22 @@ __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[long fram
 __attribute__((weak)) void vkb_lf_counters(uint64_t v[12]);   // [UIT native] backend_vk.c (absent in graphics unit tests)   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
 extern void mtl_create_ns(uint64_t *lib_ns, uint64_t *pso_ns); extern uint64_t mtl_upload_bytes(void); extern void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
 static const char *const g_tname[7] = {"frame time", "frame work", "NVN submit+present", "GPU", "translation recording", "translation submission", "GPU busy"};   // [UIT 0476] GPU busy: overlapping submissions counted once
+/* [UIT 0543] once a present: whether the background cap (window_sdl.c, [UIT 0303]) is on, with a line when that changes, so
+   a log says why its frames took 33 ms. The window of 300 frames keeps its count for tsummary. */
+static unsigned g_bg_win;
+static int bg_present(uint64_t f, double t_s) {
+    static int was; static uint64_t since;
+    uint64_t p = atomic_load_explicit(&g_uit_bg_period_ns, memory_order_relaxed);
+    int on = p != 0;
+    if (on != was) {
+        if (on) LOG("[UIT 0543] frame %llu (%.2f s): the window is in the background: at most %.0f FPS until it is back (TOTK_BG_FPS); not logged as long frames",
+                    (unsigned long long)f, t_s, 1e9 / (double)p);
+        else LOG("[UIT 0543] frame %llu (%.2f s): the window is back in front (or its cap is off) after %llu frames", (unsigned long long)f, t_s, (unsigned long long)(f - since));
+        was = on; since = f;
+    }
+    if (on) { g_bg_win++; atomic_fetch_add_explicit(&g_uit_bg_frames, 1, memory_order_relaxed); }
+    return on;
+}
 static void tpush(int k, double v) { g_tw[k][g_tn[k]++ % TWIN] = v; }
 // 发热归因（iOS DM_HEAT）：每帧 GPU 毫秒另存一圈，取「上次取数以来」的均值 / p95（最多最近 HRN 帧），与计时汇总的 300 帧窗口互不干扰
 // Thermal attribution (iOS DM_HEAT): per-frame GPU milliseconds are kept in a separate ring, taking the mean / p95 "since the last read" (at most the last HRN frames), without interfering with the timing summary's 300-frame window
@@ -3065,6 +3130,8 @@ static void tsummary(uint64_t frame) {
         if (st.n) o = bufcat(line, sizeof line, o, " frame time stddev %.2f ms, mean change %.2f ms, 1%% low %.1f fps;", st.sd, st.mean_change, st.low1_fps);
     }
     LOG("[nvn] timing through frame %llu:%s", frame, line);
+    if (g_bg_win) LOG("[nvn] [UIT 0543] %u of the last %u frames were shown in the background, slowed down on purpose: the frame times above and below include them", g_bg_win, (unsigned)TWIN);
+    g_bg_win = 0;
     { unsigned n = g_tn[0] < TWIN ? g_tn[0] : TWIN, over = 0; double v[TWIN];   // 帧间隔另起一行（M1 基线）：本窗口 > 16.7 ms 帧数与 p99 | frame interval gets its own line (M1 baseline): number of frames > 16.7 ms in this window and p99
       if (n) { memcpy(v, g_tw[0], n * sizeof *v); qsort(v, n, sizeof *v, dcmp); for (unsigned i = 0; i < n; i++) over += v[i] > 16.7;
         /* [Windows port] >16.7 ms counts half of all frames at a steady 60 (16.67 ms +- timer jitter); "late" is more than
@@ -3334,7 +3401,7 @@ void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_di
    the game thread's next present, only when it was set from TOTK_FPS (not DM_PRESENT_HZ, uncapped or a unit test) */
 static _Atomic int g_hz_retarget;
 static int g_hz_from_fps;   // game thread
-void nvn_fps_retarget(int fps) { if (fps == 60 || fps == 120) atomic_store(&g_hz_retarget, fps); }
+void nvn_fps_retarget(int fps) { if (fps >= 60 && fps <= 165) atomic_store(&g_hz_retarget, fps);   /* [UIT 0550] totk_fps_retarget checked it */ }
 static void present_cfg(const win_t *o) {
     if (g_hz >= 0) return;
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
@@ -3455,12 +3522,15 @@ void dm_nvn_probe_present_interval(void) {
 int (*g_nvn_loadscreen_up)(void);   // 宿主登记：读取画面此刻是否开着（diag.c 订阅界面消息时填；图形单测里为空 = 不设闸） | host registration: whether the loading screen is up right now (filled in when diag.c subscribes to UI messages; null in graphics unit tests = no gate)
 // The present itself: screenshot hook, then the present queue (returns at once). frame != 0 (translation thread): also the
 // replay frame number, which the synchronous path sets at the end of nvnQueuePresentTexture.
-static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame) {
+static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame, uint64_t shown) {
     gfx_enter();
+    mtl_present_frame(shown);   // [UIT 0545]
+    mtl_sub_frame(shown);       // [UIT 0547] its last submission (the copy for the window)
     { void mtl_shot_at_present(const tex_t *t); if (idx >= 0 && idx < o->ntex && idx < 4) mtl_shot_at_present(CTX(o->tex[idx])); }
     if (idx >= 0 && idx < o->ntex && idx < 4) o->ticket[idx] = mtl_present(CTX(o->tex[idx]), period, (int *)crop);   // 只入队，立即返回 | enqueue only, return immediately
     { void mtl_wb_frame_end(uint64_t n); mtl_wb_frame_end(frame ? frame : g_frame + 1); }   // [UIT 0439] the frame this present ends (backend_vk.c)
     if (frame) mtl_set_frame(frame);
+    mtl_sub_frame(0);
     gfx_leave();
 }
 /* [UIT 0470] TOTK_AB: the in-run A/B (uit_ab.h), driven here at each present on the frame thread: it switches one
@@ -3572,10 +3642,11 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (async_replay()) {   // TOTK: the present (and the replay frame number below) run on the translation thread, after this frame's submits
         xjob j = {.kind = XJ_PRESENT, .win = o, .idx = idx, .period = present_period(o) / 1e9};
         memcpy(j.crop, o->crop, sizeof j.crop);
+        j.shown = o->presents;   // [UIT 0545]
         j.frame = g_frame + 1;   // dump_frame below advances g_frame before mtl_set_frame
         uint64_t no = x_push(&j);
         if (idx >= 0 && idx < 4) { g_xp_win = o; g_xp_job[idx] = no; }
-    } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0);
+    } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0, o->presents);
     { void mtl_wb_held_present(uint64_t present); mtl_wb_held_present(this_frame); }   // [UIT 0439] GPU-only copy backs of present this_frame - 3 (backend_vk.c)
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
     uint64_t f = g_frame, ps, dr; mtl_stats(&ps, &dr);
@@ -3638,6 +3709,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
             lf_rec *r = &g_lf[f % LFN]; r->f = f; r->fr = fr; r->nv = nv; r->ls = g_nvn_loadscreen_up ? g_nvn_loadscreen_up() : 0; r->t_s = (now_ns() - g_t0_ns) / 1e9; r->pso = (unsigned)(pso_ - ppso); r->lib = (unsigned)(lib_ - plib);
             r->make_ms = ((lns - plns) + (pns - ppns)) / 1e6; r->up = (unsigned)(up - pup); r->rup = (unsigned)(rup - prup); r->up_mb = (ub - pub) / 1048576.0; r->up_ms = up_ms;
             plns = lns; ppns = pns; pup = up; prup = rup; pub = ub;
+            r->bg = bg_present(f, r->t_s);   // [UIT 0543]
             r->nx = 0;
             if (vkb_lf_counters) {   // [UIT native] what the translation / recording side and file reads did meanwhile
                 static uint64_t px[12]; static int have; uint64_t x[12]; vkb_lf_counters(x);
@@ -3662,14 +3734,17 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
           // 「长」是相对近况说的：稳定跑在 30 帧（菜单 / 无窗口宿主）或持续过载时每帧都 > 20 ms，那不是长帧，不刷屏——要比近 16 帧的滑动均值高出四成才算
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
-          static double ef = 16.7, eg = 8; int lf = r->fr > 20.0 && r->fr > 1.4 * ef, lg = g > 16.7 && g > 1.3 * eg;
-          if (r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
-          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[1024];
+          // [UIT 0543] uit_longframe.h; not for frames under the background cap, nor the first one after it
+          // [UIT 0544] the GPU's own work, not its waits for the recording (hitch_end below keeps the whole span)
+          double gw = gb >= 0 ? gb : g;
+          static uit_lf_means lfm = UIT_LF_MEANS_INIT; const lf_rec *bp = &g_lf[(f - 9) % LFN];
+          int lng = uit_lf_long(&lfm, r->fr, gw, r->bg || (f >= 9 && bp->f == f - 9 && bp->bg), r->f == f - 8);
+          if (on && f - 8 > 0 && lng) { char b[1024];
               // [UIT native] Vulkan: "new pipelines" = shaders compiled on a thread the frame waits for, "shader libraries" =
               // compiled in the background (the time is the waited-for ones); GPU < 0: not measured (printed 0.0, noted)
               snprintf(b, sizeof b, "frame %llu (%.2f s): total %.1f ms, submit+present %.1f ms, GPU %.1f ms; %u new pipelines + %u shader libraries in %.1f ms; texture uploads %u first + %u repeated, %.1f MB / %.1f ms",
-                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, g > 0 ? g : 0.0, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms);
-              if (g < 0) strlcat(b, "; GPU time not measured", sizeof b);
+                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, gw > 0 ? gw : 0.0, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms);
+              if (gw < 0) strlcat(b, "; GPU time not measured", sizeof b);
               if (r->nx) { char t[512]; const double *x = r->x;
                   int n = snprintf(t, sizeof t, "; meanwhile: recording waited %.1f ms for a command slot, new images %.1f ms, queue submits %.1f ms, lock waits %.1f ms, background shader compiles %.1f ms, file reads %.1f ms / %.1f MB",
                                    x[0], x[1], x[2], x[3], x[4], x[5], x[6]);
@@ -3719,4 +3794,5 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     prev_out = now_ns();
     totk_tl(TL_PRES_OUT, 0, 0);
     { extern void uit_latency_frame_end(uint64_t frame) __attribute__((weak_import)); if (uit_latency_frame_end) uit_latency_frame_end(o->presents); }   // [UIT 0490] TOTK_REFLEX: the sleep before the next frame (weak: tests without src/vk)
+    atomic_store(&g_frames_presented, o->presents);   // [UIT 0547] from here on, submissions are the next frame's
 }
