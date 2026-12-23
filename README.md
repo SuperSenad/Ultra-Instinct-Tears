@@ -74,6 +74,7 @@ Choose the image quality and upscaling approach that makes sense for your hardwa
 - **AMD FSR 1** is available across GPUs.
 - **AMD FSR 3.1** is there as a test option.
 - **NVIDIA DLSS** supports DLAA and Quality, Balanced, Performance and Ultra Performance modes on supported RTX cards. DLSS requires NVIDIA Streamline, which you can download through the setup tool.
+- **Frame generation** (test, off by default): shows a made-up picture between every two the game draws, on any graphics card, with FSR 3.1 or DLSS. Movement looks smoother, but the controls don't get faster.
 - **Sharper output**: draw the menus, text and picture at 1440p, 4K or your display's own size instead of the Switch's 1080p (experimental).
 - **Ultrawide**: 21:9 sizes such as 2560x1080 and 3440x1440, with a wider view (experimental). They're under **Graphics > Display > Output resolution (experimental)**.
 - **HDR10** output is there to test on a display with HDR turned on.

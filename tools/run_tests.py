@@ -57,6 +57,7 @@ DRIVEN = {
 SKIP = {
     'test_frame_core.c': 'run by test_frame_core.py',
     'test_presync_prescan.c': 'run by test_presync_prescan.py',
+    'test_framegen.cpp': 'needs a Vulkan device: sh tools/tests/run_framegen.sh',
     'test_unzip.cpp': 'run by tools/test_installer.py',
     'test_overlay.cpp': 'several objects: see its build line',
     'test_fpcr_host.c': 'several objects: see its build line',

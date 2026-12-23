@@ -25,6 +25,10 @@ int vkp_active(void);               // a window with a swapchain is there (else 
 int vkp_out_acquire(uint32_t width, uint32_t height, VkImage *image);
 // [UIT 0492] f16: an R16G16B16A16_SFLOAT image (HDR10's float frame) instead of B8G8R8A8_UNORM
 int vkp_out_acquire_fmt(uint32_t width, uint32_t height, int f16, VkImage *image);
+// [UIT 0574] slot's second image, for the picture frame generation makes between the last frame and this one: same size, 8-bit,
+// written before vkp_out_ready and left in TRANSFER_SRC. _made: it holds one; the present thread shows it first. 0: no memory.
+int vkp_out_gen(int slot, VkImage *image);
+void vkp_out_gen_made(int slot);
 void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int crop[4], uint64_t frame);   // frame: [UIT 0545] the game frame in it (latency.h; 0: not known)
 
 // [UIT 0346] a screenshot (src/host/screenshot.c): the next frame with a game picture is copied, as shown but without

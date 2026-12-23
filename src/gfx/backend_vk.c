@@ -21,6 +21,7 @@
 #include "nvn/nvn_obj.h"
 #include "../vk/present.h"
 #include "../vk/latency.h"   // [UIT 0547]
+#include "../vk/vk_fg.h"   // [UIT 0574]
 #include "vkb_hdr.h"   // [UIT 0492]
 #include "../vk/present_hdr.h"
 #include "vkb.h"
@@ -3790,14 +3791,14 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     static int shot_wanted = -1;
     if (shot_wanted < 0) shot_wanted = getenv("TOTK_SHOT") || getenv("TOTK_DUMP");
     vkb_image *im = g_ok == 1 && (vkp_active() || shot_wanted) ? vkb_image_of(t) : NULL;   // headless: only for TOTK_SHOT
-    if (!im) { vkp_frame(); return n; }
+    if (!im) { vk_fg_end(); vkp_frame(); return n; }
     VkImage out;
     // [UIT 0492] HDR10: the game's float frame (vkb_hdr.c) into an RGBA16F output image, when there is one
     vkb_hdr_frame();
     vkb_image *hs = vkb_hdr_on() && !vkp_hdr_failed() ? vkb_hdr_source(im) : NULL;
     if (hs && shot_due(n)) hs = NULL;   // TOTK_SHOT's frame: the 8-bit texture, as its BMP expects (shown as SDR that once)
     int slot = vkp_out_acquire_fmt(im->width, im->height, hs != NULL, &out);
-    if (slot < 0) return n;   // the window is behind: this frame is dropped
+    if (slot < 0) { vk_fg_end(); return n; }   // the window is behind: this frame is dropped
     mtl_sub_begin();
     VkCommandBuffer cb = vkb_cmd();
     vkb_image_use(cb, im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -3816,6 +3817,26 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     b.dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT; b.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     vk.vkCmdPipelineBarrier2(cb, &di);
+    VkImage between = VK_NULL_HANDLE;
+    if (!hs && vk_fg_ready() && vkp_out_gen(slot, &between)) {   // [UIT 0574] the picture between the last frame and this one, shown before it
+        VkImageMemoryBarrier2 fb[2] = {b, b};
+        for (int i = 0; i < 2; i++) {
+            fb[i].srcStageMask = fb[i].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            fb[i].srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT; fb[i].dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        }
+        fb[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; fb[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        fb[1].image = between; fb[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; fb[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        VkDependencyInfo fd = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 2, .pImageMemoryBarriers = fb};
+        vk.vkCmdPipelineBarrier2(cb, &fd);
+        VkImage made = vk_fg_generate(cb, out, VK_FORMAT_B8G8R8A8_UNORM, im->width, im->height);
+        if (made) vk.vkCmdBlitImage(cb, made, VK_IMAGE_LAYOUT_GENERAL, between, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
+        fb[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL; fb[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        fb[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; fb[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        vk.vkCmdPipelineBarrier2(cb, &fd);
+        vkb_rec_invalidate();
+        if (made) vkp_out_gen_made(slot);
+    }
+    vk_fg_end();
     VkBuffer shot = shot_record(cb, n, out, im->width, im->height);
     // [perf-mt] TOTK_VK_ASYNC_SUBMIT=1: the submit thread says the frame is ready, after its submit (t_present_slot
     // cleared by mtl_sub_commit when it took it); else here, as before

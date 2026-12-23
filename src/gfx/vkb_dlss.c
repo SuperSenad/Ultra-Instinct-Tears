@@ -31,6 +31,7 @@
 #include "../vk/dlss_mv_spv.h"
 #include "../vk/dlss_sharpen_spv.h"   // [UIT 0483]
 #include "../vk/vk_fsr3.h"   // [UIT 0487]
+#include "../vk/vk_fg.h"   // [UIT 0574]
 uint64_t runtime_now_ns(void);
 #include "vkb_mvprobe.h"
 #include "vkb_dlss_math.h"
@@ -1231,6 +1232,17 @@ static int record_dlss(vkb_dl_state *st, const vkb_dl_in *d, const ring_e *e, vk
                          {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)dst->width, (int32_t)dst->height, 1}}};
         vk.vkCmdBlitImage(cb, sh ? g_sh.img : g_out.img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
         vkb_image_written_by(dst, VKB_W_UPSCALE, 0);
+        if (vk_fg_on() && debug_mv() < 2) {   // [UIT 0574] frame generation: this scene's depth and motion, and the picture before the HUD
+            vkb_image_use(cb, depth, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+            vkb_image_use(cb, dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+            mem_barrier(cb);
+            FgScene s = {depth->img, g_mv.img, cw, ch, dst->width, dst->height, f.jitter_x, f.jitter_y, e->nz, e->fz, e->fov, e->reset};
+            VkImageView dv = vkb_view(dst, NULL, 0, VK_IMAGE_VIEW_TYPE_2D);
+            if (dv && vk_fg_scene(cb, &s)) vk_fg_hudless(cb, dst->img, dv, dst->format, dst->width, dst->height);
+            mem_barrier(cb);
+            vkb_rec_invalidate();
+        }
     }
     if (ok) atomic_store(&g_scene_after, color);   // [UIT 0485]
     dt_end(cb, dt);   // [UIT 0475]

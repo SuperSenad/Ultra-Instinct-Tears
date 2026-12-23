@@ -75,7 +75,7 @@ def main():
             add(src, ['-O2', '-Isrc', '-Isrc/runtime', '-Isrc/host', '-Isrc/gfx', '-Isrc/gfx/nvn', '-Isrc/gfx/nvn/include', '-Isrc/vk', '-Ithird_party'])
     gfx = ['-O2', '-D_GNU_SOURCE', '-DTOTK_NO_DLSS'] + win.GFX_INCLUDES.split() + ['-Isrc/runtime/platform/posix', '-Isrc', '-Isrc/runtime', '-Isrc/host']
     for src in win.GFX:
-        if src == 'src/vk/vk_fsr3.cpp' or src.startswith(FFX):
+        if src in ('src/vk/vk_fsr3.cpp', 'src/vk/vk_fg.cpp') or src.startswith(FFX):
             add(src, gfx + ['-Isrc/vk', '-include', f'{FFX}/ffx_compat.h', f'-I{FFX}/sdk/include', f'-I{FFX}/sdk/src/shared',
                             f'-I{FFX}/sdk/src/backends/shared', f'-I{FFX}/spirv', f'-I{FFX}'])
         else:

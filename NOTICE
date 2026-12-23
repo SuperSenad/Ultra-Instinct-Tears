@@ -14,6 +14,9 @@ totk-pc-recomp (MIT License, Copyright (c) 2026 Valiantsin Dzerakh)
     TOTK_UB_OVERLAY_OUT, and the flush in runtime/vk_exec.c), written anew for several recording threads.
   - Ideas without copied code: the callee-saved registers kept across calls (UIT 0512) and dynamic resolution on
     by default (UIT 0514).
+  - src/vk/vk_fg.cpp, src/vk/shaders/fg_hudless.frag and third_party/FidelityFX/spirv/ffx_shaders_vk.h (UIT 0574, commit 9cca9c9):
+    AMD FSR 3 frame generation (from runtime/vk_fg.cpp, itself after Savage Wind, https://github.com/Revivedx/SavageWindRecomp,
+    MIT, third_party/licenses/SavageWindRecomp.txt), and the pacing of the two pictures in src/vk/fg_pace.h, adapted.
   Full license text: tools/lifter/LICENSE-totk-pc-recomp
 
 hactool (ISC License, Copyright (c) 2018 SciresM) and what it bundles

@@ -50,6 +50,8 @@ GFX = ['src/gfx/nvn/hle_nvn.c', 'src/gfx/nvn/nvn_tex.c', 'src/gfx/nvn/totk_nvn_e
        'src/gfx/vkb_draw.c', 'src/gfx/tex/nvn_deswizzle.c', 'src/gfx/tex/astc.c', 'src/gfx/vkb_bc7.c',
        'src/gfx/tex/bc7.cpp', 'src/gfx/tex/bc7enc/bc7enc.cpp', 'src/gfx/tex/bc7enc/rgbcx.cpp', 'src/gfx/tex/bc7key.c',
        'src/gfx/vkb_dlss.c', 'src/gfx/uit_camjit.c', 'src/gfx/vkb_hdr.c', 'src/gfx/vkb_hdr_spv.c', 'src/gfx/vkb_fogprobe.c', 'src/vk/dlss_sl.c',
+       'src/vk/vk_fg.cpp',   # [UIT 0574] AMD FSR 3 frame generation
+       'third_party/FidelityFX/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp', 'third_party/FidelityFX/sdk/src/components/opticalflow/ffx_opticalflow.cpp',
        'src/vk/vk_fsr3.cpp',   # [UIT 0487] AMD FSR 3.1, and below the FidelityFX SDK 1.1.4 subset it drives (MIT)
        'third_party/FidelityFX/sdk/src/backends/vk/ffx_vk.cpp', 'third_party/FidelityFX/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp',
        'third_party/FidelityFX/sdk/src/shared/ffx_assert.cpp', 'third_party/FidelityFX/sdk/src/shared/ffx_object_management.cpp',
@@ -317,7 +319,7 @@ def main():
             cxx = src.endswith('.cpp')
             obj = f'build/obj/{src.rsplit(".", 1)[0].replace("/", "_")}.o'
             lines.append(f'build {obj}: {"gfxcxx" if cxx else "gfxcc"} {src}')
-            if src == 'src/vk/vk_fsr3.cpp' or src.startswith('third_party/FidelityFX/'):
+            if src in ('src/vk/vk_fsr3.cpp', 'src/vk/vk_fg.cpp') or src.startswith('third_party/FidelityFX/'):
                 # [UIT 0487] the SDK's own include layout; ffx_compat.h force-included so AMD's sources build with clang
                 # unchanged; -w: AMD's code is not ours to fix
                 ffx = 'third_party/FidelityFX'

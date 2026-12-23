@@ -12,6 +12,8 @@
 #include "present_color.h"   // [UIT 0488]
 #include "present_hdr.h"   // [UIT 0492]
 #include "latency.h"   // [UIT 0490]
+#include "fg_pace.h"   // [UIT 0574]
+#include "../runtime/platform.h"
 #include "overlay_vk.h"
 #include "../host/overlay_share.h"
 #include "vk.h"
@@ -214,6 +216,7 @@ typedef struct {
     uint64_t seq;                // when it was written (newest pending wins)
     VkSemaphore timeline; uint64_t value; int crop[4];
     uint64_t frame;              // [UIT 0545] the game frame in it, for vk_latency_present_begin
+    VkImage gen; VkDeviceMemory gen_mem; int has_gen;   // [UIT 0574] frame generation's picture before it (vkp_out_gen)
 } out_t;
 static out_t g_out[OUTS];
 static uint64_t g_out_seq;       // under mu
@@ -307,7 +310,9 @@ int vkp_out_acquire_fmt(uint32_t w, uint32_t h, int f16, VkImage *image) {
         vk.vkDestroyImage(vkc.device, o->img, NULL);
         vk.vkFreeMemory(vkc.device, o->mem, NULL);
         o->img = VK_NULL_HANDLE;
+        if (o->gen) { vk.vkDestroyImage(vkc.device, o->gen, NULL); vk.vkFreeMemory(vkc.device, o->gen_mem, NULL); o->gen = VK_NULL_HANDLE; }   // [UIT 0574]
     }
+    o->has_gen = 0;
     if (!o->img) {
         VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
             .format = f16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B8G8R8A8_UNORM,
@@ -335,6 +340,28 @@ fail:
     pthread_mutex_unlock(&mu);
     return -1;
 }
+
+int vkp_out_gen(int slot, VkImage *image) {   // [UIT 0574]
+    out_t *o = &g_out[slot];
+    static int failed;
+    if (!o->gen && !failed) {
+        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM,
+            .extent = {o->w, o->h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+        if (vk.vkCreateImage(vkc.device, &ci, NULL, &o->gen) == VK_SUCCESS) {
+            VkMemoryRequirements req;
+            vk.vkGetImageMemoryRequirements(vkc.device, o->gen, &req);
+            VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size,
+                                       .memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+            if (vk.vkAllocateMemory(vkc.device, &ai, NULL, &o->gen_mem) == VK_SUCCESS) vk.vkBindImageMemory(vkc.device, o->gen, o->gen_mem, 0);
+            else { vk.vkDestroyImage(vkc.device, o->gen, NULL); o->gen = VK_NULL_HANDLE; }
+        } else o->gen = VK_NULL_HANDLE;
+        if (!o->gen) { failed = 1; LOG("[UIT 0574] no video memory for the generated pictures: frame generation off for this run"); }
+    }
+    *image = o->gen;
+    return o->gen != VK_NULL_HANDLE;
+}
+void vkp_out_gen_made(int slot) { g_out[slot].has_gen = 1; }
 
 void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int crop[4], uint64_t frame) {
     pthread_mutex_lock(&mu);
@@ -411,7 +438,7 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
                               1, &b, VK_FILTER_LINEAR);
         }
         // [UIT 0346] a screenshot: the picture as shown, before the overlay (one load a frame when none is asked for)
-        if (atomic_load_explicit(&shot_req, memory_order_relaxed) && atomic_exchange(&shot_req, 0))
+        if (out->has_gen != 2 && atomic_load_explicit(&shot_req, memory_order_relaxed) && atomic_exchange(&shot_req, 0))
             shot = shot_record(cb, images[idx], dx, dy, dw, dh);
     }
     // [UIT 0172] the in-game overlay over the finished picture (overlay_vk.c); while it is closed this load is all it costs
@@ -461,6 +488,27 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     return 1;
 }
 
+// [UIT 0574] Frame generation: the picture between the last frame and this one goes out first, as soon as the GPU has drawn it
+// (present_one waits for that), and the frame itself half the usual time between generated pictures later. Returns the next slot.
+static _Atomic uint64_t g_gen_shown;
+uint64_t vkp_generated(void) { return atomic_load(&g_gen_shown); }
+static unsigned present_generated(uint64_t n, unsigned slot, out_t *o) {
+    static fg_pace pace;
+    static uint64_t t0, n0;
+    out_t between = *o;
+    between.img = o->gen; between.frame = 0; between.has_gen = 2;   // (frame 0: not one of the game's, for the low latency markers)
+    if (!present_one(n, slot, &between)) return slot;
+    uint64_t now = plat_now_ns(), due = fg_pace_gen(&pace, now), shown = atomic_fetch_add(&g_gen_shown, 1) + 1;
+    if (due > now) plat_sleep_until_ns(due);
+    if (!t0) { t0 = now; n0 = shown; }
+    else if (now - t0 >= 10000000000ull) {
+        LOG("[UIT 0574] frame generation: %.1f pictures a second shown, %.1f of them drawn by the game", 2e9 * (double)(shown - n0) / (double)(now - t0),
+            1e9 * (double)(shown - n0) / (double)(now - t0));
+        t0 = now; n0 = shown;
+    }
+    return (slot + 1) % FRAMES;
+}
+
 static void *present_thread(void *unused) {
     (void)unused;
     { int plat_thread_game(void); plat_thread_game(); }   // [UIT 0089] TOTK_HYBRID_PLACEMENT: performance cores (hybrid CPUs)
@@ -477,6 +525,7 @@ static void *present_thread(void *unused) {
         if (pick < 0 && !fresh && g_last_out >= 0 && g_out[g_last_out].state == 0) pick = g_last_out;   // a repaint
         if (pick >= 0) { g_out[pick].state = 2; g_last_out = pick; }
         pthread_mutex_unlock(&mu);
+        if (pick >= 0 && fresh && g_out[pick].has_gen) slot = present_generated(shown, slot, &g_out[pick]);   // [UIT 0574]
         if (present_one(shown, slot, pick >= 0 ? &g_out[pick] : NULL)) slot = (slot + 1) % FRAMES;
         if (pick >= 0) {
             pthread_mutex_lock(&mu);

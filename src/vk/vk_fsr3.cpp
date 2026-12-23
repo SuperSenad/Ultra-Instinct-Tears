@@ -12,6 +12,7 @@
 // variant of the game's upscale), so the context is made for the kind in use; the rings are guarded with this
 // renderer's own submission timeline (src/gfx/backend_vk.c).
 #include "vk_fsr3.h"
+#include "vk_fg.h"   // [UIT 0574] its shaders come through the same lookup
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,7 @@ extern "C" int vk_fsr3_blob(uint32_t pass, uint32_t options, void *out) {
 }
 extern "C" FfxErrorCode ffxGetPermutationBlobByIndex(FfxEffect effect, FfxPass pass, FfxBindStage, uint32_t options, FfxShaderBlob *out) {
     if (effect == FFX_EFFECT_FSR3UPSCALER && vk_fsr3_blob(pass, options, out)) return FFX_OK;
+    if (vk_fg_blob(effect, pass, options, out)) return FFX_OK;
     FLOG("no shader for effect %d pass %d", (int)effect, (int)pass);
     return FFX_ERROR_INVALID_ARGUMENT;
 }
