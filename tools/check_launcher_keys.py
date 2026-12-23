@@ -53,7 +53,7 @@ def bind_tables():
 
 APPLIES = ('live', 'restart', 'setup', 'launcher')
 # [UIT 0389] setup switches that change nothing in the built game, so no rebuild is offered for them
-REBUILD_NOT = {'TOTK_SETUP_REWARM'}   # the shader warm-up after a build: the next update or rebuild uses it
+REBUILD_NOT = {'TOTK_SETUP_REWARM', 'TOTK_SETUP_CPU'}   # the shader warm-up after a build and how much of the CPU it uses: the next build uses them
 
 
 def lift_options():

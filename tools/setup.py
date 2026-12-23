@@ -494,6 +494,7 @@ def pgo_note_build(state, key):
     """[UIT 0466] After a compile that finished: the build's code key, and for a profiling build the key its play
     sessions belong to and when it was made (sessions saved before that are from an earlier profiling build)."""
     state['build-key'] = key
+    state['pgo-built'] = SPEED.get('pgo', 'off')   # [UIT 0577] what the exe is; state['speed'] is what was asked for
     if SPEED.get('pgo') == 'gen' and (state.get('pgo-gen-key') != key or not state.get('pgo-gen-at')):
         state['pgo-gen-key'], state['pgo-gen-at'] = key, time.time()
 
@@ -634,6 +635,14 @@ def pgo_guide(state, home=ROOT, commands=True):
         lines.append(f'Now: the normal version is installed. {old} Start again with step 1.')
     else:
         lines.append('Now: the normal version is installed. Next: step 1.')
+    built = state.get('pgo-built')   # [UIT 0577] the choice is saved before the build: one that was cut off left the old exe
+    if built and built != mode:
+        lines.pop()
+        if mode == 'gen':
+            lines.pop()
+        name = {'gen': 'the profiling version', 'use': 'the fast version', 'off': 'the normal version'}
+        lines.append(f'Now: the last build did not finish, so {name.get(built, "the earlier version")} is still installed. '
+                     f'About > Rebuild the game makes {name.get(mode, "the version")} you asked for.')
     if commands:
         lines += ['', 'From a command prompt in the game folder: step 1 is py -3 tools\\setup.py --pgo-profile, step 3 '
                   'is py -3 tools\\setup.py --pgo, and py -3 tools\\setup.py --no-pgo goes back to the normal version.']
@@ -904,6 +913,16 @@ def setting_or_default(key):
     if v in (None, '', '-'):
         v = _implied().get(key, v)
     return v
+
+
+def build_cpus():
+    """[UIT 0577] The logical CPUs a build uses without --cpus: all, or TOTK_SETUP_CPU percent of them (at least 2)."""
+    n = os.cpu_count() or 4
+    try:
+        pct = int(setting_or_default('TOTK_SETUP_CPU') or 100)
+    except (ValueError, OSError):
+        pct = 100
+    return n if not 0 < pct < 100 else max(min(n, 2), n * pct // 100)
 
 
 def lift_options():
@@ -1470,8 +1489,8 @@ def main():
                     '--keys instead of extracted folders')
     ap.add_argument('--update', type=pathlib.Path, help='[UIT 0531] the 1.4.3 update (NSP)')
     ap.add_argument('--keys', type=pathlib.Path, help='[UIT 0531] the prod.keys dumped from your own Switch')
-    ap.add_argument('--cpus', type=int, default=os.cpu_count() or 4,
-                    help='logical CPUs the build may use (default: all; it runs at low priority)')
+    ap.add_argument('--cpus', type=int, default=0,
+                    help='logical CPUs the build may use (default: all, or what TOTK_SETUP_CPU says; it runs at low priority)')
     ap.add_argument('--only', choices=[s for s, _ in STEPS], help='run one step only')
     ap.add_argument('--get-dlss', action='store_true',
                     help=f'download NVIDIA\'s Streamline SDK {SL_VERSION} (276 MB) to deps\\streamline for DLSS')
@@ -1496,6 +1515,7 @@ def main():
                          'the game opens its window and closes it when done')
     ap.add_argument('--in-place', action='store_true', help=argparse.SUPPRESS)
     a = ap.parse_args()
+    a.cpus = a.cpus if a.cpus > 0 else build_cpus()   # [UIT 0577]
     pkg = (a.base, a.update, a.keys)
     if any(pkg) and not all(pkg):
         ap.error('--base, --update and --keys go together (the base game, the 1.4.3 update and your prod.keys)')

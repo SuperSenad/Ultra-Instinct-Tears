@@ -168,6 +168,10 @@ with tempfile.TemporaryDirectory() as d:
     (h / 'build/pgo/b.profraw').write_bytes(b'x' * 10)
     g = setup.pgo_guide(st, h, commands=False); check('2 saved play sessions.' in g, '[0466] guide: plural')
     (h / 'build/pgo/uit-1.profdata').write_bytes(b'x')
+    st7 = {'speed': {'pgo': 'off'}, 'pgo-built': 'use'}
+    g = setup.pgo_guide(st7, h, commands=False)
+    check('did not finish, so the fast version is still installed' in g and 'the normal version you asked for' in g, '[0577] a build that was cut off')
+    st7['pgo-built'] = 'off'; check('did not finish' not in setup.pgo_guide(st7, h), '[0577] ... and one that finished')
     g = setup.pgo_guide({'speed': {'pgo': 'use'}, 'pgo-profile': 'build/pgo/uit-1.profdata'}, h); check('fast version is in use' in g, 'guide: PGO in use')
 
 # [UIT 0466] play sessions of an older build: told apart, reported plainly, not counted, set aside at step 1 / step 3
