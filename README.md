@@ -202,9 +202,8 @@ The updater backs up files it replaces and attempts to roll back if the build fa
 
 > **Tested hardware.** I've only ever tested this on one PC: an Intel Core i9-12900K, an NVIDIA RTX 3080 Ti and 32 GB
 > of RAM. If you're on an AMD CPU, an AMD GPU or Intel Arc, honestly, I don't know how it'll behave. It might be fine
-> and it might not. Reports from other hardware are very welcome, good or bad: **Share my result** under
-> **About > Compare benchmarks**
-> fills in the form for you.
+> and it might not. Reports from other hardware are very welcome, good or bad. The launcher can
+> fill in the form for you: **About > Compare benchmarks**, then **Share my result**.
 
 There's no Mac or Linux version. I didn't have the time to optimize the Windows port this quickly and build Mac and
 Linux ports on top of that. The code now builds and starts on Linux ([BUILDING.md](BUILDING.md#linux-experimental)), but nobody has
