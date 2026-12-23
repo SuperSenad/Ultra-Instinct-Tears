@@ -7,6 +7,9 @@
 // - sigsetjmp guards: plain setjmp (guest pages are committed on first touch, so guarded guest reads do not fault).
 // - malloc_size: _msize.
 #pragma once
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE   // [UIT 0573] pthread_setname_np, gettid
+#endif
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -75,6 +78,7 @@ static inline int pthread_set_qos_class_self_np(qos_class_t q, int r) { (void)q;
 static inline int pthread_get_qos_class_np(pthread_t t, qos_class_t *q, int *r) { (void)t; *q = QOS_CLASS_UNSPECIFIED; *r = 0; return 0; }
 
 // ---- signals and guarded reads
+#ifdef _WIN32   // [UIT 0573] Linux has all of these
 #ifndef SIGBUS
 #define SIGBUS 10
 #endif
@@ -99,14 +103,24 @@ static inline void *mmap(void *a, size_t n, int p, int f, int fd, long o) { (voi
 static inline int munmap(void *a, size_t n) { (void)a; (void)n; return -1; }
 static inline int mprotect(void *a, size_t n, int p) { (void)a; (void)n; (void)p; return -1; }
 static inline int getpagesize(void) { return 4096; }
+#else
+#include_next <sys/mman.h>
+#include_next <sys/resource.h>
+#define malloc_size(p) malloc_usable_size(p)
+#endif
 
 // ---- threads: macOS names only the calling thread
 static inline int gfx_setname(const char *n) { return pthread_setname_np(pthread_self(), n); }
 #define pthread_setname_np(n) gfx_setname(n)
 
 // ---- more Darwin calls: the thread id and per-clock nanoseconds
+#ifdef _WIN32
 unsigned long __stdcall GetCurrentThreadId(void);
 static inline int pthread_threadid_np(void *t, uint64_t *id) { (void)t; *id = GetCurrentThreadId(); return 0; }
+#else
+#include <sys/syscall.h>
+static inline int pthread_threadid_np(void *t, uint64_t *id) { (void)t; *id = (uint64_t)syscall(SYS_gettid); return 0; }
+#endif
 static inline uint64_t clock_gettime_nsec_np(clockid_t clk) {
     struct timespec ts;
     if (clock_gettime(clk, &ts)) return 0;

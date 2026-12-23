@@ -7,7 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "../runtime/platform.h"
+#endif
 
 #include "../runtime/logline.h"   // [UIT 0362] uit_logline: one write per line
 #define LOG(...) uit_logline("[totk-dlss] " __VA_ARGS__)
@@ -95,6 +99,11 @@ PFN_vkGetInstanceProcAddr dlss_vk_loader(PFN_vkGetInstanceProcAddr loader) {
         atomic_store(&g_state, -1);
         return loader;
     }
+#ifndef _WIN32   // [UIT 0573] Streamline is Windows only
+    atomic_store(&g_state, -1);
+    LOG("DLSS needs Windows: FSR instead");
+    return loader;
+#else
     wchar_t dir[MAX_PATH];
     DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
     while (n && dir[n - 1] != L'\\' && dir[n - 1] != L'/') n--;
@@ -103,6 +112,7 @@ PFN_vkGetInstanceProcAddr dlss_vk_loader(PFN_vkGetInstanceProcAddr loader) {
     if (!sl) { atomic_store(&g_state, -1); LOG("DLSS not available: FSR instead"); return loader; }
     atomic_store(&g_state, 1);
     return sl;
+#endif
 }
 
 void dlss_device_created(VkPhysicalDevice gpu) {

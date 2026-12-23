@@ -21,7 +21,7 @@ TABS = {'graphics': 'Graphics', 'performance': 'Performance', 'game': 'Game', 'm
 EXTRA = {
     'Play': ['Play', 'Play with log', 'Recommended for this PC', 'Reset all settings', 'Open game folder', 'Quit'],
     'About': ['Open game folder', 'Open ultrainstincttears.cfg', 'Open logs folder', 'Open save backups', 'Install update',
-              'Install update > Restart launcher', 'Install update > Play', 'Rebuild the game', 'Report a problem', 'Faster game code (PGO)',
+              'Install update > Restart launcher', 'Install update > Play', 'Rebuild the game', 'Report a problem', 'Faster game code (PGO)', 'Compare benchmarks',
               'PGO button'],
     'Mods': ['Disable Mods', 'Enable Mods', 'Install from a file', 'Install a mod folder', 'Turn all mods on',
              'Open the mods folder'],

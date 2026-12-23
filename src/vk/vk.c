@@ -7,7 +7,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <pthread.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -72,8 +74,13 @@ static int create_instance(SDL_Window *window) {
     PFN_vkGetInstanceProcAddr gipa = NULL;
     if (window) gipa = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
     else {   // no window (TOTK_HEADLESS): SDL's video subsystem is not up, so the loader is loaded here
+#ifdef _WIN32
         HMODULE m = LoadLibraryA("vulkan-1.dll");
         if (m) gipa = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(m, "vkGetInstanceProcAddr");
+#else   // [UIT 0573]
+        SDL_SharedObject *m = SDL_LoadObject("libvulkan.so.1");
+        if (m) gipa = (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(m, "vkGetInstanceProcAddr");
+#endif
     }
     if (!gipa) { LOG("no Vulkan loader (vulkan-1.dll)"); return 0; }
     gipa = dlss_vk_loader(gipa);   // TOTK_UPSCALER=dlss: NVIDIA Streamline's interposer when it is there, else unchanged

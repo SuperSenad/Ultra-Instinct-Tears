@@ -61,7 +61,7 @@ The original game runs at 30 FPS. UIT gives you options to target **30 or 60 FPS
 
 A lot of the work has gone into the CPU side of the game: improving translated game code, spreading work across more threads, improving thread placement on hybrid Intel CPUs, and reducing overhead when submitting frames. There are also options for stutter and CPU behavior, so you can compare settings on your own system instead of being stuck with one set of tweaks.
 
-If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**.
+If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**. If you don't want to go through the steps, the same page can use a ready-made recording from my PC instead.
 
 On an NVIDIA card, **Graphics > More display settings > Skip the Windows desktop (NVIDIA)** can send the fullscreen picture straight to your screen instead of through the Windows desktop. On our test PC (RTX 3080 Ti, 4K) that was about 8% more frames in Lookout Landing.
 
@@ -202,10 +202,12 @@ The updater backs up files it replaces and attempts to roll back if the build fa
 
 > **Tested hardware.** I've only ever tested this on one PC: an Intel Core i9-12900K, an NVIDIA RTX 3080 Ti and 32 GB
 > of RAM. If you're on an AMD CPU, an AMD GPU or Intel Arc, honestly, I don't know how it'll behave. It might be fine
-> and it might not. Reports from other hardware are very welcome, good or bad.
+> and it might not. Reports from other hardware are very welcome, good or bad: **About > Compare benchmarks > Share my result**
+> fills in the form for you.
 
 There's no Mac or Linux version. I didn't have the time to optimize the Windows port this quickly and build Mac and
-Linux ports on top of that. The Windows build also doesn't run under Proton or Wine right now.
+Linux ports on top of that. The code now builds and starts on Linux ([BUILDING.md](BUILDING.md#linux-experimental)), but nobody has
+played on it yet. The Windows build also doesn't run under Proton or Wine right now.
 
 ## First-time setup
 
@@ -315,6 +317,8 @@ single-thread bound. A few things help:
 
 - Start from "Recommended for this PC" and change things one at a time.
 - Do the PGO steps once you're happy with your settings (About > Faster game code (PGO)). Redo them after big updates.
+- To see what a setting does for you: stand somewhere busy, press Shift+F8, change the setting, go back to the same spot and press
+  Shift+F8 again. **About > Compare benchmarks** shows the difference.
 - Use Play with log when comparing, so you have the numbers afterwards.
 - 60 FPS is the target I care about. 120 is there, but it's experimental.
 

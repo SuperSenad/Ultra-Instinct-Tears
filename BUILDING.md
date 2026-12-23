@@ -100,6 +100,18 @@ launcher and `setup.py` copy it to `ultrainstincttears.cfg` once (the old file s
 - The game starts with a black window or a Vulkan error: update the graphics driver (Vulkan 1.3 with
   `VK_EXT_shader_object` is needed).
 
+## Linux (experimental)
+
+The game's engine compiles and links on Linux. Nobody has played with it yet, so this is for people who want to help.
+
+```
+python3 tools/build_linux.py --check     # everything but the game's code; needs no game files
+python3 tools/build_linux.py             # the game, once data/generated holds the code translated from your own dump
+```
+
+The top of `tools/build_linux.py` lists the packages it needs. Setup and the launcher's build are still Windows only, and so is DLSS;
+FSR is there.
+
 ## Making the builder package (maintainers)
 
 ```

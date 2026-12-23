@@ -35,3 +35,27 @@ static inline uint32_t arc4random_uniform(uint32_t n) {
     return r % n;
 }
 #endif
+
+// [UIT 0573] The Windows C runtime names the host code uses, by their POSIX equivalents.
+#include <fcntl.h>
+#include <stdlib.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+#ifndef O_BINARY
+#define O_BINARY 0   // (every file is binary here)
+#endif
+#ifndef LOCALE_NAME_MAX_LENGTH
+#define LOCALE_NAME_MAX_LENGTH 85
+#endif
+#define _stricmp strcasecmp
+static inline int uit_chsize_s(int fd, long long n) { return ftruncate(fd, (off_t)n) ? -1 : 0; }
+#define _chsize_s uit_chsize_s
+static inline void *uit_aligned_malloc(size_t n, size_t align) { void *p; return posix_memalign(&p, align, n) ? NULL : p; }
+#define _aligned_malloc uit_aligned_malloc
+#define _aligned_free free
+static inline int uit_localtime_s(struct tm *out, const time_t *t) { return localtime_r(t, out) ? 0 : -1; }
+static inline int uit_gmtime_s(struct tm *out, const time_t *t) { return gmtime_r(t, out) ? 0 : -1; }
+#define localtime_s uit_localtime_s
+#define gmtime_s uit_gmtime_s
+#define _mkgmtime timegm
