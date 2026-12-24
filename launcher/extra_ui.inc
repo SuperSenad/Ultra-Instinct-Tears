@@ -48,6 +48,7 @@
         scroll[tab] = scroll_to[tab] = 0, focus[tab] = 0, sv.col = 0, sv.want_key.clear();
         sv_view(0);
         sv.view.yaw = 0.5f, sv.view.pitch = 0.1f;
+        svrise = false, xreplace = -1, xchoose = false;
         build_items(), clamp_focus();
         frect_valid = false, follow = true;
     }
@@ -199,6 +200,17 @@
         if (svcells.empty() && xp.mine && !searching()) sv_note(1, "Your Compendium is empty in this save.");
     }
     void x_build_builds() {
+        if (xchoose && xreplace >= 0 && xreplace < (int)xp.builds.size()) {   // [UIT 0590] what goes in its place, without the system's dialog
+            sv_heading(("Replace build " + num(xreplace + 1) + " with").c_str());
+            if (xp.files.empty()) sv_note(1, "There are no .cai files in the build folder yet.");
+            for (int i = 0; i < (int)xp.files.size(); i++) {
+                char key[24];
+                SDL_snprintf(key, sizeof key, "file:%d", i);
+                sv_link(key, xp.files[i].substr(0, xp.files[i].size() - 4), "", "", "", [this, i] { mini::string f = join(x_folder(), xp.files[i]); xchoose = false; x_replace(f); sv_refresh(); });
+            }
+            sv_action("browse", "Browse\xE2\x80\xA6", "", "", [this] { x_browse(); });
+            return;
+        }
         x_save_row();
         sv_heading("Your builds");
         if (xp.builds.empty() && !searching()) sv_note(1, "No builds in this save. The game keeps the last ones you made once you have Autobuild.");
@@ -238,13 +250,20 @@
         modal.alt = "Replace\xE2\x80\xA6";
         modal.on_alt = [this, i] {
             if (!sv_guard()) return;
-            xreplace = i;
+            xreplace = i, xchoose = true;
+            x_enter();
+            scroll[tab] = scroll_to[tab] = 0, focus[tab] = 0;
+            sv_refresh();
+        };
+    }
+    bool xchoose = false;                   // choosing the file for build xreplace
+    bool x_back() { if (!xchoose) return false; int i = xreplace; xchoose = false, xreplace = -1; char k[24]; SDL_snprintf(k, sizeof k, "build:%d", i); sv.want_key = k; sv_refresh(); return true; }
+    void x_browse() {
             static const SDL_DialogFileFilter f[] = {{"Autobuild files (cai)", "cai"}};
             SDL_ShowOpenFileDialog([](void *u, const char *const *files, int) {
                 App *a = (App *)u;
                 if (files && files[0]) { SDL_LockMutex(a->xmu); a->xpicked = files[0]; SDL_UnlockMutex(a->xmu); }
             }, this, win, f, 1, x_folder().c_str(), false);
-        };
     }
     int xreplace = -1;
     SDL_Mutex *xmu = SDL_CreateMutex();
@@ -269,7 +288,10 @@
         SDL_LockMutex(xmu);
         p.swap(xpicked);
         SDL_UnlockMutex(xmu);
-        if (p.empty() || xreplace < 0 || xreplace >= (int)xp.builds.size()) return;
+        if (!p.empty()) xchoose = false, x_replace(p), sv_refresh();
+    }
+    void x_replace(const mini::string &p) {   // build xreplace of the save becomes this file
+        if (xreplace < 0 || xreplace >= (int)xp.builds.size()) return;
         mini::string f, why, err, cur;
         const save::SlotInfo &s = sv.slots[xp.slot];
         if (!save::read_file(p, &f) || !build_valid(f)) { message("Nothing was changed", "That file is not an Autobuild creation."); return; }
@@ -364,7 +386,8 @@
         // the markers of this layer
         int n, hk = -1, hi = -1;
         const MapKind *t = map_kinds(&n);
-        float near = d.px(12) * d.px(12), r0 = d.px(mini::clamp(3.2f + xp.zoom * 0.35f, 3.5f, 7.0f));
+        float px = pad_dev ? (a.x + b.x) / 2 : mx, py = pad_dev ? (a.y + b.y) / 2 : my;   // [UIT 0590] a controller points with the middle of the map
+        float near = pad_dev ? d.px(24) * d.px(24) : d.px(12) * d.px(12), r0 = d.px(mini::clamp(3.2f + xp.zoom * 0.35f, 3.5f, 7.0f));
         if (xp.ok && part < 0)
             for (int i = n - 1; i >= 0; i--) {
                 if (!xp.shown[i]) continue;
@@ -377,8 +400,8 @@
                     d.dl->AddCircleFilled(q, r0 + d.px(1.6f), IM_COL32(8, 14, 16, 215), 20);
                     if (f) d.dl->AddCircleFilled(q, r0, x_color(i), 20);
                     else d.dl->AddCircle(q, r0 - d.px(0.6f), x_color(i), 20, d.px(1.9f));       // still to find: a ring
-                    float dd = (q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my);
-                    if (live && !pad_dev && dd < near) near = dd, hk = i, hi = j;
+                    float dd = (q.x - px) * (q.x - px) + (q.y - py) * (q.y - py);
+                    if (live && dd < near) near = dd, hk = i, hi = j;
                 }
             }
         // Link
@@ -402,12 +425,19 @@
             d.rect(o, {o.x + w, o.y + h}, alpha(pal::bg, 0.94f), d.px(7)), d.outline(o, {o.x + w, o.y + h}, pal::line, d.px(7), d.px(1));
             d.text(d.semi, d.fs(14.5f), {o.x + d.px(10), o.y + d.px(7)}, pal::text, l), d.text(d.reg, d.fs(13), {o.x + d.px(10), o.y + d.px(9) + s1.y}, pal::dim, l2);
         };
+        if (pad_dev && part < 0) {
+            d.dl->AddCircle({px, py}, d.px(15), IM_COL32(8, 14, 16, 230), 36, d.px(5)), d.dl->AddCircle({px, py}, d.px(15), IM_COL32_WHITE, 36, d.px(2));
+            for (int i = 0; i < 4; i++) {
+                float dx = i == 0 ? 1.0f : i == 1 ? -1.0f : 0, dy = i == 2 ? 1.0f : i == 3 ? -1.0f : 0;
+                for (int e = 0; e < 2; e++) d.dl->AddLine({px + dx * d.px(15), py + dy * d.px(15)}, {px + dx * d.px(23), py + dy * d.px(23)}, e ? IM_COL32_WHITE : IM_COL32(8, 14, 16, 230), d.px(e ? 2 : 5));
+            }
+        }
         if (hk >= 0) {   // the kind in the singular, and where, as the game shows it
             const MapSpot &s = t[hk].spot[hi];
             char c[64];
             SDL_snprintf(c, sizeof c, "%04d, %04d, %04d", s.x, -s.z, s.y - 105);
             mini::string l = x_one(t[hk].name);
-            tag({mx + d.px(14), my + d.px(12)}, l + (xp.found[hk][hi] ? "" : " (not found)"), c);
+            tag({px + d.px(pad_dev ? 20 : 14), py + d.px(pad_dev ? 18 : 12)}, l + (xp.found[hk][hi] ? "" : " (not found)"), c);
         }
         d.dl->PopClipRect();
         d.outline(a, b, pal::line, d.px(10), d.px(1));
@@ -554,15 +584,15 @@
         switch (a.a) {
         case A_PagePrev: case A_PageNext: x_go(xp.page + (a.a == A_PageNext ? 1 : -1)); return true;
         case A_Grab: if (xp.page == X_Museum && anim_count()) anim_pick(sv.anim + 1); return true;
-        case A_Reset: return true;
+        case A_Reset: if (xp.page == X_Museum && anim_count()) anim_pick(sv.anim - 1); return true;   // [UIT 0590]
         default: return false;
         }
     }
     void x_hints(mini::vector<Hint> &h, const SvRow *r) {
         if (r && r->on && (r->k == SvRow::Num || r->k == SvRow::Choice)) h.push_back({G_Change, "Change", A_Right});
         bool model = r && r->key.rfind("book:", 0) == 0;
-        if (model && anim_count()) h.push_back({G_Accept, anim_on() ? "Stop" : "Play animation", A_Accept}), h.push_back({G_Grab, "Next animation", A_Grab});
-        else if (r && r->on && (r->k == SvRow::Toggle || r->k == SvRow::Action || r->key.rfind("build:", 0) == 0)) h.push_back({G_Accept, r->k == SvRow::Toggle ? "Toggle" : r->k == SvRow::Action ? "Select" : "Open", A_Accept});
+        if (model && anim_count()) h.push_back({G_Accept, anim_on() ? "Stop" : "Play animation", A_Accept}), h.push_back({G_Reset, "Previous", A_Reset}), h.push_back({G_Grab, "Next", A_Grab});
+        else if (r && r->on && (r->k == SvRow::Toggle || r->k == SvRow::Action || r->key.rfind("build:", 0) == 0 || xchoose)) h.push_back({G_Accept, r->k == SvRow::Toggle ? "Toggle" : r->k == SvRow::Action ? "Select" : xchoose ? "Choose" : "Open", A_Accept});
         h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
         h.push_back({G_Page, "Section", A_PageNext});
         h.push_back({G_Search, "Search", A_Search});

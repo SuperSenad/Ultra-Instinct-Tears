@@ -59,6 +59,7 @@
     bool svlift = false;                    // [UIT 0588] held with the right button: up and down
     int svmove = 0;                         // the up (1) or down (-1) button is held
     bool l3held = false, l3used = false;
+    bool svrise = false;                    // [UIT 0590] the right stick: height and zoom, not the camera
     GameText texts;                         // [UIT 0586] names of places
     int svpeek = -1;                        // the slot whose numbers svpeek_st has
     save::Stats svpeek_st;
@@ -287,7 +288,7 @@
         w.push_back({kLink3, 0}), w.push_back({kHand3, 0});
         return w;
     }
-    bool sv_model_shown() const { return sv_is_open() && now - sv3at < 0.2 && modal.kind == Modal::None; }
+    bool sv_model_shown() const { return (sv_is_open() || tab == TAB_EXTRA) && now - sv3at < 0.2 && modal.kind == Modal::None; }
     void sv_turn(float dx, float dy) {   // pixels
         sv.view.yaw += dx * 0.011f / d.s;
         sv.view.pitch = mini::clamp(sv.view.pitch + dy * 0.008f / d.s, -1.2f, 1.2f);
@@ -311,12 +312,13 @@
         if (x == 0 && y == 0) return;
         dev = Device::Gamepad;
         if (map) { x_map_move(-x * 900 * d.s * (float)dt, -y * 900 * d.s * (float)dt); return; }
-        if (l3held) { l3used = true, sv_lift(-y * 1.3f * (float)dt / SDL_sqrtf(sv.view.zoom)), sv_zoom(SDL_powf(4.0f, x * (float)dt)); return; }
+        if (l3held) l3used = true;
+        if (svrise != l3held) { sv_lift(-y * 1.3f * (float)dt / SDL_sqrtf(sv.view.zoom)), sv_zoom(SDL_powf(4.0f, x * (float)dt)); return; }
         sv_turn(x * 290 * d.s * (float)dt, y * 190 * d.s * (float)dt);
     }
-    void sv_l3(bool down) {   // pressed: the next view; held: the right stick moves up and down, and closer
+    void sv_l3(bool down) {   // [UIT 0590] pressed: the right stick changes between the camera and height and zoom; held: only until it is let go
         if (down) { l3held = sv_model_shown(), l3used = false; if (x_map_shown()) x_layer(1); }
-        else { if (l3held && !l3used && sv_model_shown()) sv_view(sv.preset + 1), sv_row_values(); l3held = false; }
+        else { if (l3held && !l3used && sv_model_shown()) svrise = !svrise; l3held = false; }
     }
     bool sv_wheel(float n) {   // over the model: closer
         if (x_map_wheel(n)) return true;
@@ -398,7 +400,7 @@
             round_button({x, y}, {x + q, y + q}, live, 3, [this] { svmove = 1, sv_lift(0.05f); });
             round_button({x, y + q + d.px(6)}, {x + q, y + q * 2 + d.px(6)}, live, 1, [this] { svmove = -1, sv_lift(-0.05f); });
             ImVec2 ts = d.measure(d.reg, d.fs(13), "Height");
-            d.text(d.reg, d.fs(13), {x + q + d.px(9), y + q + d.px(3) - ts.y / 2}, pal::dim, "Height");
+            d.text(d.reg, d.fs(13), {x + q + d.px(9), y + q + d.px(3) - ts.y / 2}, pad_dev && svrise != l3held ? pal::teal : pal::dim, "Height");
         }
         float hf = d.fs(13), hy = b.y - d.px(18), gap = d.px(18), in = d.px(7), th2 = d.measure(d.reg, hf, "Ag").y / 2;
         if (bar) {   // the animations: back, its name, on, play
@@ -412,7 +414,9 @@
             round_button({x + q * 2 + nw + d.px(8), y}, {x + all, y + q}, live, on ? 5 : 4, [this] { anim_play(); });
         }
         // what moves it: icons and a word, along the bottom
-        struct { const char *w; int g; } h[3] = {{"Camera", 0}, {pad_dev ? "View" : "Zoom", 1}, {"Height", 2}};
+        static const char *const both = "Height / zoom";
+        bool rise = svrise != l3held;
+        struct { const char *w; int g; } h[3] = {{pad_dev && rise ? both : "Camera", 0}, {!pad_dev ? "Zoom" : rise ? "Camera" : both, 1}, {"Height", 2}};
         int nh = 2 + !pad_dev;
         float g = d.px(24), all = -gap;
         for (int i = 0; i < nh; i++) all += g + in + d.measure(d.reg, hf, h[i].w).x + gap;

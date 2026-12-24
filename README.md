@@ -171,6 +171,8 @@ The **Extra** tab has three things that aren't in the game:
 - **Museum** has everything from the Hyrule Compendium in 3D, with animations for the creatures and monsters. (A few things, like Taluses and ChuChus, only have a picture for now.)
 - **Autobuild** shows your saved builds, schema stones and Yiga schematics in 3D. You can save a build as a `.cai` file to share, or put one from somewhere else in its place.
 
+All of it works with a controller too. In the 3D views, press the left stick to switch the right stick between the camera and height and zoom.
+
 It all reads your save and your own copy of the game. Only replacing a build changes your save, and it's backed up first.
 
 ### Photo mode

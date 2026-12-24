@@ -355,6 +355,8 @@ CASES = [
      "savefocus:slot:1;accept;page:5;checkdyed:Red=6;back;tab:0", None),
     # [UIT 0587] the Extra tab (tab 7): the map, the museum and the builds, with made-up saves and no game files
     ("extra empty", True, USER_CFG, "tab:7;checktab:7;extra:1;checksave:rows=0;extra:2;savefocus:stone:11;accept;page:1;back;checktab:0", None),
+    # [UIT 0590] the map with the right stick (the models need the game's files)
+    ("saves open extra stick", True, USER_CFG, "pad;tab:7;wait:3;stick:1,0,1;checkview:mapx>100;stick:-1,0,2;checkview:mapx<0;padbtn:ls;padbtn:rs;page:1;padbtn:x;padbtn:ls;page:1;padbtn:ls;back;tab:0", None),
     ("saves open extra", True, USER_CFG, "pad;tab:7;savefocus:save;right;left;savefocus:layer;right;right;right;savefocus:zoom;right;accept;savefocus:marks;right;right;right;savefocus:kind:20;accept;"
      "search:shrines;savefocus:kind:0;back;back;page:1;page:1;savefocus:yiga:33;accept;page:1;padbtn:x;padbtn:y;tab:5;checksave:slots=3;tab:7;savefocus:save;tab:0", None),
     ("saves open cannot dye", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;page:5;savefocus:entry:3;accept;savefocus:dye;accept;checksave:dirty=0;padbtn:x;checksave:dirty=0;back;back;tab:0", None),

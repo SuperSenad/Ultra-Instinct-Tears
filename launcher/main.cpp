@@ -723,7 +723,7 @@ struct App {
         if (t == TAB_MODS && task_kind == T_None) mods_reload();   // rebuilds the items
         if (t == TAB_SAVES && sv.page == SP_Slots) sv.scanned = false;   // [UIT 0475] look at the disk again
         if (t == TAB_EXTRA) x_enter();   // [UIT 0587]
-        sv.anim_t = -1;
+        sv.anim_t = -1, svrise = false, xchoose = false;
         build_items();
         clamp_focus();
         frect_valid = false;
@@ -2875,6 +2875,7 @@ struct App {
         if (tab == TAB_PLAY) { press_button(B_Quit); return; }
         if (tab == TAB_MODS && grab >= 0) { grab = -1; return; }
         if (searching()) { set_sfield(true); follow = true; return; }   // [UIT 0251] B / Esc on a result: back to the field
+        if (tab == TAB_EXTRA && x_back()) return;
         if (tab == TAB_SAVES && sv_back()) return;   // [UIT 0475] one page up in the save editor
         if (!items.empty() && (items[focus[tab]].kind == Item::Row || items[focus[tab]].kind == Item::Button)) {   // inside an opened group: fold it
             mini::string k = items[focus[tab]].gid;
@@ -5428,6 +5429,21 @@ struct App {
             sv_refresh();
         } else if (c == "walk") xp.shot_t = atof(arg.c_str());
         else if (c == "kinds") { for (int i = 0; i < 32; i++) xp.shown[i] = n >> i & 1; sv_refresh(); }
+        else if (c == "stick") {   // [UIT 0590] stick:X,Y,SECONDS: the right stick held like that
+            float x = 0, y = 0, s = 0;
+            sscanf(arg.c_str(), "%f,%f,%f", &x, &y, &s);
+            double was = dt;
+            dt = 1 / 60.0;
+            for (int k = 0; k < (int)(s * 60 + 0.5f); k++) sv_stick(x, y);
+            dt = was;
+        } else if (c == "checkview") {   // checkview:yaw|pitch|height|zoom|anim>N or <N
+            size_t o = arg.find('>');
+            bool more = o != mini::string::npos;
+            if (!more) o = arg.find('<');
+            mini::string what = arg.substr(0, o);
+            float v = what == "yaw" ? sv.view.yaw : what == "pitch" ? sv.view.pitch : what == "height" ? sv.view.height : what == "zoom" ? sv.view.zoom : what == "anim" ? (float)sv.anim : what == "mapx" ? xp.cx : 0, w = (float)atof(arg.c_str() + o + 1);
+            SDL_Log("script: check view %s %s (have %.3f)", arg.c_str(), (more ? v > w : v < w) ? "ok" : "FAILED", v);
+        }
         else if (c == "animate") sv.clock = atof(arg.c_str());   // [UIT 0584] seconds into the armor viewer's animation
         else if (c == "turn") sv.view.yaw = atoi(arg.c_str()) / 57.3f;   // [UIT 0582] degrees
         else if (c == "checkarmor") {   // [UIT 0582] checkarmor:0 off, 1 loading, 2 shown, 3 no model
@@ -5531,12 +5547,13 @@ struct App {
         } else if (c == "text") { for (char ch : arg) { char t[2] = {ch, 0}; text_input(t); } run_actions(); }
         else if (c == "padbtn") {
             static const char *names[] = {"a", "b", "x", "y", "view", "start", "lb", "rb", "up", "down", "left", "right",
-                                          "south", "east", "west", "north", "rs"};
+                                          "south", "east", "west", "north", "rs", "ls"};
             static const int btns[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
                                        SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
                                        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
                                        SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_SOUTH,
-                                       SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
+                                       SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+                                       SDL_GAMEPAD_BUTTON_LEFT_STICK};
             int b = -1;
             for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) if (arg == names[k]) b = btns[k];
             if (b < 0) SDL_Log("script: check padbtn %s FAILED (unknown button)", arg.c_str());

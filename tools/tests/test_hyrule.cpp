@@ -31,7 +31,7 @@ static mini::string cai(char mark) {
     return b;
 }
 
-int main() {
+int main(int argc, char **argv) {   // `test_hyrule --sample DIR` writes the made-up save as DIR/progress.sav and one of its builds as DIR/other.cai
     {   // the path
         mini::string f;
         f.resize(0x168 + 4 * 100, 0);
@@ -82,6 +82,10 @@ int main() {
     CHECK(q.size() == 2 && q[0].at == 2 && q[0].number == 1 && q[0].cai[12] == 'b' && q[1].at == 0 && q[1].cai == a);
     mini::string file = build_file(s, q[0]);
     CHECK(file.size() == 6688 + 24 && build_valid(file) && !build_valid(file.substr(1)) && !build_valid(""));
+    if (argc > 2 && !strcmp(argv[1], "--sample")) {
+        mini::string err;
+        return !save::write_file_atomic(mini::string(argv[2]) + "/progress.sav", s.data, &err) || !save::write_file_atomic(mini::string(argv[2]) + "/other.cai", file, &err);
+    }
     save::Save t = s;
     CHECK(!build_replace(&t, 1, file) && !build_replace(&t, 30, file) && !build_replace(&t, 0, "CmbAct") && t.data == s.data);   // an empty place has no room
     CHECK(build_replace(&t, 0, file));
