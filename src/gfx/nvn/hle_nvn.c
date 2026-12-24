@@ -3463,7 +3463,7 @@ static uint64_t fg_capped(uint64_t period) {
     if (!on || !vk_fg_on() || !totk_fps_realtime()) return period;
     uint64_t p = fg_period(period, uit_screen_hz());
     static uint64_t said;
-    if (p != period && said != p) { said = p; LOG("[UIT 0580] frame generation: the game runs at %.1f FPS, just under half of the screen's %.0f Hz, so no picture waits for the screen (TOTK_FG_CAP)", 1e9 / (double)p, uit_screen_hz()); }
+    if (p != period && said != p) { said = p; LOG("[UIT 0580] frame generation: the game runs at %.1f FPS, just under half of the screen's %.0f Hz, so it can catch up after a hitch (TOTK_FG_CAP)", 1e9 / (double)p, uit_screen_hz()); }
     return p;
 }
 static uint64_t present_period(const win_t *o) {
