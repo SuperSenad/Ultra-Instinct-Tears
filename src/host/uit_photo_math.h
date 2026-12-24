@@ -20,6 +20,8 @@ typedef struct { double side, ahead, up, turn, tilt, roll, zoom; double look_yaw
 
 static inline double uph_clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 static inline double uph_wrap(double a) { while (a > M_PI) a -= 2 * M_PI; while (a < -M_PI) a += 2 * M_PI; return a; }
+// Two opposite buttons: 1, -1, or 0 for none or both
+static inline int uph_two(unsigned bits, int plus, int minus) { return (int)(bits >> plus & 1) - (int)(bits >> minus & 1); }
 static inline int uph_ok(UitV3 v) { return isfinite(v.x) && isfinite(v.y) && isfinite(v.z) && fabs(v.x) < 1e5 && fabs(v.y) < 1e5 && fabs(v.z) < 1e5; }
 
 // The camera the game has now. 0: not usable numbers.

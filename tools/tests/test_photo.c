@@ -41,6 +41,11 @@ int main(void) {
     for (int i = 0; i < 400; i++) uph_step(&c, &in, 0.1);
     CHECK(near_(sqrt(dot(c.pos, c.pos)), UIT_PHOTO_REACH));
     in = (UitPhotoIn){.side = 1, .speed = 5}; uph_step(&c, &in, 0.1); CHECK(c.pos.x > 0.4 && sqrt(dot(c.pos, c.pos)) <= UIT_PHOTO_REACH + 1e-6);
+    // opposite buttons: as doubles, the way the controller's are used
+    double t = uph_two(1u << 10, 10, 9); CHECK(t == 1);
+    t = uph_two(1u << 9, 10, 9); CHECK(t == -1);
+    t = uph_two(3u << 9, 10, 9); CHECK(t == 0);
+    t = uph_two(0, 10, 9); CHECK(t == 0);
     // a long hitch is one short step
     c = z, in = (UitPhotoIn){.ahead = 1, .speed = 5}; uph_step(&c, &in, 30); CHECK(near_(c.pos.z, -0.5));
     printf("%d checks, %d failed\n", n, bad);

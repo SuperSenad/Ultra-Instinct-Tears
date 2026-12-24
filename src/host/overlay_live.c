@@ -347,6 +347,7 @@ static void hk_action(int id) {
 static SDL_Scancode photo_key = SDL_SCANCODE_F2;
 static int photo_key_i, photo_pad_i, photo_was, photo_fast;
 static uint32_t photo_btn;      // the controller's buttons at the last look
+static uint32_t photo_held;     // what opened it and is still held
 static UitPhotoIn photo_in;     // the controller's part
 static SDL_Scancode photo_key_of(const char *v) {
     if (!strcmp(v, "-")) return SDL_SCANCODE_F2;
@@ -393,7 +394,7 @@ static void photo_toggle(const char *how) {
     fprintf(stderr, "[photo] asked for (%s)%s%s\n", how, why ? ": " : "", why ? why : "");
     if (why) { photo_say(why); return; }
     memset(&photo_in, 0, sizeof photo_in);
-    photo_fast = 0, photo_btn = ~0u;   // what is held now does nothing until it is let go
+    photo_fast = 0, photo_btn = photo_held = ~0u;   // what is held now does nothing until it is let go
     if (ov.open) set_open(0);
 }
 static void photo_shoot(void) { uit_shot_take("photo mode"); }
@@ -419,9 +420,11 @@ static void photo_pad(SDL_Gamepad *pad, uint32_t phys) {
     if (pad) {
         in.side = photo_axis(pad, SDL_GAMEPAD_AXIS_LEFTX), in.ahead = -photo_axis(pad, SDL_GAMEPAD_AXIS_LEFTY);
         in.turn = photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHTX), in.tilt = -photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
-        in.up = photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) - photo_axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-        in.roll = (phys >> SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER & 1) - (int)(phys >> SDL_GAMEPAD_BUTTON_LEFT_SHOULDER & 1);
-        in.zoom = (phys >> SDL_GAMEPAD_BUTTON_DPAD_UP & 1) - (int)(phys >> SDL_GAMEPAD_BUTTON_DPAD_DOWN & 1);
+        photo_held &= phys;   // the buttons that opened it steer nothing until they are let go
+        uint32_t live = phys & ~photo_held;
+        in.up = (photo_held >> 31 & 1 ? 0 : photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) - (photo_held >> 30 & 1 ? 0 : photo_axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+        in.roll = uph_two(live, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        in.zoom = uph_two(live, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
         uint32_t fresh = phys & ~photo_btn, nav = uit_ov_face_nav(fresh, ov.confirm_game);
         photo_btn = phys;
         if (fresh & 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK) photo_fast = !photo_fast;
