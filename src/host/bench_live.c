@@ -151,6 +151,8 @@ static int SDLCALL writer(void *arg) {
     return 0;
 }
 
+uint64_t vkp_generated(void);   // vk/present.c
+static uint64_t gen0;   // [UIT 0578] generated pictures shown before the run
 static void live_state(Job *j) {
     int w = 0, h = 0;
     if (win) SDL_GetWindowSizeInPixels(win, &w, &h);
@@ -189,6 +191,12 @@ static void live_state(Job *j) {
              w, h, fs ? ", full screen" : ", windowed", cw, ch, scene, up, upm, totk_fps_target(), totk_fps_start(),
              vkp_present_mode_name(), gb, mtl_frame_ahead_on() ? "on" : "off", bm && !strcmp(bm, "0") ? "off" : "on",
              sa && !strcmp(sa, "0") ? "off" : "on");
+    uint64_t gen = vkp_generated() - gen0, dt = SDL_GetTicks() - started_ms;   // [UIT 0578]
+    if (gen && dt) {
+        size_t l = strlen(j->live);
+        snprintf(j->live + l, sizeof j->live - l, "  Frame generation: on, %.1f generated pictures a second shown as well (not in the frame rate above)\n",
+                 (double)gen * 1000.0 / (double)dt);
+    }
     snprintf(j->gpu, sizeof j->gpu, "%s", vkc.props.deviceName);
 }
 
@@ -258,6 +266,7 @@ int uit_bench_toggle(void) {
     uit_ft_use(1);
     since = atomic_load_explicit(&g_uit_ft_head, memory_order_acquire);
     started_ms = SDL_GetTicks();
+    gen0 = vkp_generated();
     running = 1;
     res_until = 0;
     fprintf(stderr, "[bench] started: %d s\n", seconds);

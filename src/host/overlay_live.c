@@ -1050,19 +1050,31 @@ int uit_overlay_wait_ms(int idle_ms) { return uit_overlay_busy() ? 16 : idle_ms;
    compiled (Performance > Shaders > Asynchronous shaders), over the last half second. */
 extern uint64_t vkb_shader_load_ns;
 uint64_t vkb_shader_skipped_total(void);
-static char stall_text[96];
+uint64_t vkp_generated(void);   // vk/present.c
+static char stall_text[160];
+// [UIT 0578] with frame generation, first the pictures a second that reach the screen (the big number stays the game's own), and
+// when that is more than the screen can show
+static int gen_text(char *b, size_t n, double shown) {
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+    double hz = m ? m->refresh_rate : 0;
+    if (hz > 0 && shown > hz * 1.05 + 2) return snprintf(b, n, "%.0f with frame generation, more than your %.0f Hz screen can show: lower the frame rate target", shown, hz);
+    return snprintf(b, n, "%.0f shown with frame generation", shown);
+}
 static void fps_update(uint64_t now) {
-    static uint64_t t0, f0, w0, s0;
+    static uint64_t t0, f0, w0, s0, g0;
+    uint64_t gen = vkp_generated();
     uint64_t f = vkp_frames(), w = __atomic_load_n(&vkb_shader_load_ns, __ATOMIC_RELAXED), sk = vkb_shader_skipped_total();
-    if (!t0) { t0 = now; f0 = f; w0 = w; s0 = sk; return; }
+    if (!t0) { t0 = now; f0 = f; w0 = w; s0 = sk; g0 = gen; return; }
     if (now - t0 < 500) return;
     fps = (double)(f - f0) * 1000.0 / (double)(now - t0);
     double ms = f > f0 ? (double)(w - w0) / 1e6 / (double)(f - f0) : (double)(w - w0) / 1e6;
     snprintf(stall_text, sizeof stall_text, "Shader waits %.2f ms/frame \xc2\xb7 %llu left out", ms, (unsigned long long)(sk - s0));
+    if (gen > g0) gen_text(stall_text, sizeof stall_text, fps + (double)(gen - g0) * 1000.0 / (double)(now - t0));   // [UIT 0578]
     t0 = now;
     f0 = f;
     w0 = w;
     s0 = sk;
+    g0 = gen;
 }
 
 // [UIT 0301] the frame-time graph: the game thread records only while it is on; the last ~3 s are copied 10 times a
