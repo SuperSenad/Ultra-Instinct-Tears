@@ -74,7 +74,7 @@ static bool in_sarc(const Bytes &b, const char *name, const unsigned char **p, s
 }
 
 template <class T> static void sort_id(mini::vector<T> &v) {
-    qsort(v.data(), v.size(), sizeof(T), [](const void *a, const void *b) { return strcmp(((const T *)a)->id.c_str(), ((const T *)b)->id.c_str()); });
+    if (v.size() > 1) qsort(v.data(), v.size(), sizeof(T), [](const void *a, const void *b) { return strcmp(((const T *)a)->id.c_str(), ((const T *)b)->id.c_str()); });
 }
 
 int SDLCALL GameText::worker(void *self) {

@@ -80,7 +80,7 @@
             if (l > 4 && !SDL_strcasecmp(n + l - 4, ".cai")) ((mini::vector<mini::string> *)u)->push_back(n);
             return SDL_ENUM_CONTINUE;
         }, &xp.files);
-        qsort(xp.files.data(), xp.files.size(), sizeof(mini::string), [](const void *a, const void *b) { return SDL_strcasecmp(((const mini::string *)a)->c_str(), ((const mini::string *)b)->c_str()); });
+        if (xp.files.size() > 1) qsort(xp.files.data(), xp.files.size(), sizeof(mini::string), [](const void *a, const void *b) { return SDL_strcasecmp(((const mini::string *)a)->c_str(), ((const mini::string *)b)->c_str()); });
     }
     mini::string x_folder() const { return join(dir, "autobuild"); }
     void x_save_row() {

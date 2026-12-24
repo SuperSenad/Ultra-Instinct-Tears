@@ -50,6 +50,7 @@ EXTRA = {
 }
 # Built and run by a script of their own, which is what runs them here.
 DRIVEN = {
+    'test_benchcmp.cpp': ['sh', 'tools/tests/run_benchcmp.sh'],
     'test_ap_stub.c': ['sh', 'tools/tests/run_ap_stub.sh'],
     'test_excl_preempt.c': ['sh', 'tools/tests/run_excl_preempt.sh'],
     'test_gamepics.cpp': ['sh', 'tools/tests/run_gamepics.sh'],

@@ -1,5 +1,5 @@
 // [UIT 0572] launcher/benchcmp.h on a report as src/host/uit_bench.c writes it.
-//   cc -c -O2 -Isrc/host src/host/uit_bench.c -o /tmp/bc_b.o && c++ -O2 -Wall -Ilauncher -Isrc/host tools/tests/test_benchcmp.cpp /tmp/bc_b.o -lm -o /tmp/bc && /tmp/bc
+// built and run by tools/tests/run_benchcmp.sh
 #include <stdio.h>
 #include "benchcmp.h"
 #include "uit_bench.h"
