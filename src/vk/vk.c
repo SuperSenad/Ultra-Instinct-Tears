@@ -407,6 +407,13 @@ static int create_device(void) {
     const char *pqe = getenv("TOTK_VK_PRESENT_QUEUE");
     int pq_want = !(pqe && pqe[0] == '0' && !pqe[1]);
     int pq_two = pq_want && vkc.surface && fam_queues >= 2;
+    // [UIT 0592] TOTK_VK_SCREEN_FIRST (on; =0 as before): the queue that puts finished frames on the screen comes before the one that
+    // draws. With both the same, a graphics card with no time to spare (Lookout Landing at 4K, about 105 drawn a second, RTX 3080 Ti)
+    // kept the finished picture waiting behind the next frames, up to 0.9 s: 5 to 11 frames a second reached the screen and the
+    // others were never shown, while the counter said 105. With it: 96 to 98, none lost, 8 ms at most between two.
+    const char *sfe = getenv("TOTK_VK_SCREEN_FIRST");
+    int screen_first = pq_two && !(sfe && sfe[0] == '0' && !sfe[1]);
+    if (screen_first) prio[0] = 0.0f;
     VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = vkc.family,
                                   .queueCount = pq_two ? 2u : 1u, .pQueuePriorities = prio};
     VkDeviceCreateInfo ci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1,
@@ -425,8 +432,8 @@ static int create_device(void) {
     vkc.pqueue = vkc.queue;
     if (pq_two) { vk.vkGetDeviceQueue(vkc.device, vkc.family, 1, &vkc.pqueue); vkc.pqueue_own = vkc.pqueue != VK_NULL_HANDLE; }
     if (!vkc.pqueue_own) vkc.pqueue = vkc.queue;
-    LOG("[UIT 0248] presents: %s (TOTK_VK_PRESENT_QUEUE%s; the family has %u queue%s)",
-        vkc.pqueue_own ? "on a second queue with a lock of its own" : "on the replay's queue, one lock as before",
+    LOG("[UIT 0248] presents: %s%s (TOTK_VK_PRESENT_QUEUE%s; the family has %u queue%s)",
+        vkc.pqueue_own ? "on a second queue with a lock of its own" : "on the replay's queue, one lock as before", screen_first ? ", before the drawing (TOTK_VK_SCREEN_FIRST)" : "",
         pq_want ? ", default" : "=0", fam_queues, fam_queues == 1 ? "" : "s");
     dlss_device_created(vkc.gpu);
     LOG("device: %u extensions; descriptor buffer %d, pipeline library %d, dynamic state 3 %d, vertex input %d, "

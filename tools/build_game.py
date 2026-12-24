@@ -553,6 +553,12 @@ def compile_then_link(run_ninja, lto, retry_jobs, check_objs=None, remake=None, 
             rc, out = run_ninja(None)
     if not rc:
         return 0
+    # [UIT 0593] the game was still open: its file cannot be replaced. That is not a failed ThinLTO link, which would compile
+    # the whole game again and leave the slower kind of link on.
+    if 'failed to write output' in out and ('ermission denied' in out or 'eing used' in out):
+        print('The new game file could not be saved because the game is still running (or another program has the file open). '
+              'Close it and start this again: what was built so far is kept.', flush=True)
+        return 1
     if not lto:
         print('Linking failed: the lines above say why.', flush=True)
         return 1

@@ -13,6 +13,7 @@
 #include "present_hdr.h"   // [UIT 0492]
 #include "latency.h"   // [UIT 0490]
 #include "fg_pace.h"   // [UIT 0574]
+#include "even_pace.h"   // [UIT 0591]
 #include "../runtime/platform.h"
 #include "overlay_vk.h"
 #include "../host/overlay_share.h"
@@ -210,8 +211,8 @@ static VkClearColorValue frame_colour(uint64_t n) {
 }
 
 // ---- output images: written by the replay thread, shown by the present thread
-#define OUTS 4   // [UIT 0579] the fourth only with frame generation (outs_n)
-static int outs_n(void) { return vk_fg_on() ? OUTS : 3; }
+#define OUTS 4   // [UIT 0579] the fourth only with frame generation or even frame timing (outs_n)
+static int outs_n(void) { return vk_fg_on() || totk_even_frames() ? OUTS : 3; }
 typedef struct {
     VkImage img; VkDeviceMemory mem; uint32_t w, h;
     int f16;                     // [UIT 0492] R16G16B16A16_SFLOAT (HDR10: the game's float frame), else B8G8R8A8_UNORM
@@ -301,7 +302,7 @@ int vkp_out_acquire(uint32_t w, uint32_t h, VkImage *image) { return vkp_out_acq
 static uint64_t g_given_up;   // finished frames never shown (mu)
 static int pending_of(int drop) {   // [UIT 0579] fg_pace.h, with mu held
     fg_out f[OUTS];
-    for (int i = 0; i < OUTS; i++) f[i] = (fg_out){g_out[i].state == 1, g_out[i].has_gen != 0, g_out[i].seq};
+    for (int i = 0; i < OUTS; i++) f[i] = (fg_out){g_out[i].state == 1, g_out[i].has_gen != 0 || totk_even_frames(), g_out[i].seq};   // [UIT 0591] kept: the next one is often handed over early
     return drop ? fg_drop(f, OUTS) : fg_next(f, OUTS);
 }
 static int pending_drop(void) { return pending_of(1); }
@@ -388,6 +389,8 @@ void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int cro
 
 // One window frame: the newest game frame (out, may be NULL: the cycling colour) fitted with its aspect ratio.
 static uint64_t g_pt[2][4];   // [UIT 0579] where present_one's time goes, ns: waiting for its slot, for a screen image, handing over, the GPU; [1]: the generated picture's
+static uint64_t g_pmax[4];   // [UIT 0591] the longest of each
+static void pt_add(uint64_t *pt, int k, uint64_t v) { pt[k] += v; if (v > g_pmax[k]) g_pmax[k] = v; }
 static int present_one(uint64_t n, unsigned slot, out_t *out) {
     uint64_t *pt = g_pt[out && out->has_gen == 2], p0 = plat_now_ns(), p1, p2;
     if (atomic_exchange(&resized, 0) || !swapchain) {
@@ -396,10 +399,10 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
         if (!create_swapchain()) return 0;
     }
     vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
-    p1 = plat_now_ns(); pt[0] += p1 - p0;
+    p1 = plat_now_ns(); pt_add(pt, 0, p1 - p0);
     uint32_t idx;
     VkResult r = vk.vkAcquireNextImageKHR(vkc.device, swapchain, UINT64_MAX, image_ready[slot], VK_NULL_HANDLE, &idx);
-    p2 = plat_now_ns(); pt[1] += p2 - p1;
+    p2 = plat_now_ns(); pt_add(pt, 1, p2 - p1);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { atomic_store(&resized, 1); return 0; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_check(r, "vkAcquireNextImageKHR"); return 0; }
     vk.vkResetFences(vkc.device, 1, &in_flight[slot]);
@@ -490,14 +493,14 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     r = s == VK_SUCCESS ? vk.vkQueuePresentKHR(vkc.pqueue, &pi) : s;
     vk_pqueue_unlock();
     vk_latency_present_end(lat_id);
-    p1 = plat_now_ns(); pt[2] += p1 - p2;
+    p1 = plat_now_ns(); pt_add(pt, 2, p1 - p2);
     if (!vk_check(s, "vkQueueSubmit2")) {
         if (shot) { vkp_shot_release(shot); uit_shot_failed("the frame was not submitted"); }
         return 0;
     }
     // the output image (and FSR's images, present_fsr.c) are free again after this -- also when the present failed
     if (out) vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
-    pt[3] += plat_now_ns() - p1;
+    pt_add(pt, 3, plat_now_ns() - p1);
     if (shot) uit_shot_ready(shot);   // copied (the fence above): a thread of its own writes the PNG
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&resized, 1);
     else if (r != VK_SUCCESS) { vk_check(r, "vkQueuePresentKHR"); return 0; }
@@ -550,6 +553,52 @@ static unsigned present_generated(uint64_t n, unsigned slot, out_t *o) {
     return (slot + 1) % FRAMES;
 }
 
+// [UIT 0591] Even frame timing: waits until the GPU has finished the frame, then until its turn (even_pace.h).
+static void present_even(const out_t *o) {
+    static even_pace pace;
+    static uint64_t t0, last_ready, last_sent;
+    static unsigned n, un_ready, un_sent;
+    static double avg, wait_ms, wait_max, back_max, ch_ready, ch_sent, la, lb;
+    static uint64_t back, gaps, timeouts;
+    int on = totk_even_frames();
+    uint64_t in = plat_now_ns();
+    if (back && (double)(in - back) / 1e6 > back_max) back_max = (double)(in - back) / 1e6;   // the longest from one frame's turn to the next frame
+    if (on && o->timeline) {
+        VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &o->timeline, .pValues = &o->value};
+        timeouts += vk.vkWaitSemaphores(vkc.device, &wi, 100000000ull) != VK_SUCCESS;
+    }
+    uint64_t now = plat_now_ns(), sent = now;
+    wait_ms += (double)(now - in) / 1e6;
+    if ((double)(now - in) / 1e6 > wait_max) wait_max = (double)(now - in) / 1e6;
+    if (on) {
+        uint64_t due = even_pace_due(&pace, now, o->seq);
+        if (due > now) { plat_sleep_until_ns(due); sent = plat_now_ns(); }
+    } else pace.ready = 0;
+    if (last_ready && now - last_ready < 100000000ull) {   // the log line: how even they were finished, and sent
+        double a = (double)(now - last_ready), b = (double)(sent - last_sent);
+        if (la > 0) ch_ready += fabs(a - la) / 1e6, ch_sent += fabs(b - lb) / 1e6;
+        la = a; lb = b;
+        avg = avg > 0 ? avg + (a - avg) * 0.02 : a;
+        n++; un_ready += a > avg * 1.25 || a < avg * 0.75; un_sent += b > avg * 1.25 || b < avg * 0.75;
+    } else { avg = la = 0; gaps++; }
+    back = sent; last_ready = now; last_sent = sent;
+    if (!t0) t0 = now;
+    else if (now - t0 >= 10000000000ull) {
+        LOG("[UIT 0591]   waits for the GPU: %.2f ms a frame, longest %.1f, given up %llu; longest until the next frame came %.1f ms; %llu gaps over 100 ms; %llu frames never shown so far",
+            n + gaps ? wait_ms / (double)(n + gaps) : 0, wait_max, (unsigned long long)timeouts, back_max, (unsigned long long)gaps, (unsigned long long)g_given_up);
+        {   double k = 1e-6 / (double)(n + gaps ? n + gaps : 1);
+            LOG("[UIT 0591]   ms a frame: its slot %.2f, a screen image %.2f, handing over %.2f, the GPU's copy %.2f; longest %.1f / %.1f / %.1f / %.1f",
+                (double)g_pt[0][0] * k, (double)g_pt[0][1] * k, (double)g_pt[0][2] * k, (double)g_pt[0][3] * k, (double)g_pmax[0] / 1e6, (double)g_pmax[1] / 1e6, (double)g_pmax[2] / 1e6, (double)g_pmax[3] / 1e6);
+            memset(g_pt[0], 0, sizeof g_pt[0]); memset(g_pmax, 0, sizeof g_pmax); }
+        wait_ms = wait_max = back_max = 0; gaps = timeouts = 0;
+        if (n) LOG("[UIT 0591] even frame timing %s: %.1f frames a second; more than a quarter off the pace: %.1f%% as the GPU finished them, %.1f%% as sent to the screen; kept %.2f ms on average, %.1f%% came too late to even out; from one frame to the next the time changes by %.2f ms as finished, %.2f as sent",
+                   on ? "on" : "off", 1e9 * n / (double)(now - t0), 100.0 * un_ready / n, 100.0 * un_sent / n, pace.n ? pace.sum_keep / (double)pace.n / 1e6 : 0,
+                   pace.n ? 100.0 * (double)pace.late / (double)pace.n : 0, ch_ready / n, ch_sent / n);
+        ch_ready = ch_sent = 0;
+        t0 = now; n = un_ready = un_sent = 0; pace.sum_keep = 0; pace.n = pace.late = 0;
+    }
+}
+
 static void *present_thread(void *unused) {
     (void)unused;
     { int plat_thread_game(void); plat_thread_game(); }   // [UIT 0089] TOTK_HYBRID_PLACEMENT: performance cores (hybrid CPUs)
@@ -567,6 +616,7 @@ static void *present_thread(void *unused) {
         if (pick >= 0) { g_out[pick].state = 2; g_last_out = pick; }
         pthread_mutex_unlock(&mu);
         if (pick >= 0 && fresh && g_out[pick].has_gen) slot = present_generated(shown, slot, &g_out[pick]);   // [UIT 0574]
+        else if (pick >= 0 && fresh) present_even(&g_out[pick]);
         // [UIT 0576] TOTK_FG_TEST=1 (a test): only the generated pictures, to look at them
         static int only = -1;
         if (only < 0) { const char *e = getenv("TOTK_FG_TEST"); only = e && e[0] == '1'; }

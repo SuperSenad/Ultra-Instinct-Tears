@@ -152,6 +152,8 @@ static int SDLCALL writer(void *arg) {
 }
 
 uint64_t vkp_generated(void);   // vk/present.c
+uint64_t vkp_presented(void);
+static uint64_t shown0;   // [UIT 0592]
 static uint64_t gen0;   // [UIT 0578] generated pictures shown before the run
 static void live_state(Job *j) {
     int w = 0, h = 0;
@@ -192,6 +194,10 @@ static void live_state(Job *j) {
              vkp_present_mode_name(), gb, mtl_frame_ahead_on() ? "on" : "off", bm && !strcmp(bm, "0") ? "off" : "on",
              sa && !strcmp(sa, "0") ? "off" : "on");
     uint64_t gen = vkp_generated() - gen0, dt = SDL_GetTicks() - started_ms;   // [UIT 0578]
+    if (dt && !gen) {   // [UIT 0592]
+        size_t l = strlen(j->live);
+        snprintf(j->live + l, sizeof j->live - l, "  On the screen: %.1f of these frames a second\n", (double)(vkp_presented() - shown0) * 1000.0 / (double)dt);
+    }
     if (gen && dt) {
         size_t l = strlen(j->live);
         snprintf(j->live + l, sizeof j->live - l, "  Frame generation: on, %.1f generated pictures a second shown as well (not in the frame rate above)\n",
@@ -266,7 +272,7 @@ int uit_bench_toggle(void) {
     uit_ft_use(1);
     since = atomic_load_explicit(&g_uit_ft_head, memory_order_acquire);
     started_ms = SDL_GetTicks();
-    gen0 = vkp_generated();
+    gen0 = vkp_generated(); shown0 = vkp_presented();
     running = 1;
     res_until = 0;
     fprintf(stderr, "[bench] started: %d s\n", seconds);

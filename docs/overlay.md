@@ -237,6 +237,7 @@ atomic store picked up by the reading thread, never `setenv`).
 | Colour | HDR output (test) (new, 0492) | TOTK_HDR | Graphics > HDR > HDR output (test) | saved; takes effect after a restart |
 | Colour | Peak brightness, Game brightness (paper white), HUD and menu brightness, Highlight hue correction (new, 0492) | TOTK_HDR_* | Graphics > HDR | constants rebuilt per present (present_hdr.c) |
 | Performance | Frame rate target (60 to 165) | TOTK_FPS | Performance > Frame rate > Frame rate target | fixed frame step and present clock follow; only when the run started above 30 |
+| Performance | Even frame timing (new, 0591) | TOTK_EVEN_FRAMES | Performance > Frame rate > Even frame timing | relaxed atomic per presented frame (present thread) and per game present; off = frames go out as they finish |
 | Performance | Frame pacing hold | TOTK_INTERVAL_HOLD | Performance > Frame rate > Frame pacing hold | read at each interval decision |
 | Performance | Lowest frame rate step | TOTK_MAX_INTERVAL | Performance > Frame rate > Lowest frame rate step | read at each interval decision |
 | Performance | Frame rate in the background (new, 0303) | TOTK_BG_FPS | Performance > Frame rate > Frame rate in the background | read per present; only applies while the window is not in front |

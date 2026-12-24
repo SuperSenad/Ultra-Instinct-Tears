@@ -24,6 +24,8 @@ const char *vkp_present_mode_name(void);   // the mode the current swapchain has
 int totk_fps_start(void);      // the target the run started with (totk_fps_ok, fps_unlock.c)
 int totk_fps_target(void);     // the target now
 int totk_fps_retarget(int fps);
+int totk_even_frames(void);    // [UIT 0591] frames go to the screen at an even pace
+void totk_even_frames_set(int on);
 void nvn_fps_retarget(int fps);   // the present clock follows at the game thread's next present
 
 // src/gfx/nvn/hle_nvn.c: TOTK_INTERVAL_HOLD (0..30) and TOTK_MAX_INTERVAL (2 = half rate, 1, 3, 0)

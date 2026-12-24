@@ -115,9 +115,19 @@ SWITCH(totk_fps_cooldown, totk_fps_realtime() && !off("TOTK_COOLDOWN_FIX"))   /*
 SWITCH(totk_fps_highfps_fix, totk_fps_target() > 30 && !off("TOTK_HIGHFPS_FIX"))
 SWITCH(totk_fps_fade_fix, totk_fps_highfps_fix() && !off("TOTK_FADE_FIX"))
 
+/* [UIT 0591] TOTK_EVEN_FRAMES (on; =0 off): finished frames go to the screen at an even pace (src/vk/even_pace.h, present.c). The
+   game's step is then averaged over 15 frames instead of 5: things move as evenly as the frames are shown. Live (the overlay). */
+static _Atomic int g_even = -1;
+int totk_even_frames(void) {
+    int v = atomic_load_explicit(&g_even, memory_order_relaxed);
+    if (v < 0) { v = totk_fps_target() > 30 && !off("TOTK_EVEN_FRAMES"); int e = -1; if (!atomic_compare_exchange_strong(&g_even, &e, v)) v = e; }
+    return v;
+}
+void totk_even_frames_set(int on) { atomic_store(&g_even, on != 0); }
+
 /* Called at every present (hle_nvn.c nvnQueuePresentTexture, the game's thread). */
 static uint64_t last_present_ns;
-static double frame_samples[5];
+static double frame_samples[15];
 static unsigned frame_sample_count, frame_sample_next;
 void runtime_profiler_frame(uint64_t now_ns);   /* [UIT 0560] profiler.c */
 void runtime_frame_step_update(uint64_t now_ns) {
@@ -132,7 +142,10 @@ void runtime_frame_step_update(uint64_t now_ns) {
     static int floor_on = -1;
     if (floor_on < 0) { floor_on = !off("TOTK_STEP_FLOOR"); fprintf(stderr, "[totk-fps] TOTK_STEP_FLOOR=%d (%s)\n", floor_on, floor_on ? "frame step at least 1/240 s" : "no floor"); }
     if (floor_on && dt < 1.0 / 240.0) dt = 1.0 / 240.0;
-    frame_samples[frame_sample_next++ % 5] = dt; if (frame_sample_count < 5) frame_sample_count++;
+    static unsigned window = 5;
+    unsigned w = totk_even_frames() ? 15 : 5;
+    if (w != window) { window = w; frame_sample_count = frame_sample_next = 0; }
+    frame_samples[frame_sample_next++ % w] = dt; if (frame_sample_count < w) frame_sample_count++;
     double sum = 0; for (unsigned i = 0; i < frame_sample_count; i++) sum += frame_samples[i];
     frame_step_store((float)(sum / frame_sample_count));
 }

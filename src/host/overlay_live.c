@@ -46,6 +46,7 @@
 #include "bench_live.h"   // [UIT 0302]
 #include "screenshot.h"   // [UIT 0346]
 #include "uit_photo.h"   // [UIT 0585]
+int vk_fg_on(void);   // vk_fg.cpp
 #include "mouse_direct_math.h"
 #include "uit_font.h"   // build/: third_party/inter (tools/build_game.py font_header)
 
@@ -136,6 +137,7 @@ static double hk_get(int id) {
         for (int i = 0; i < 6; i++)
             if (kFps[i] == totk_fps_target()) return i;
         return -1;
+    case OV_EVEN: return totk_even_frames();   // [UIT 0591]
     case OV_HOLD: return nvn_interval_hold();
     case OV_MAXIV:
         for (int i = 0; i < 4; i++)
@@ -203,6 +205,7 @@ static void hk_set(int id, double v) {
     case OV_FPS: if (i >= 0 && i < 6 && totk_fps_retarget(kFps[i])) nvn_fps_retarget(kFps[i]); break;
     case OV_HOLD: nvn_set_interval_hold(i); break;
     case OV_MAXIV: if (i >= 0 && i < 4) nvn_set_max_interval(kMaxIv[i]); break;
+    case OV_EVEN: totk_even_frames_set(on); break;   // [UIT 0591]
     case OV_BGFPS: if (i >= 0 && i < 4) uit_bg_set_fps(kBgFps[i]); break;
     case OV_BENCHLEN: uit_bench_set_seconds(i); break;
     case OV_TEXBUD: vkb_tex_set_budget_mb(i); break;
@@ -251,6 +254,7 @@ static const char *hk_why(int id) {
     case OV_DLSS_SHARP: return dlss_active() ? NULL : "Applies with NVIDIA DLSS on";
     case OV_FOV: return uit_fov_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     case OV_WINSIZE: return is_fullscreen() ? "Leave fullscreen to change the window size" : NULL;
+    case OV_EVEN: return vk_fg_on() ? "Frame generation spaces its own frames" : NULL;
     case OV_FPS: return totk_fps_start() > 30 ? NULL : "This run started at 30 FPS: pick 60 or more in the launcher (Performance > Frame rate)";
     case OV_HOLD: case OV_MAXIV: return totk_fps_start() > 30 ? NULL : "Applies above 30 FPS";
     case OV_TEXBUD: case OV_TEXGRACE: return vkb_tex_live(&b, &g) ? NULL : "Texture streaming was off at start (Performance > Textures > Texture streaming)";
@@ -1243,14 +1247,18 @@ static int gen_text(char *b, size_t n, double shown) {
     return snprintf(b, n, "%.0f +fg", shown);
 }
 static void fps_update(uint64_t now) {
-    static uint64_t t0, f0, w0, s0, g0;
+    static uint64_t t0, f0, w0, s0, g0, p0;
     uint64_t gen = vkp_generated();
-    uint64_t f = vkp_frames(), w = __atomic_load_n(&vkb_shader_load_ns, __ATOMIC_RELAXED), sk = vkb_shader_skipped_total();
-    if (!t0) { t0 = now; f0 = f; w0 = w; s0 = sk; g0 = gen; return; }
+    uint64_t f = vkp_frames(), w = __atomic_load_n(&vkb_shader_load_ns, __ATOMIC_RELAXED), sk = vkb_shader_skipped_total(), pr = vkp_presented();
+    if (!t0) { t0 = now; p0 = pr; f0 = f; w0 = w; s0 = sk; g0 = gen; return; }
     if (now - t0 < 500) return;
     fps = (double)(f - f0) * 1000.0 / (double)(now - t0);
     double ms = f > f0 ? (double)(w - w0) / 1e6 / (double)(f - f0) : (double)(w - w0) / 1e6;
     snprintf(stall_text, sizeof stall_text, "Shader waits %.2f ms/frame \xc2\xb7 %llu left out", ms, (unsigned long long)(sk - s0));
+    // [UIT 0592] frames that never reach the screen do not count (105 drawn and 10 shown read "105 FPS")
+    double on_screen = (double)(pr - p0) * 1000.0 / (double)(now - t0);
+    if (gen == g0 && on_screen < fps * 0.95 - 1) { snprintf(stall_text, sizeof stall_text, "%.0f drawn, %.0f reach the screen", fps, on_screen); fps = on_screen; }
+    p0 = pr;
     if (gen > g0) gen_text(stall_text, sizeof stall_text, fps + (double)(gen - g0) * 1000.0 / (double)(now - t0));   // [UIT 0578]
     t0 = now;
     f0 = f;

@@ -92,6 +92,9 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
     {OV_FPS, UIT_OV_TAB_PERF, UIT_OVS_CHOICE, "Frame rate target", "60 to 165 while playing; 30 is chosen in the launcher (the game sets up for it at start).",
      "TOTK_FPS", "30", B(NULL, NULL), "30:30 FPS (original)|60:60 FPS|90:90 FPS (experimental)|120:120 FPS (experimental)|144:144 FPS (experimental)|165:165 FPS (experimental)", 0, 0, 0, NULL, NULL, NULL,
      "Performance > Frame rate > Frame rate target"},
+    // [UIT 0591]
+    {OV_EVEN, UIT_OV_TAB_PERF, UIT_OVS_BOOL, "Even frame timing", "Smooths out slow frames. The picture is about 4 ms later.",
+     "TOTK_EVEN_FRAMES", "on", B("-", "0"), NULL, 0, 0, 0, NULL, NULL, NULL, "Performance > Frame rate > Even frame timing"},
     {OV_HOLD, UIT_OV_TAB_PERF, UIT_OVS_INT, "Frame pacing hold", "Frames the game must run fast before it goes back up a frame rate step.",
      "TOTK_INTERVAL_HOLD", "8", B(NULL, NULL), NULL, 0, 30, 1, "frames", "Game decides", NULL,
      "Performance > Frame rate > Frame pacing hold"},
@@ -238,7 +241,7 @@ const UitOvPlace kUitOvOrder[OV_COUNT] = {
     {OV_COLOR, "Colour"}, {OV_COLOR_B, "Colour"}, {OV_COLOR_C, "Colour"}, {OV_COLOR_S, "Colour"}, {OV_COLOR_G, "Colour"},
     {OV_COLOR_W, "Colour"},
     {OV_HDR, "HDR"}, {OV_HDR_PEAK, "HDR"}, {OV_HDR_GAME, "HDR"}, {OV_HDR_UI, "HDR"}, {OV_HDR_HUE, "HDR"},
-    {OV_FPS, "Frame rate"}, {OV_MAXIV, "Frame rate"}, {OV_BGFPS, "Frame rate"}, {OV_HOLD, "Frame rate"},
+    {OV_FPS, "Frame rate"}, {OV_EVEN, "Frame rate"}, {OV_MAXIV, "Frame rate"}, {OV_BGFPS, "Frame rate"}, {OV_HOLD, "Frame rate"},
     {OV_TEXBUD, "Textures"}, {OV_TEXGRACE, "Textures"},
     {OV_VOLUME, "Sound"},
     {OV_RUMBLE, "Controller"}, {OV_GYRO, "Controller"}, {OV_LSDZ, "Controller"}, {OV_RSDZ, "Controller"},
