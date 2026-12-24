@@ -2367,7 +2367,7 @@ int vkb_prompts_due(const vkb_image *im) {   // the player uses the other device
 }
 static void prompts_draw(VkCommandBuffer cb, vkb_image *im, int back) {   // back: also the controller's own pictures again
     uint32_t gen = prompt_live_gen();
-    if (im->prompt == 1) prompt_live_atlas_paint(back, prompts_put_fn, &(prompts_ctx){cb, im});
+    if (im->prompt == 1) prompt_live_atlas_paint(im->serial, back, prompts_put_fn, &(prompts_ctx){cb, im});
     else if (im->prompt >= 2) {
         size_t n = (size_t)im->width * im->height;
         uint8_t *px = malloc(n);

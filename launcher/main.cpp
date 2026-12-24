@@ -5754,8 +5754,8 @@ struct App {
         else SDL_Log("script: unknown command %s", c.c_str());
         if (c != "wait" && c != "shot") cmd_wait = 1;   // let one frame settle after each step
     }
-#include "saves_ui.inc"
-#include "extra_ui.inc"   // [UIT 0475] the Saves tab
+#include "saves_ui.inc"   // [UIT 0475] the Saves tab
+#include "extra_ui.inc"   // [UIT 0587] the Extra tab
 #include "installer.inc"   // [UIT 0433] the first-time installer
 };
 

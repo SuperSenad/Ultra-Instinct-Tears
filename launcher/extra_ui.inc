@@ -75,7 +75,7 @@
         int best = -1;
         for (int i = 0; i < (int)sv.slots.size(); i++) if (sv.slots[i].valid && (best < 0 || sv.slots[i].mtime > sv.slots[best].mtime)) best = i;
         if (xp.slot < 0 || xp.slot >= (int)sv.slots.size() || sv.slots[xp.slot].mtime != xp.stamp) x_load(best);
-        xp.files.clear();
+        xp.files.clear(), xfile.clear();   // (a file may have changed under its name)
         SDL_EnumerateDirectory(x_folder().c_str(), [](void *u, const char *, const char *n) {
             size_t l = strlen(n);
             if (l > 4 && !SDL_strcasecmp(n + l - 4, ".cai")) ((mini::vector<mini::string> *)u)->push_back(n);
@@ -291,7 +291,7 @@
         if (!p.empty()) xchoose = false, x_replace(p), sv_refresh();
     }
     void x_replace(const mini::string &p) {   // build xreplace of the save becomes this file
-        if (xreplace < 0 || xreplace >= (int)xp.builds.size()) return;
+        if (xreplace < 0 || xreplace >= (int)xp.builds.size() || xp.slot < 0 || xp.slot >= (int)sv.slots.size()) return;
         mini::string f, why, err, cur;
         const save::SlotInfo &s = sv.slots[xp.slot];
         if (!save::read_file(p, &f) || !build_valid(f)) { message("Nothing was changed", "That file is not an Autobuild creation."); return; }

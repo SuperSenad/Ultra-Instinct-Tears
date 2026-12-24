@@ -70,11 +70,22 @@ int main(void) {
     ps_raster(&base, .075, 0.3, 0.2, 48, 46, 1, px);   /* a part of a pixel off, as the game's font renderer may be */
     for (int y = 0; y < 46; y++) memcpy(tex + (100 + y) * 256 + 60, px + y * 48, 48);
     prompt_live_atlas(7, 256, 256, 0, 256, tex);
-    npaint = 0, prompt_live_atlas_paint(0, count, NULL), CHECK(npaint == 0);        /* the controller: nothing to draw */
-    prompt_live_atlas_paint(1, count, NULL), CHECK(npaint == 1 && abs(lastx - 62) <= 1 && abs(lasty - 101) <= 1);
-    npaint = 0, prompt_live_device(1), prompt_live_atlas_paint(0, count, NULL), CHECK(npaint == 1);
+    npaint = 0, prompt_live_atlas_paint(7, 0, count, NULL), CHECK(npaint == 0);        /* the controller: nothing to draw */
+    prompt_live_atlas_paint(7, 1, count, NULL), CHECK(npaint == 1 && abs(lastx - 62) <= 1 && abs(lasty - 101) <= 1);
+    npaint = 0, prompt_live_device(1), prompt_live_atlas_paint(7, 0, count, NULL), CHECK(npaint == 1);
+    /* [UIT 0596] another large texture: the first keeps its prompt, and nothing is drawn over the other */
+    static uint8_t other[256 * 256];
+    for (int k = 20; k < 30; k++) {
+        memset(other, k, sizeof other), prompt_live_atlas((uint64_t)k, 256, 256, 0, 256, other);
+        npaint = 0, prompt_live_atlas_paint((uint64_t)k, 1, count, NULL), CHECK(npaint == 0);
+    }
+    npaint = 0, prompt_live_atlas_paint(7, 1, count, NULL), CHECK(npaint == 1);
+    prompt_live_atlas(7, 256, 256, 200, 210, tex + 200 * 256), npaint = 0, prompt_live_atlas_paint(7, 1, count, NULL), CHECK(npaint == 1);
+    atlas_forget(g_at[0].nf ? g_at[0].f[0].t : g_at[1].nf ? g_at[1].f[0].t : g_at[2].f[0].t);
+    npaint = 0, prompt_live_atlas_paint(7, 1, count, NULL), CHECK(npaint == 0);
+    memset(tex + 100 * 256, 0, 40 * 256), prompt_live_atlas(7, 256, 256, 100, 140, tex + 100 * 256);
     memset(tex + 110 * 256, 0, 20 * 256), prompt_live_atlas(7, 256, 256, 104, 136, tex + 104 * 256);
-    npaint = 0, prompt_live_atlas_paint(1, count, NULL), CHECK(npaint == 0);
+    npaint = 0, prompt_live_atlas_paint(7, 1, count, NULL), CHECK(npaint == 0);
     ps_free(&base), prompt_live_reset();
     printf(fails ? "prompt live: %d failed\n" : "prompt live: all ok\n", fails);
     return fails != 0;

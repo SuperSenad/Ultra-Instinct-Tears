@@ -562,7 +562,11 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
         PromptMap pm;
         int font = prompts_is_font_archive(path);
         if (!prompts_map(uit_prompts_style(), NULL, &pm) && !prompt_live_on()) ;
-        else if (from_mod) LOG("button prompts: a mod replaces %s: left as the mod has it", path);
+        else if (from_mod) {
+            LOG("button prompts: a mod replaces %s: left as the mod has it", path);
+            /* [UIT 0596] only looked at: the action prompt's letters are stand-ins now, and their pictures come from this font */
+            if (font) prompt_live_fonts(d, len, &pm);
+        }
         else {
             /* [UIT 0458] a font archive may grow by as much as its size table entry was raised */
             uint8_t *grown = NULL;
@@ -574,7 +578,7 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
             prompts_full_size(prompt_live_on());
             int r = font ? prompts_font_archive_grow(d, len, &pm, prompts_font_room(path), &grown, &gn) : prompts_mals(d, len, &pm);
             if (grown) free(d), d = grown, len = gn;
-            if (font && r >= 0) prompt_live_fonts(d, len, &shown);
+            if (font) prompt_live_fonts(d, len, &shown);
             if (r > 0) { changed = 1; LOG("button prompts: %s: %d %s changed", path, r, font ? "glyphs" : "letters"); }
             else if (r < 0) LOG("button prompts: %s is not what this build expects (%d): left as it is", path, r);
         }

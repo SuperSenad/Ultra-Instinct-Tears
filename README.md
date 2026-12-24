@@ -29,10 +29,12 @@ source. Go give it a star.
 When I forked it there was no settings app, no tests, and the game ran at its original 30 FPS with a lot of stutter.
 Since then I've added:
 
-- **More than 200 new settings.** The launcher now has 327 in all, each with a plain-English explanation.
+- **More than 200 new settings.** The launcher now has 330 in all, each with a plain-English explanation.
 - **Higher frame rates**, from 60 up to an experimental 165 FPS, and a lot of work to make busy places run faster.
 - **DLSS, FSR and HDR**, sharper output up to 4K, and 21:9 ultrawide.
-- **A launcher and an in-game overlay**, with mods, amiibo, cheats, controller support and a save editor.
+- **A launcher and an in-game overlay**, with mods, amiibo, cheats and full controller support.
+- **A save editor with 3D armor dyeing**, a map of everywhere you've walked, a 3D museum and an Autobuild viewer.
+- **Photo mode**, with a camera you can fly anywhere around Link.
 - **An installer and updates from inside the launcher**, with a rollback if something goes wrong.
 - **More than 200 test programs** that check all of this, where upstream had none.
 
@@ -44,6 +46,8 @@ The goal was never just to get the game running on Windows. I wanted to make it 
 - **Make the most of your GPU.** Use AMD FSR 1 or NVIDIA DLSS, including DLAA and multiple DLSS quality modes on supported RTX cards.
 - **A launcher with real control.** More than 300 settings, clear explanations, search, presets, and controller navigation.
 - **Change things while you're playing.** Open the in-game overlay to adjust live settings, rebind controls, scan amiibo, toggle cheats, or restart the game.
+- **See your save like never before.** Edit it with pictures of every item, dye armor and see it on Link in 3D, or replay your whole journey on the map.
+- **Take better pictures.** Press F2 to freeze the game and fly the camera around.
 - **Bring your mods.** Install and manage RomFS mods, choose their load order, and turn individual mods on or off.
 - **Keep your saves safer.** Automatic save backups before launching, with up to 10 recent backups.
 - **Less time troubleshooting updates.** The launcher checks for updates, rebuilds what needs rebuilding, and can roll back if an update fails.

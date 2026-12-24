@@ -251,6 +251,34 @@ static int g_nimg;
 static uint8_t *g_letters;     /* a copy of the text font, for pictures of archives read after it */
 static size_t g_letters_n;
 
+typedef struct { int x, y, t; uint8_t *own; int l, r, b, u; } Found;   /* l r b u: border lines that are not its own (a neighbour's edge) */
+                                                                         /* own: the texture's bytes there (the game's picture), for the way back */
+/* [UIT 0596] More than one large R8 texture of one level can be about (a new font texture after a language change, a mask of the
+   game's): each has its own finds, and only its own are drawn over it. The one with none, or the one used longest ago, makes room. */
+typedef struct { uint64_t key, used; int w, h, nf; uint8_t *px; Found f[256]; } Atlas;   /* px: the texture as the game last wrote it */
+static Atlas g_at[3];
+static void atlas_clear(Atlas *a) { for (int i = 0; i < a->nf; i++) free(a->f[i].own); free(a->px), a->px = NULL, a->nf = 0, a->key = 0; }
+static void atlas_forget(int t) {   /* a template that is not the same any more */
+    for (size_t k = 0; k < sizeof g_at / sizeof *g_at; k++)
+        for (int i = 0; i < g_at[k].nf;) if (g_at[k].f[i].t == t) free(g_at[k].f[i].own), g_at[k].f[i] = g_at[k].f[--g_at[k].nf]; else i++;
+}
+static Atlas *atlas_of(uint64_t key) {
+    static uint64_t n;
+    for (size_t k = 0; k < sizeof g_at / sizeof *g_at; k++) if (g_at[k].px && g_at[k].key == key) { g_at[k].used = ++n; return &g_at[k]; }
+    return NULL;
+}
+static Atlas *atlas_new(uint64_t key, int w, int h) {
+    Atlas *a = &g_at[0];
+    for (size_t k = 1; k < sizeof g_at / sizeof *g_at; k++) {
+        Atlas *b = &g_at[k];
+        int ra = !a->px ? 0 : !a->nf ? 1 : 2, rb = !b->px ? 0 : !b->nf ? 1 : 2;
+        if (rb < ra || (rb == ra && b->used < a->used)) a = b;
+    }
+    atlas_clear(a);
+    a->px = calloc((size_t)w, (size_t)h), a->w = w, a->h = h, a->key = key;
+    return a->px ? atlas_of(key) : NULL;
+}
+
 static uint8_t *shape_px(const PShape *s, double k, int ox, int oy, int w, int h) {
     uint8_t *p = malloc((size_t)w * h);
     if (p) ps_raster(s, k, ox, oy, w, h, 1, p);
@@ -303,7 +331,12 @@ static int tmpl_add(const Face *f, int id, const PShape *base, const PShape *own
         if ((i & 1 ? t.hi[p] != 0 : t.lo[p] != 255) && tries < 4000) continue;
         t.probe[i].x = (short)(p % w), t.probe[i].y = (short)(p / w), t.probe[i].v = (uint8_t)v, i++;
     }
-    for (int i = 0; i < g_nt; i++) if (g_t[i].id == id) { tmpl_free(&g_t[i]); g_t[i] = t; return 1; }
+    for (int i = 0; i < g_nt; i++) if (g_t[i].id == id) {
+        if (g_t[i].w != w || g_t[i].h != h || memcmp(g_t[i].px, t.px, (size_t)w * h)) atlas_forget(i);   /* [UIT 0596] its finds have the old size */
+        tmpl_free(&g_t[i]);
+        g_t[i] = t;
+        return 1;
+    }
     if (g_nt == NID) { tmpl_free(&t); return 0; }
     g_t[g_nt++] = t;
     return 1;
@@ -346,13 +379,14 @@ void prompt_live_fonts(const uint8_t *d, size_t n, const PromptMap *map) {
     uint8_t *eo = ext ? font_of(d, ext, &en) : NULL, *to = text ? font_of(d, text, &tn) : NULL;
     Face f;
     pthread_mutex_lock(&mu);
-    if (!eo || !to || !face_open(&f, to, tn)) {
-        LOG("%s: the prompts stay the controller's", !eo ? "the button font could not be read" : !to ? "the text font was not found" : "the text font could not be read");
+    if (!eo) LOG("the button font could not be read: the buttons stay the controller's");
+    if (!to || !face_open(&f, to, tn)) {
+        LOG("%s: the prompts stay the controller's", !to ? "the text font was not found" : "the text font could not be read");
         goto done;
     }
     double bk = fcpx_size(d, extc, BUTTON_PX) / 1000, lk = fcpx_size(d, normal, LETTER_PX) / 1000;
     int buttons = 0, letters = 0;
-    for (int id = 0; id < ID_LETTER; id++) {
+    for (int id = 0; eo && id < ID_LETTER; id++) {
         PShape base;
         if (!prompts_outline(eo, en, id < PB_COUNT ? kCp[id] : kStick[id - ID_STICK].cp, &base, NULL)) continue;
         buttons += tmpl_add(&f, id, &base, NULL, bk, 0);
@@ -448,18 +482,13 @@ void prompt_live_mouse(int on) {
 }
 
 /* ======================================== the font texture ======================================== */
-typedef struct { int x, y, t; uint8_t *own; int l, r, b, u; } Found;   /* l r b u: border lines that are not its own (a neighbour's edge) */
-                                                                         /* own: the texture's bytes there (the game's picture), for the way back */
-static Found g_f[256];
-static int g_nf;
-static struct { uint64_t key; int w, h; uint8_t *px; } g_a;   /* the texture as the game last wrote it */
-static int match(const Tmpl *t, int x, int y) {   /* the mean difference (tenths), -1: not it */
-    const uint8_t *a = g_a.px + (size_t)y * g_a.w + x;
-    for (int i = 0; i < 12; i++) if (abs(a[(size_t)t->probe[i].y * g_a.w + t->probe[i].x] - t->probe[i].v) > 60) return -1;
+static int match(const Atlas *g, const Tmpl *t, int x, int y) {   /* the mean difference (tenths), -1: not it */
+    const uint8_t *a = g->px + (size_t)y * g->w + x;
+    for (int i = 0; i < 12; i++) if (abs(a[(size_t)t->probe[i].y * g->w + t->probe[i].x] - t->probe[i].v) > 60) return -1;
     long sum = 0, off = 0;
     int bad = 0;
     for (int r = 0; r < t->h; r++) {
-        const uint8_t *p = a + (size_t)r * g_a.w, *q = t->px + (size_t)r * t->w, *lo = t->lo + (size_t)r * t->w, *hi = t->hi + (size_t)r * t->w;
+        const uint8_t *p = a + (size_t)r * g->w, *q = t->px + (size_t)r * t->w, *lo = t->lo + (size_t)r * t->w, *hi = t->hi + (size_t)r * t->w;
         for (int c = 0; c < t->w; c++) {
             int e = p[c] < lo[c] ? lo[c] - p[c] : p[c] > hi[c] ? p[c] - hi[c] : 0;
             sum += abs(p[c] - q[c]), off += e, bad += e > 64;
@@ -471,15 +500,14 @@ static int match(const Tmpl *t, int x, int y) {   /* the mean difference (tenths
 void prompt_live_atlas(uint64_t key, int w, int h, int y0, int y1, const uint8_t *rows) {
     if (y0 < 0 || y1 > h || y1 <= y0) return;
     pthread_mutex_lock(&mu);
-    if (g_a.key != key || g_a.w != w || g_a.h != h || !g_a.px) {
-        for (int i = 0; i < g_nf; i++) free(g_f[i].own);
-        g_nf = 0, free(g_a.px), g_a.px = calloc((size_t)w, (size_t)h), g_a.key = key, g_a.w = w, g_a.h = h;
-        if (!g_a.px) { pthread_mutex_unlock(&mu); return; }
-    }
+    Atlas *g = atlas_of(key);
+    if (g && (g->w != w || g->h != h)) atlas_clear(g), g = NULL;
+    if (!g) g = atlas_new(key, w, h);
+    if (!g) { pthread_mutex_unlock(&mu); return; }
     int cx0 = w, cx1 = 0, cy0 = h, cy1 = 0;   /* what changed */
     for (int y = y0; y < y1; y++) {
         const uint8_t *n = rows + (size_t)(y - y0) * w;
-        uint8_t *o = g_a.px + (size_t)y * w;
+        uint8_t *o = g->px + (size_t)y * w;
         if (!memcmp(n, o, (size_t)w)) continue;
         int a = 0, b = w;
         while (n[a] == o[a]) a++;
@@ -491,9 +519,9 @@ void prompt_live_atlas(uint64_t key, int w, int h, int y0, int y1, const uint8_t
         memcpy(o + a, n + a, (size_t)(b - a));
     }
     if (cx1 > cx0) {
-        for (int i = 0; i < g_nf;) {   /* those it touches are looked at again */
-            const Tmpl *t = &g_t[g_f[i].t];
-            if (g_f[i].x < cx1 && g_f[i].x + t->w > cx0 && g_f[i].y < cy1 && g_f[i].y + t->h > cy0) free(g_f[i].own), g_f[i] = g_f[--g_nf];
+        for (int i = 0; i < g->nf;) {   /* those it touches are looked at again */
+            const Tmpl *t = &g_t[g->f[i].t];
+            if (g->f[i].x < cx1 && g->f[i].x + t->w > cx0 && g->f[i].y < cy1 && g->f[i].y + t->h > cy0) free(g->f[i].own), g->f[i] = g->f[--g->nf];
             else i++;
         }
         for (int k = 0; k < g_nt; k++) {
@@ -501,38 +529,39 @@ void prompt_live_atlas(uint64_t key, int w, int h, int y0, int y1, const uint8_t
             int ax = cx0 - t->w + 1 < 0 ? 0 : cx0 - t->w + 1, bx = cx1 > w - t->w ? w - t->w + 1 : cx1;
             int ay = cy0 - t->h + 1 < 0 ? 0 : cy0 - t->h + 1, by = cy1 > h - t->h ? h - t->h + 1 : cy1;
             for (int y = ay; y < by; y++) {
-                const uint8_t *row = g_a.px + (size_t)(y + t->probe[0].y) * w + t->probe[0].x;   /* a pixel that is on */
+                const uint8_t *row = g->px + (size_t)(y + t->probe[0].y) * w + t->probe[0].x;   /* a pixel that is on */
                 for (int x = ax; x < bx; x++) {
                     if (row[x] < 207) continue;
-                    int e = match(t, x, y);
+                    int e = match(g, t, x, y);
                     if (e < 0) continue;
                     int at = -1;   /* two that look alike (L and R on their sticks): the closer one */
-                    for (int i = 0; i < g_nf && at < 0; i++) if (abs(g_f[i].x - x) < 8 && abs(g_f[i].y - y) < 8) at = i;
-                    if (at >= 0 && match(&g_t[g_f[at].t], g_f[at].x, g_f[at].y) <= e) continue;
-                    if (at < 0 && g_nf == (int)(sizeof g_f / sizeof *g_f)) continue;
+                    for (int i = 0; i < g->nf && at < 0; i++) if (abs(g->f[i].x - x) < 8 && abs(g->f[i].y - y) < 8) at = i;
+                    if (at >= 0 && match(g, &g_t[g->f[at].t], g->f[at].x, g->f[at].y) <= e) continue;
+                    if (at < 0 && g->nf == (int)(sizeof g->f / sizeof *g->f)) continue;
                     uint8_t *own = malloc((size_t)t->w * t->h);
                     if (!own) continue;
-                    for (int r = 0; r < t->h; r++) memcpy(own + (size_t)r * t->w, g_a.px + (size_t)(y + r) * w + x, (size_t)t->w);
-                    if (at >= 0) free(g_f[at].own); else at = g_nf++;
+                    for (int r = 0; r < t->h; r++) memcpy(own + (size_t)r * t->w, g->px + (size_t)(y + r) * w + x, (size_t)t->w);
+                    if (at >= 0) free(g->f[at].own); else at = g->nf++;
                     Found f = {x, y, k, own, 0, 0, 0, 0};
                     for (int r = 0; r < t->h; r++) f.l |= own[r * t->w] > 8 && t->px[r * t->w] < 8 && t->px[r * t->w + 1] < 8, f.r |= own[(r + 1) * t->w - 1] > 8 && t->px[(r + 1) * t->w - 1] < 8 && t->px[(r + 1) * t->w - 2] < 8;
                     for (int c = 0; c < t->w; c++) f.b |= own[c] > 8 && t->px[c] < 8 && t->px[t->w + c] < 8, f.u |= own[(t->h - 1) * t->w + c] > 8 && t->px[(t->h - 1) * t->w + c] < 8 && t->px[(t->h - 2) * t->w + c] < 8;
-                    g_f[at] = f;
+                    g->f[at] = f;
                 }
             }
         }
         static int said;
-        for (int i = 0; i < g_nf && said < 24; i++)
-            if (g_f[i].x < cx1 && g_f[i].x + g_t[g_f[i].t].w > cx0 && g_f[i].y < cy1 && g_f[i].y + g_t[g_f[i].t].h > cy0)
-                said++, LOG("prompt %d found in the font texture at %d,%d", g_t[g_f[i].t].id, g_f[i].x, g_f[i].y);
+        for (int i = 0; i < g->nf && said < 24; i++)
+            if (g->f[i].x < cx1 && g->f[i].x + g_t[g->f[i].t].w > cx0 && g->f[i].y < cy1 && g->f[i].y + g_t[g->f[i].t].h > cy0)
+                said++, LOG("prompt %d found in the font texture at %d,%d", g_t[g->f[i].t].id, g->f[i].x, g->f[i].y);
     }
     pthread_mutex_unlock(&mu);
 }
-void prompt_live_atlas_paint(int back, void (*draw)(void *, const PromptPaint *), void *ctx) {
+void prompt_live_atlas_paint(uint64_t key, int back, void (*draw)(void *, const PromptPaint *), void *ctx) {
     int kb = prompt_live_keyboard();
     pthread_mutex_lock(&mu);
-    for (int i = 0; i < g_nf; i++) {
-        const Found *f = &g_f[i];
+    const Atlas *g = atlas_of(key);
+    for (int i = 0; g && i < g->nf; i++) {
+        const Found *f = &g->f[i];
         const Tmpl *t = &g_t[f->t];
         const uint8_t *p = kb ? t->look[1] : t->look[0] ? t->look[0] : back ? f->own : NULL;
         if (p) draw(ctx, &(PromptPaint){f->x + f->l, f->y + f->b, t->w - f->l - f->r, t->h - f->b - f->u, t->w, p + (size_t)f->b * t->w + f->l});
@@ -553,8 +582,8 @@ int prompt_live_art(int id, int w, int h, double scale, uint8_t *out) {
 }
 void prompt_live_reset(void) {
     for (int i = 0; i < g_nt; i++) tmpl_free(&g_t[i]);
-    for (int i = 0; i < g_nf; i++) free(g_f[i].own);
+    for (size_t k = 0; k < sizeof g_at / sizeof *g_at; k++) atlas_clear(&g_at[k]);
     for (int i = 0; i < g_nimg; i++) free(g_img[i].kb);
-    g_nt = g_nf = g_nimg = 0, free(g_a.px), g_a.px = NULL, free(g_letters), g_letters = NULL;
+    g_nt = g_nimg = 0, free(g_letters), g_letters = NULL;
     memset(g_keys, 0, sizeof g_keys), g_mouse = -1, atomic_store(&g_mode, -1), atomic_store(&g_kb, 0);
 }

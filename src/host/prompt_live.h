@@ -38,8 +38,8 @@ enum { PL_LSTICK = 100 };
 typedef struct { int x, y, w, h, pitch; const uint8_t *px; } PromptPaint;
 // rows [y0, y1) of the font texture `key` (w x h, all of it: pitch w) as the game wrote them: finds the buttons in what changed
 void prompt_live_atlas(uint64_t key, int w, int h, int y0, int y1, const uint8_t *rows);
-// calls draw for each picture to put over it now; back: also the game's own (after a switch)
-void prompt_live_atlas_paint(int back, void (*draw)(void *, const PromptPaint *), void *ctx);
+// calls draw for each picture to put over that texture now; back: also the game's own (after a switch)
+void prompt_live_atlas_paint(uint64_t key, int back, void (*draw)(void *, const PromptPaint *), void *ctx);
 int prompt_live_image_find(const uint8_t *tiled, size_t n);              // a button picture by its bytes: its number, -1: none
 int prompt_live_image_px(int i, uint8_t *out, size_t n);                 // the keyboard's now (1), or the game's own stays (0)
 

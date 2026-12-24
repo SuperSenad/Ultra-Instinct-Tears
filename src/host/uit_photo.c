@@ -191,6 +191,7 @@ void uit_photo_camera(Cpu *c) {
     set_d(c, 3, k.pos.x + f.x * 4), set_d(c, 4, k.pos.y + f.y * 4), set_d(c, 5, k.pos.z + f.z * 4);
     set_s(c, 7, (float)u.x), set_s(c, 16, (float)u.y), set_s(c, 6, (float)u.z);
     uit_fov_photo((float)k.zoom);
+    if (atomic_load(&state) != ON) uit_fov_photo(1.0f);   // [UIT 0596] ended meanwhile on the other thread: the game's own view angle stays
 }
 
 void uit_photo_present(uint64_t now) {

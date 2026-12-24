@@ -312,8 +312,8 @@ int64_t vkb_copy_stride_get(void);
 int vkb_copy_t2b_range(const p_copy_b2t *c, uint64_t *addr, uint64_t *len);   // the buffer range CopyTextureToBuffer writes
 void vkb_copy_buf_tex(const p_copy_b2t *c, int to_tex);     // CopyBufferToTexture (1) / CopyTextureToBuffer (0)
 void vkb_copy_tex_tex(const p_copy_t2t *c);                 // CopyTextureToTexture
-int vkb_tex_stale(vkb_image *im);
-int vkb_prompts_due(const vkb_image *im);   // [UIT 0595] its button prompts are to change          // the CPU changed its game memory since the upload (checked once per submission)
+int vkb_prompts_due(const vkb_image *im);   // [UIT 0595] its button prompts are to change
+int vkb_tex_stale(vkb_image *im);          // the CPU changed its game memory since the upload (checked once per submission)
 VkFormat vkb_format(int nvn_format, VkImageAspectFlags *aspect, int *astc);
 void vkb_tex_release(const tex_t *t);
 int vkb_tex_snap_wanted(const char *vkey, const char *fkey, uint64_t frame);   // TOTK_SNAP (development)
