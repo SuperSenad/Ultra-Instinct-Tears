@@ -2,6 +2,7 @@
    [port]: implementations registered in PE sections (nvn_registry.c); the game gets fake guest addresses of the
    generated register thunks (nvn_thunks.gen.c) instead of native function pointers; Mach APIs through
    src/gfx/compat/gfx_compat.h. */
+#include "../../vk/fg_pace.h"   // [UIT 0580]
 #include <malloc/malloc.h>
 // NVN 接口层：接管 main 导入的 nvnBootstrapLoader，sdk 里的 NVN 驱动整块不执行。
 // 523 个 NVN 名字一律返回计数跳板（nvn_thunks.S），跳板再转到这里的实现：
@@ -3452,6 +3453,19 @@ static unsigned present_ticks(const win_t *o) {   /* display ticks per game fram
     if (m == MFX_30) { int hz = g_paced_hz > 0 ? g_paced_hz : 60; return (unsigned)(hz >= 45 ? (hz + 15) / 30 : 1); }
     return g_display_mode || (uncapped_now() && !dm_detclock_enabled() && uncapped_interval_on()) || o->interval <= 0 ? 1u : (unsigned)o->interval;
 }
+// [UIT 0580] with frame generation a little slower than half the screen's rate (vk/fg_pace.h fg_period says why); TOTK_FG_CAP=0: not
+__attribute__((weak)) int vk_fg_on(void) { return 0; }          // vk/vk_fg.cpp; none in graphics unit tests
+__attribute__((weak)) double uit_screen_hz(void) { return 0; }   // host/window_sdl.c
+__attribute__((weak)) int totk_fps_realtime(void) { return 0; }  // host/fps_unlock.c: off, the game would run slow by as much
+static uint64_t fg_capped(uint64_t period) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TOTK_FG_CAP"), *s = getenv("TOTK_FRAME_STEP"); on = !(e && !strcmp(e, "0")) && !(s && !strcmp(s, "fixed")); }
+    if (!on || !vk_fg_on() || !totk_fps_realtime()) return period;
+    uint64_t p = fg_period(period, uit_screen_hz());
+    static uint64_t said;
+    if (p != period && said != p) { said = p; LOG("[UIT 0580] frame generation: the game runs at %.1f FPS, just under half of the screen's %.0f Hz, so no picture waits for the screen (TOTK_FG_CAP)", 1e9 / (double)p, uit_screen_hz()); }
+    return p;
+}
 static uint64_t present_period(const win_t *o) {
     unsigned itv = present_ticks(o);
     if (atomic_load_explicit(&g_hz_retarget, memory_order_relaxed)) {   // [UIT 0170] one relaxed load a present otherwise
@@ -3465,7 +3479,7 @@ static uint64_t present_period(const win_t *o) {
                                     m == MFX_MAX ? (g_uncapped ? "maximum interpolation: uncapped, one interpolated frame per game frame" : "maximum interpolation: game interval, one interpolated frame per game frame") :
                                     g_uncapped ? "interpolation off: uncapped" : "interpolation off: game interval"); was = m; }
     if (m == MFX_30) return 1000000000ull / 30;   /* exactly 30 fps, by display ticks or by our own clock */
-    return hz > 0 ? (uint64_t)itv * 1000000000ull / (uint64_t)hz : 0;
+    return hz > 0 ? fg_capped((uint64_t)itv * 1000000000ull / (uint64_t)hz) : 0;
 }
 /* Exercise production policy, including the shrine's interval=2 and the
    legacy 30 FPS path. No sleep, present or GPU allocation is involved. */

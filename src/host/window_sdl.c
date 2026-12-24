@@ -43,6 +43,13 @@ void vkb_shader_bin_clean_exit(void);   // [UIT 0486] src/gfx/vkb_shader.c
 #include "prompts.h"   // [UIT 0452] Button prompts = Auto asks which controller is connected
 
 static SDL_Window *window;
+// [UIT 0580] the refresh rate of the screen the window is on (0: not known), kept by the window's thread for the others
+static _Atomic double g_screen_hz;
+double uit_screen_hz(void) { return atomic_load_explicit(&g_screen_hz, memory_order_relaxed); }
+static void screen_hz_update(void) {
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    atomic_store_explicit(&g_screen_hz, m ? (double)m->refresh_rate : 0, memory_order_relaxed);
+}
 static SDL_Gamepad *pad;
 static SDL_Mutex *pad_lock;
 
@@ -363,6 +370,7 @@ int window_init(void) {
     }
     const char *fs = getenv("TOTK_FULLSCREEN");
     if (fs && *fs && strcmp(fs, "0")) SDL_SetWindowFullscreen(window, true);   // borderless desktop fullscreen
+    screen_hz_update();
     if (!vkp_init(window))
         runtime_fail("Vulkan initialization failed (Vulkan 1.3 with VK_EXT_shader_object is required)");
     uit_overlay_init(window, toggle_fullscreen, log_mark);   // [UIT 0173] TOTK_OVERLAY=0: off
@@ -544,12 +552,13 @@ _Noreturn void window_loop(void) {
                 // [UIT 0348] audio_set_away: TOTK_BG_MUTE (it does nothing when that is off)
                 case SDL_EVENT_WINDOW_FOCUS_LOST: runtime_input_clear(); m_held = 0; uit_bg_set_away(1); audio_set_away(1); break;
                 // [UIT 0303] back in front: the cap is off before the next frame; minimised counts as away
-                case SDL_EVENT_WINDOW_FOCUS_GAINED: m_focus_ms = SDL_GetTicks(); uit_md_clear(); uit_bg_set_away(0); audio_set_away(0); break;
+                case SDL_EVENT_WINDOW_FOCUS_GAINED: screen_hz_update(); m_focus_ms = SDL_GetTicks(); uit_md_clear(); uit_bg_set_away(0); audio_set_away(0); break;
                 case SDL_EVENT_WINDOW_MINIMIZED: uit_bg_set_away(1); audio_set_away(1); break;
                 case SDL_EVENT_WINDOW_RESTORED:
                     if (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) uit_bg_set_away(0), audio_set_away(0);
                     break;
-                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: vkp_resized(); break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: vkp_resized(); screen_hz_update(); break;
+                case SDL_EVENT_WINDOW_DISPLAY_CHANGED: screen_hz_update(); break;
                 case SDL_EVENT_GAMEPAD_ADDED: open_pad(e.gdevice.which); break;
                 case SDL_EVENT_GAMEPAD_REMOVED: close_pad(e.gdevice.which); break;
                 case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:

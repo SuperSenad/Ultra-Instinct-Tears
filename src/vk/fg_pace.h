@@ -19,6 +19,16 @@ static inline uint64_t fg_pace_gen(fg_pace *p, uint64_t now, uint64_t n, int wai
     p->interval = p->interval > 0 && dt < p->interval * 1.5 && dt > p->interval / 1.5 ? p->interval + (dt - p->interval) * 0.1 : dt;
     return now + (uint64_t)(p->interval / (waiting ? 4 : 2));
 }
+// [UIT 0580] The game's period with frame generation: two pictures a frame that fill the screen exactly (60 FPS on a 120 Hz screen)
+// keep the driver's queue full, and each picture then waits for a refresh (measured on a 120 Hz screen: 8 ms for the generated
+// one, 4 for the game's) and the clocks' small difference loses one now and then. 1.5 % slower (59.1 FPS) and nothing waits; NVIDIA's
+// frame generation holds the game below the screen's rate for the same reason. Only when the target is about half the screen's rate:
+// with a much higher one the player has not set it for frame generation, and holding it down to half would cost real frames.
+static inline uint64_t fg_period(uint64_t period, double screen_hz) {
+    if (!period || screen_hz < 50) return period;
+    double shown = 2e9 / (double)period, most = screen_hz * 0.985;
+    return shown > most && shown < screen_hz * 1.1 ? (uint64_t)(2e9 / most) : period;
+}
 // [UIT 0579] The finished frames that wait to be shown. Without frame generation only the newest counts, so nothing is shown later
 // than it could be. With it a frame that came while the pair before it was on its way out is kept, and shown next: at 60 FPS the
 // pair takes 8 of the 16.7 ms, so two frames finished close together happen several times a second, and the older one was lost

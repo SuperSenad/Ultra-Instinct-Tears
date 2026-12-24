@@ -1,5 +1,6 @@
 // [UIT 0574] src/vk/fg_pace.h
-//   cc -O2 -Wall -Isrc/vk tools/tests/test_fg_pace.c -o /tmp/fg_pace && /tmp/fg_pace
+//   cc -O2 -Wall -Isrc/vk tools/tests/test_fg_pace.c -o /tmp/fg_pace -lm && /tmp/fg_pace
+#include <math.h>
 #include <stdio.h>
 #include "fg_pace.h"
 static int fails;
@@ -51,6 +52,10 @@ int main(void) {
     d = 0;   // the next one waits already: half the wait
     p = (fg_pace){0}; n = 0; t = 1000000000; fg_pace_gen(&p, t, ++n, 0);
     t += 16666667; d = fg_pace_gen(&p, t, ++n, 1) - t; CHECK(d > 4100000 && d < 4200000);
+    // [UIT 0580] just below the screen's rate, only near half of it
+    CHECK(fabs(1e9 / fg_period(16666666, 120) - 59.1) < 0.01 && fabs(1e9 / fg_period(16666666, 119.88) - 59.04) < 0.01);
+    CHECK(fg_period(16666666, 144) == 16666666 && fg_period(8333333, 120) == 8333333 && fg_period(16666666, 60) == 16666666);
+    CHECK(fabs(1e9 / fg_period(33333333, 60) - 29.55) < 0.01 && fg_period(0, 120) == 0 && fg_period(16666666, 0) == 16666666);
     // which finished frame goes out, and which is given up
     fg_out o[4] = {{1, 1, 5}, {0, 1, 3}, {1, 1, 6}, {0, 0, 0}};
     CHECK(fg_next(o, 4) == 0 && fg_drop(o, 4) == -1);

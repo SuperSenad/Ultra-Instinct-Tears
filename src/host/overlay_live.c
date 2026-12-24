@@ -1051,12 +1051,12 @@ int uit_overlay_wait_ms(int idle_ms) { return uit_overlay_busy() ? 16 : idle_ms;
 extern uint64_t vkb_shader_load_ns;
 uint64_t vkb_shader_skipped_total(void);
 uint64_t vkp_generated(void);   // vk/present.c
+double uit_screen_hz(void);     // window_sdl.c
 static char stall_text[160];
 // [UIT 0578] with frame generation, first the pictures a second that reach the screen (the big number stays the game's own), and
 // when that is more than the screen can show
 static int gen_text(char *b, size_t n, double shown) {
-    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-    double hz = m ? m->refresh_rate : 0;
+    double hz = uit_screen_hz();
     if (hz > 0 && shown > hz * 1.05 + 2) return snprintf(b, n, "%.0f with frame generation, more than your %.0f Hz screen can show: lower the frame rate target", shown, hz);
     return snprintf(b, n, "%.0f shown with frame generation", shown);
 }
