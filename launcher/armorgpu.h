@@ -17,7 +17,7 @@ struct ArmorGpu {
     ~ArmorGpu() { close(); }
 private:
     struct Part { Uint32 first = 0, count = 0; Sint32 base = 0; int mat = 0; };
-    struct Held { const Model3 *m = nullptr; SDL_GPUBuffer *vb = nullptr, *ib = nullptr; mini::vector<Part> part; mini::vector<SDL_GPUTexture *> color, plain; };
+    struct Held { const Model3 *m = nullptr; unsigned moved = 0; Uint32 nv = 0; SDL_GPUTransferBuffer *vt = nullptr; SDL_GPUBuffer *vb = nullptr, *ib = nullptr; mini::vector<Part> part; mini::vector<SDL_GPUTexture *> color, plain; };
     SDL_GPUDevice *dev = nullptr;
     SDL_GPUGraphicsPipeline *pipe = nullptr;
     SDL_GPUSampler *samp[9] = {};
@@ -33,6 +33,7 @@ private:
     SDL_GPUTexture *upload(const unsigned char *px, const size_t *off, int w, int h, int levels, bool color);
     SDL_GPUTexture *tex(Held *k, int i, bool color);
     SDL_GPUBuffer *buffer(const void *p, size_t n, SDL_GPUBufferUsageFlags use);
+    bool follow(SDL_GPUCommandBuffer *cb, Held *k);    // the vertices as they are now
     void drop(Held *k);
     void drop_target();
 };

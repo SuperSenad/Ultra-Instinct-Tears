@@ -45,6 +45,19 @@ void ArmorView::work() {
     mini::vector<Kept *> kept;
     unsigned drawn = 0;
     ArmorGpu gpu;
+    // [UIT 0584] how he stands: the game's own loop. (Its little gestures between, Random_Nml_Wait_*, all cross his chest, lift a hand
+    // to his face or drop his head, so the armor could not be seen.)
+    Anim3 idle;
+    if (have) {
+        Bytes b;
+        if (g.read_zs("Model/Player_Animation.anim.bfres.zs", &b)) anim_read(b, "Nml_Wait", &idle);
+        b.free();
+    }
+    auto stand = [&](Model3 &m, double clock) {
+        Pose3 p;
+        if (idle.frames > 0) p.a = &idle, p.ta = (float)SDL_fmod(clock * 30, idle.frames);
+        m.pose(p);
+    };
     int count = 0, size[2] = {};
     float sum = 0, worst = 0;                         // how long a picture takes: said once at the end
     int tried = SDL_GetHintBoolean("UIT_ARMOR_CPU", false) ? 1 : 0;   // the card is asked for once, after the first picture is there
@@ -86,6 +99,7 @@ void ArmorView::work() {
                 mini::string why;
                 Uint64 t0 = SDL_GetTicksNS();
                 k->ok = k->m.load(g, k->id, w.p[i].dye, unpack, &why);
+                if (k->ok) stand(k->m, 0), k->m.bounds();
                 if (!k->ok) SDL_Log("save editor: no model for %s: %s", k->id.c_str(), why.c_str());
                 else if (SDL_GetTicksNS() - t0 > 250000000ull) SDL_Log("save editor: the model of %s took %d ms", k->id.c_str(), (int)((SDL_GetTicksNS() - t0) / 1000000));
             }
@@ -98,8 +112,9 @@ void ArmorView::work() {
         unsigned char *out = main_ok ? (unsigned char *)SDL_malloc((size_t)w.w * w.h * 4) : nullptr;
         if (out) {
             wear3(set, n);
-            w.v.threads = mini::clamp(SDL_GetNumLogicalCPUCores() / 2, 1, 8);
             Uint64 t0 = SDL_GetTicksNS();
+            if (idle.frames > 0) for (int i = 0; i < n; i++) stand(*set[i], w.clock);
+            w.v.threads = mini::clamp(SDL_GetNumLogicalCPUCores() / 2, 1, 8);
             if (!gpu.ok() || !gpu.render(set, n, w.v, w.w, w.h, out)) render3(set, n, w.v, w.w, w.h, w.fine, out);
             if (gpu.ok()) { float ms = (SDL_GetTicksNS() - t0) / 1e6f; count++, sum += ms, worst = mini::max(worst, ms), size[0] = w.w, size[1] = w.h; }
         }
@@ -130,15 +145,16 @@ void ArmorView::start(const mini::string &romfs, const mini::string &unpacker) {
     th_ = SDL_CreateThread(worker, "armor viewer", this);
 }
 
-void ArmorView::want(const mini::vector<Wear3> &p, const View3 &v, int w, int h, double now) {
+void ArmorView::want(const mini::vector<Wear3> &p, const View3 &v, int w, int h, double now, double clock) {
     if (!th_ || w < 8 || h < 8) return;
     SDL_LockMutex(mu);
     bool other = !(req.p.size() == p.size());
     for (size_t i = 0; i < p.size() && !other; i++) other = !(req.p[i] == p[i]);
-    bool turn = req.v.yaw != v.yaw || req.v.pitch != v.pitch || req.v.zoom != v.zoom || req.w != w || req.h != h;
+    if (!card) clock = SDL_floor(clock * 30) / 30;      // on the processor: as many pictures as the animation has
+    bool turn = req.clock != clock || req.v.yaw != v.yaw || req.v.pitch != v.pitch || req.v.zoom != v.zoom || req.w != w || req.h != h;
     bool first = other && (req.p.empty() || p.empty() || !(req.p[0].id == p[0].id));
     if (other || turn) {
-        req.p = p, req.v = v, req.w = w, req.h = h, req.serial++;
+        req.p = p, req.v = v, req.w = w, req.h = h, req.clock = clock, req.serial++;
         req.fine = !turn || card;               // while it turns: one sample a pixel, the smooth picture when it stops
         changed = now;
         if (first && st != Off) st = Loading;

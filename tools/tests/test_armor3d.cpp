@@ -139,10 +139,39 @@ int main(int argc, char **argv) {
     wear3(both, 1);
     CHECK(!m.mat[2].hidden);
 
+    {   // bones: one lifts the bowl a little and turns it, by an animation of two keys; half way is half way
+        Bone3 root, top;
+        for (Bone3 *q : {&root, &top}) { for (int i = 0; i < 3; i++) q->s[i] = 1, q->r[i] = 0, q->t[i] = 0; q->r[3] = 1; float u[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; memcpy(q->undo, u, sizeof u); }
+        root.name = "Root", top.name = "Top", top.parent = 0;
+        m.bone.push_back(root), m.bone.push_back(top);
+        for (Mesh3 &g : m.mesh) { g.rest = g.v; for (size_t i = 0; i < g.v.size(); i++) { Hold3 h = {}; h.bone[0] = &g == &m.mesh[1] ? 1 : 0, h.w[0] = 1; g.hold.push_back(h); } }
+        Anim3 an;
+        an.frames = 10;
+        Track3 t;
+        t.bone = "Top", t.has[1] = t.has[2] = true;
+        Curve3 up, turn;
+        up.at = 7, up.n = 2, up.t.push_back(0), up.t.push_back(10), up.c.push_back(0), up.c.push_back(0.4f), up.c.push_back(0.4f), up.c.push_back(0);
+        turn.at = 4, turn.n = 4, turn.t.push_back(0), turn.t.push_back(10);
+        for (float q : {0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f}) turn.c.push_back(q);
+        t.curve.push_back(up), t.curve.push_back(turn), an.track.push_back(t);
+        Pose3 ps;
+        ps.a = &an, ps.ta = 5;
+        m.pose(ps);
+        const Vert3 &r0 = m.mesh[1].rest[10], &v0 = m.mesh[1].v[10];
+        CHECK(fabsf(v0.p[1] - r0.p[1] - 0.2f) < 1e-4f && fabsf(v0.p[0] - (r0.p[0] * cosf(0.5f) + r0.p[2] * sinf(0.5f))) < 1e-4f);
+        CHECK(!memcmp(m.mesh[0].v[10].p, m.mesh[0].rest[10].p, 12));
+        ps.b = &an, ps.tb = 0, ps.mix = 0.5f;           // half gone over into its start
+        m.pose(ps);
+        CHECK(fabsf(m.mesh[1].v[10].p[1] - r0.p[1] - 0.1f) < 1e-4f);
+        ps.mix = 0;
+        m.pose(ps);
+    }
     SDL_Init(SDL_INIT_VIDEO);
     ArmorGpu g;
     if (!g.open()) printf("no graphics card here (%s): that part is left out\n", SDL_GetError());
     else for (int k = 0; k < 4; k++) {
+        if (k == 1) for (Mesh3 &q : m.mesh) q.rest = q.v;   // (stays where it was put)
+        if (k == 2) m.pose(Pose3());                      // moved after the card has it: it must follow
         v.yaw = k * 1.7f, v.pitch = k == 3 ? -0.8f : 0.5f, v.zoom = k == 2 ? 2.0f : 1.0f;
         render3(&p, 1, v, W, H, true, x);
         CHECK(g.render(&p, 1, v, W, H, z));

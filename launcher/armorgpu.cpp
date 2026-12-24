@@ -130,7 +130,7 @@ ArmorGpu::Held *ArmorGpu::hold(const Model3 *m) {
         for (uint32_t x : g.i) ix.push_back(x);
         if (p.count) k->part.push_back(p);
     }
-    k->m = m;
+    k->m = m, k->moved = m->moved, k->nv = (Uint32)v.size();
     k->vb = buffer(&v[0], v.size() * sizeof(Vert3), SDL_GPU_BUFFERUSAGE_VERTEX), k->ib = buffer(&ix[0], ix.size() * 4, SDL_GPU_BUFFERUSAGE_INDEX);
     held.push_back(k);
     if (!k->vb || !k->ib) { forget(m); return nullptr; }
@@ -144,9 +144,31 @@ SDL_GPUTexture *ArmorGpu::tex(Held *k, int i, bool color) {   // (a dye adds tex
     if (!v[i]) v[i] = upload(t.px, t.off, t.w, t.h, t.levels, color);
     return v[i];
 }
+bool ArmorGpu::follow(SDL_GPUCommandBuffer *cb, Held *k) {
+    if (k->moved == k->m->moved) return true;
+    Uint32 n = k->nv * (Uint32)sizeof(Vert3);
+    if (!k->vt) {
+        SDL_GPUTransferBufferCreateInfo ti = {};
+        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, ti.size = n;
+        k->vt = SDL_CreateGPUTransferBuffer(dev, &ti);
+    }
+    unsigned char *d = k->vt ? (unsigned char *)SDL_MapGPUTransferBuffer(dev, k->vt, true) : nullptr;
+    if (!d) return false;
+    size_t at = 0;
+    for (const Mesh3 &g : k->m->mesh) if (!g.v.empty()) { memcpy(d + at, &g.v[0], g.v.size() * sizeof(Vert3)); at += g.v.size() * sizeof(Vert3); }
+    SDL_UnmapGPUTransferBuffer(dev, k->vt);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+    SDL_GPUTransferBufferLocation s = {k->vt, 0};
+    SDL_GPUBufferRegion r = {k->vb, 0, n};
+    SDL_UploadToGPUBuffer(cp, &s, &r, true);
+    SDL_EndGPUCopyPass(cp);
+    k->moved = k->m->moved;
+    return true;
+}
 void ArmorGpu::drop(Held *k) {
     if (k->vb) SDL_ReleaseGPUBuffer(dev, k->vb);
     if (k->ib) SDL_ReleaseGPUBuffer(dev, k->ib);
+    if (k->vt) SDL_ReleaseGPUTransferBuffer(dev, k->vt);
     for (SDL_GPUTexture *t : k->color) if (t) SDL_ReleaseGPUTexture(dev, t);
     for (SDL_GPUTexture *t : k->plain) if (t) SDL_ReleaseGPUTexture(dev, t);
     k->~Held();
@@ -206,6 +228,7 @@ bool ArmorGpu::render(const Model3 *const *m, int n, const View3 &v, int w, int 
     }
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
     if (!cb) return give_up();
+    for (int i = 0; i < n && i < 16; i++) if (k[i] && !follow(cb, k[i])) { SDL_CancelGPUCommandBuffer(cb); return give_up(); }
     struct { float r[3][4], mid[4], proj[4]; } vu = {};
     struct { float r[3][4], how[4]; } fu = {};
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) vu.r[i][j] = fu.r[i][j] = c.R[i * 3 + j];

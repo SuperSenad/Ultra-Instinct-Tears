@@ -348,10 +348,10 @@ CASES = [
      "savefocus:quantity;right;checksave:dirty=1;back;savefocus:entry:1;accept;savefocus:remove;accept;title:Remove Arrow?;ok;checksave:page=2;back;ok;checksave:page=0;tab:0", None),
     # [UIT 0581] the sections (LT / RT) go round, one button saves from every page (Menu), Y adds, a dye goes on one piece or on
     # the whole set (three of the four pieces of sample slot 1 at two upgrade levels, and those of the same set after them)
-    ("saves open sections", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;padbtn:start;checkflash:Nothing to save yet;page:13;checksave:section=0;page:7;checksave:section=7;"
+    ("saves open sections", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;padbtn:start;checkflash:No changes to save;page:13;checksave:section=0;page:7;checksave:section=7;"
      "checksave:cells=14;savefocus:entry:4;right;accept;checksave:page=3;page;checksave:section=8;checksave:page=2;padbtn:y;checksave:page=4;page;checksave:page=4;back;back;checksave:page=0;tab:0", None),
     ("saves open dye", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;page:5;checksave:section=5;checkdyed:Blue=0;savefocus:entry:0;accept;checksave:page=3;savefocus:dye:1;accept;checksave:dirty=1;"
-     "checkdyed:Blue=1;savefocus:dye:2;padbtn:x;checkflash:pieces of this set: Red;checkdyed:Blue=0;checkdyed:Red=6;padbtn:start;checkflash:Saved;checksave:dirty=0;back;back;checksave:page=0;"
+     "checkdyed:Blue=1;savefocus:dye:2;padbtn:x;checkflash:pieces dyed: Red;checkdyed:Blue=0;checkdyed:Red=6;padbtn:start;checkflash:Saved;checksave:dirty=0;back;back;checksave:page=0;"
      "savefocus:slot:1;accept;page:5;checkdyed:Red=6;back;tab:0", None),
     ("saves open cannot dye", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;page:5;savefocus:entry:3;accept;savefocus:dye;accept;checksave:dirty=0;padbtn:x;checksave:dirty=0;back;back;tab:0", None),
 ]

@@ -10,7 +10,7 @@ struct ArmorView {
     enum State { Off, Loading, Ready, Missing };      // Off: no game files or no unpacker
     void start(const mini::string &romfs, const mini::string &unpacker);   // the first call only
     // What to show; asked every frame, drawn again only when something is different. w, h: the size on the screen in pixels.
-    void want(const mini::vector<Wear3> &pieces, const View3 &v, int w, int h, double now);
+    void want(const mini::vector<Wear3> &pieces, const View3 &v, int w, int h, double now, double clock);   // clock: seconds into his animation; standing still: always the same
     State state();                                    // of what was asked for last
     SDL_Texture *frame(SDL_Renderer *ren);            // the newest picture of it (its size: tw, th)
     int tw = 0, th = 0;
@@ -19,7 +19,7 @@ struct ArmorView {
     bool settled();                                   // the picture is of what was asked for, at its best (scripts)
     void stop();
 private:
-    struct Want { mini::vector<Wear3> p; View3 v; int w = 0, h = 0; bool fine = false; unsigned serial = 0; };
+    struct Want { mini::vector<Wear3> p; View3 v; int w = 0, h = 0; double clock = 0; bool fine = false; unsigned serial = 0; };
     mini::string root, tool;
     SDL_Mutex *mu = nullptr;
     SDL_Condition *cv = nullptr;

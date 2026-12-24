@@ -16,7 +16,18 @@ struct Mat3 { mini::string name, albedo, normal, spec, ao; int ta = -1, tn = -1,
               mini::vector<mini::string> dyes;       // its color texture by dye, where the game's table names one (0: as it comes)
               mini::vector<mini::string> groups; };   // the names it goes by when another piece covers it
 struct Vert3 { float p[3], n[3], t[4], u[2]; };
-struct Mesh3 { mini::string name; int mat = 0; mini::vector<Vert3> v; mini::vector<uint32_t> i; };
+struct Hold3 { uint16_t bone[4]; float w[4]; };       // the bones a vertex hangs on (all shares 0: none)
+struct Mesh3 { mini::string name; int mat = 0; mini::vector<Vert3> v; mini::vector<uint32_t> i;
+               mini::vector<Vert3> rest; mini::vector<Hold3> hold; };   // as in the file, before any pose
+
+// [UIT 0584] The game's own animations of Link (Model/Player_Animation.anim.bfres)
+struct Curve3 { int at = 0; mini::vector<float> t, c; int n = 1; };        // what it moves; the times and n numbers a key: 4 cubic, 2 straight, 1 steps
+struct Track3 { mini::string bone; bool has[3] = {}; float base[9] = {}; mini::vector<Curve3> curve; };   // sizes, turns (X Y Z), places
+struct Anim3 { mini::string name; float frames = 0; mini::vector<Track3> track; };
+bool anim_read(const Bytes &b, const char *name, Anim3 *a);
+struct Bone3 { mini::string name; int parent = -1; float s[3], r[4], t[3]; bool euler = true; float undo[12]; };
+// Every bone's place at a moment: an animation, or two while one goes over into the other (mix: the share of b)
+struct Pose3 { const Anim3 *a = nullptr, *b = nullptr; float ta = 0, tb = 0, mix = 0; };
 
 // unpacks a MeshCodec file (third_party/meshcodec, a program of its own)
 typedef mini::function<bool(const Bytes &mc, Bytes *bfres)> Unpack3;
@@ -29,10 +40,14 @@ struct Model3 {
     mini::vector<Tex3> tex;
     mini::vector<mini::string> texname;
     mini::vector<mini::string> covers;   // the groups this piece hides on Link and on the other pieces
+    mini::vector<Bone3> bone;
+    unsigned moved = 0;                  // counts the poses: the card's copy is as old as its number
     float lo[3] = {}, hi[3] = {};
 
     bool load(GameFiles &g, const mini::string &id, int dye_index, const Unpack3 &unpack, mini::string *why);
     void set_dye(GameFiles &g, int dye_index);   // 0: as it comes, 1 .. 15: the game's dyes (saveedit's list has the same order)
+    void pose(const Pose3 &p);           // no animation: standing, arms down
+    void bounds();                       // lo, hi: the room it takes as it stands now
     void free();
     ~Model3() { free(); }
     Model3() {}

@@ -310,34 +310,24 @@ bool bfres_read(const Bytes &b, Model3 *m, mini::string *why) {
     uint32_t nshape = r.u16(md + 0x6a), nmat = r.u16(md + 0x6c);
     uint64_t base = r.u32(((uint64_t)r.u32(0x1c) + 7) & ~7ull);      // where uit-meshcodec put the triangles
     if (r.bad || nshape > 512 || nmat > 512 || !base) return fail("no triangles in the file");
-    // the bones as the model stands
-    mini::vector<M34> bone, rest;
+    mini::vector<M34> rest;
     uint64_t bones = r.u64(skl + 0x10), m2b = r.u64(skl + 0x18);
     uint32_t nbone = r.u16(skl + 0x38), nm2b = r.u16(skl + 0x3a) + r.u16(skl + 0x3c);
     if (!r.has(bones, (uint64_t)nbone * 0x58)) return fail("no bones in the file");
     for (uint32_t i = 0; i < nbone; i++) {
         uint64_t o = bones + i * 0x58ull;
-        float v[10];
-        for (int k = 0; k < 10; k++) v[k] = r.f32(o + 0x30 + k * 4);
-        M34 l = trs(v, v + 3, v + 7, (r.u32(o + 0x2c) >> 12 & 7) == 1);
+        Bone3 t;
+        t.name = r.str(r.u64(o)), t.euler = (r.u32(o + 0x2c) >> 12 & 7) == 1;
+        for (int k = 0; k < 3; k++) t.s[k] = r.f32(o + 0x30 + k * 4), t.t[k] = r.f32(o + 0x4c + k * 4);
+        for (int k = 0; k < 4; k++) t.r[k] = r.f32(o + 0x3c + k * 4);
         uint32_t p = r.u16(o + 0x22);
-        mini::string name = r.str(r.u64(o));
-        rest.push_back(p < i ? mul(rest[p], l) : l);
-        M34 w = p < i ? mul(bone[p], l) : l;
-        // the models stand with their arms straight out: down to the sides, a little forward, the elbows not stiff
-        float side = name == "Arm_1_L" ? -1.0f : name == "Arm_1_R" ? 1.0f : 0, zero[3] = {}, one[3] = {1, 1, 1}, turn[3] = {};
-        if (side) turn[0] = -0.10f, turn[2] = side * 1.08f;
-        else if (name == "Arm_2_L" || name == "Arm_2_R") turn[0] = -0.30f, turn[2] = name[6] == 'L' ? -0.08f : 0.08f;
-        if (turn[0] != 0 || turn[2] != 0) {   // about the joint, in the room
-            float at[3] = {w.m[0][3], w.m[1][3], w.m[2][3]};
-            for (int a = 0; a < 3; a++) w.m[a][3] = 0;
-            w = mul(trs(one, turn, zero, true), w);
-            for (int a = 0; a < 3; a++) w.m[a][3] = at[a];
-        }
-        bone.push_back(w);
+        t.parent = p < i ? (int)p : -1;
+        M34 l = trs(t.s, t.r, t.t, t.euler);
+        rest.push_back(t.parent >= 0 ? mul(rest[p], l) : l);
+        M34 u = inverse(rest[i]);
+        memcpy(t.undo, u.m, sizeof t.undo);
+        m->bone.push_back(t);
     }
-    mini::vector<M34> move;   // from where a vertex is in the file to where it goes
-    for (uint32_t i = 0; i < nbone; i++) move.push_back(mul(bone[i], inverse(rest[i])));
     for (uint32_t i = 0; i < nmat; i++) {
         uint64_t o = mats + i * 0xb0ull;
         if (!r.has(o, 0xb0) || memcmp(b.p + o, "FMAT", 4)) return fail("a material is damaged");
@@ -381,7 +371,7 @@ bool bfres_read(const Bytes &b, Model3 *m, mini::string *why) {
         for (int j = 0; j < 8; j++) if (A[j].on && count && !r.has(buf[A[j].b] + (count - 1ull) * stride[A[j].b] + A[j].off, 1)) return fail("a part is damaged");
         Mesh3 g;
         g.name = r.str(r.u64(f + 8)), g.mat = (int)mat;
-        g.v.reserve(count);
+        g.rest.reserve(count), g.hold.reserve(count);
         auto snorm = [](uint32_t v, int bits) { int s = (int)(v << (32 - bits)) >> (32 - bits); float x = s / (float)((1 << (bits - 1)) - 1); return x < -1 ? -1.0f : x; };
         for (uint32_t k = 0; k < count; k++) {
             Vert3 v = {};
@@ -393,36 +383,37 @@ bool bfres_read(const Bytes &b, Model3 *m, mini::string *why) {
                 uint64_t q = o(3);
                 v.u[c] = A[3].fmt == 0x1205 ? half(r.u16(q + c * 2)) : A[3].fmt == 0x1202 ? snorm(r.u16(q + c * 2), 16) : A[3].fmt == 0x901 ? r.u8(q + c) / 255.0f : r.u16(q + c * 2) / 65535.0f;
             }
-            M34 w;
-            bool moved = false;
+            Hold3 hd = {};
             if (skin <= 1) {   // hung on one bone: its numbers are the bone's
                 uint32_t bi = sb;
                 if (skin == 1 && A[4].on) { uint32_t x = r.u8(o(4)); bi = x < nm2b ? r.u16(m2b + x * 2ull) : 0xffff; }
-                if (bi < bone.size()) w = bone[bi], moved = true;
-            } else {           // held by several
+                if (bi < rest.size()) {
+                    const M34 &w = rest[bi];
+                    Vert3 s = v;
+                    for (int a = 0; a < 3; a++) {
+                        v.p[a] = w.m[a][0] * s.p[0] + w.m[a][1] * s.p[1] + w.m[a][2] * s.p[2] + w.m[a][3];
+                        v.n[a] = w.m[a][0] * s.n[0] + w.m[a][1] * s.n[1] + w.m[a][2] * s.n[2];
+                        v.t[a] = w.m[a][0] * s.t[0] + w.m[a][1] * s.t[1] + w.m[a][2] * s.t[2];
+                    }
+                    hd.bone[0] = (uint16_t)bi, hd.w[0] = 1;
+                }
+            } else {           // held by several: the four that hold it most
                 float sum = 0;
-                memset(&w, 0, sizeof w);
                 for (uint32_t c = 0; c < skin && c < 8; c++) {
                     int j = c < 4 ? 4 : 6;
                     if (!A[j].on || !A[j + 1].on) break;
                     uint32_t x = r.u8(o(j) + (c & 3)), bi = x < nm2b ? r.u16(m2b + x * 2ull) : 0xffff;
                     float wt = r.u8(o(j + 1) + (c & 3)) / 255.0f;
-                    if (bi >= move.size() || wt <= 0) continue;
-                    for (int a = 0; a < 3; a++) for (int q = 0; q < 4; q++) w.m[a][q] += move[bi].m[a][q] * wt;
-                    sum += wt;
+                    if (bi >= rest.size()) continue;
+                    int low = 0;
+                    for (int q = 1; q < 4; q++) if (hd.w[q] < hd.w[low]) low = q;
+                    if (wt > hd.w[low]) hd.bone[low] = (uint16_t)bi, hd.w[low] = wt;
                 }
-                if (sum > 0) { for (auto &a : w.m) for (float &q : a) q /= sum; moved = true; }
-            }
-            if (moved) {
-                Vert3 s = v;
-                for (int a = 0; a < 3; a++) {
-                    v.p[a] = w.m[a][0] * s.p[0] + w.m[a][1] * s.p[1] + w.m[a][2] * s.p[2] + w.m[a][3];
-                    v.n[a] = w.m[a][0] * s.n[0] + w.m[a][1] * s.n[1] + w.m[a][2] * s.n[2];
-                    v.t[a] = w.m[a][0] * s.t[0] + w.m[a][1] * s.t[1] + w.m[a][2] * s.t[2];
-                }
+                for (float q : hd.w) sum += q;
+                if (sum > 0) for (float &q : hd.w) q /= sum;
             }
             norm3(v.n), norm3(v.t);
-            g.v.push_back(v);
+            g.rest.push_back(v), g.hold.push_back(hd);
         }
         uint32_t fo = r.u32(me + 0x20), prim = r.u32(me + 0x24), it = r.u32(me + 0x28), ic = r.u32(me + 0x2c), fv = r.u32(me + 0x30);
         if (r.bad || prim != 3 || it > 2 || ic > 1u << 22 || !r.has(base + fo, (uint64_t)ic << it)) return fail("a part is damaged");
@@ -437,22 +428,166 @@ bool bfres_read(const Bytes &b, Model3 *m, mini::string *why) {
             }
             if (in && t[0] != t[1] && t[1] != t[2] && t[0] != t[2]) for (int c = 0; c < 3; c++) g.i.push_back(t[c]);
         }
+        first &= g.i.empty();
+        m->mesh.push_back(mini::move(g));
+    }
+    if (first) return fail("nothing to show in the file");
+    m->pose(Pose3());
+    m->bounds();
+    return true;
+}
+
+// ---------------------------------------------------------------- [UIT 0584] the animations
+bool anim_read(const Bytes &b, const char *name, Anim3 *out) {
+    Rd r{b.p, b.n};
+    if (b.n < 0x140 || memcmp(b.p, "FRES", 4)) return false;
+    for (uint64_t o = 0xf0; o + 0x50 <= b.n && !memcmp(b.p + o, "FSKA", 4); o += 0x50) {
+        if (r.str(r.u64(o + 8)) != name) continue;
+        Anim3 a;
+        a.name = name, a.frames = (float)r.u32(o + 0x40);
+        uint64_t bones = r.u64(o + 0x28);
+        uint32_t nb = r.u16(o + 0x4c);
+        if ((r.u32(o + 4) >> 12 & 7) != 1 || nb > 512 || a.frames < 1) return false;   // (the turns as three angles: all of Link's are)
+        for (uint32_t i = 0; i < nb; i++) {
+            uint64_t q = bones + i * 0x38ull, base = r.u64(q + 0x10), cur = r.u64(q + 8);
+            uint32_t fl = r.u32(q + 0x28), nc = r.u8(q + 0x2e);
+            Track3 t;
+            t.bone = r.str(r.u64(q));
+            for (int k = 0; k < 3; k++) {   // sizes 3, turns 4, places 3, those that are there
+                if (!(fl >> (3 + k) & 1)) continue;
+                t.has[k] = true;
+                for (int c = 0; c < 3; c++) t.base[k * 3 + c] = r.f32(base + c * 4);
+                base += k == 1 ? 16 : 12;
+            }
+            for (uint32_t k = 0; k < nc && k < 10; k++) {
+                uint64_t c = cur + k * 0x30ull, fr = r.u64(c), ky = r.u64(c + 8);
+                uint32_t f = r.u16(c + 0x10), n = r.u16(c + 0x12), to = r.u32(c + 0x14), ft = f & 3, kt = f >> 2 & 3, ct = f >> 4 & 7;
+                float scale = r.f32(c + 0x20), off = r.f32(c + 0x24);
+                Curve3 v;
+                v.at = to >= 4 && to < 16 ? (int)(to - 4) / 4 : to >= 0x20 && to < 0x2c ? 3 + (int)(to - 0x20) / 4 : to >= 0x10 && to < 0x1c ? 6 + (int)(to - 0x10) / 4 : -1;
+                v.n = ct == 0 ? 4 : ct == 1 ? 2 : 1;
+                if (v.at < 0 || ct > 2 || !n || n > 4096) continue;
+                for (uint32_t j = 0; j < n; j++) {
+                    v.t.push_back(ft == 0 ? r.f32(fr + j * 4) : ft == 1 ? (int16_t)r.u16(fr + j * 2) / 32.0f : (float)r.u8(fr + j));
+                    for (int e = 0; e < v.n; e++) {
+                        uint64_t w = (uint64_t)j * v.n + e;
+                        float x = kt == 0 ? r.f32(ky + w * 4) : kt == 1 ? (float)(int16_t)r.u16(ky + w * 2) : (float)(signed char)r.u8(ky + w);
+                        v.c.push_back(x * scale + (e ? 0 : off));
+                    }
+                }
+                t.has[v.at / 3] = true;
+                t.curve.push_back(mini::move(v));
+            }
+            a.track.push_back(mini::move(t));
+            if (r.bad) return false;
+        }
+        *out = mini::move(a);
+        return true;
+    }
+    return false;
+}
+
+static void track_at(const Track3 &t, float f, float *v) {
+    memcpy(v, t.base, 9 * sizeof(float));
+    for (const Curve3 &c : t.curve) {
+        size_t n = c.t.size(), k = 0;
+        while (k + 1 < n && c.t[k + 1] <= f) k++;
+        const float *q = &c.c[k * c.n];
+        float d = k + 1 < n ? c.t[k + 1] - c.t[k] : 0, x = d > 0 ? mini::clamp((f - c.t[k]) / d, 0.0f, 1.0f) : 0;
+        v[c.at] = c.n == 4 ? q[0] + x * (q[1] + x * (q[2] + x * q[3])) : c.n == 2 ? q[0] + x * q[1] : k + 1 < n ? q[0] + x * (q[1] - q[0]) : q[0];
+    }
+}
+static void quat(const float *e, float *q) {   // from the three angles, X then Y then Z
+    float cx = cosf(e[0] / 2), sx = sinf(e[0] / 2), cy = cosf(e[1] / 2), sy = sinf(e[1] / 2), cz = cosf(e[2] / 2), sz = sinf(e[2] / 2);
+    q[0] = sx * cy * cz - cx * sy * sz, q[1] = cx * sy * cz + sx * cy * sz, q[2] = cx * cy * sz - sx * sy * cz, q[3] = cx * cy * cz + sx * sy * sz;
+}
+
+void Model3::pose(const Pose3 &p) {
+    moved++;
+    mini::vector<M34> w, move;
+    w.reserve(bone.size()), move.reserve(bone.size());
+    auto find = [](const Anim3 *a, const mini::string &n) { if (a) for (const Track3 &t : a->track) if (t.bone == n) return &t; return (const Track3 *)nullptr; };
+    for (const Bone3 &b : bone) {
+        float s[3], q[4], t[3];
+        memcpy(s, b.s, sizeof s), memcpy(t, b.t, sizeof t);
+        if (b.euler) quat(b.r, q); else memcpy(q, b.r, sizeof q);
+        const Anim3 *an[2] = {p.a, p.mix > 0 ? p.b : nullptr};
+        float at[2] = {p.ta, p.tb}, rs[3], rq[4], rt[3];
+        memcpy(rs, s, sizeof s), memcpy(rq, q, sizeof q), memcpy(rt, t, sizeof t);
+        for (int k = 0; k < 2; k++) {
+            if (!an[k]) continue;
+            float s2[3], q2[4], t2[3], v[9];
+            memcpy(s2, rs, sizeof s), memcpy(q2, rq, sizeof q), memcpy(t2, rt, sizeof t);
+            if (const Track3 *x = find(an[k], b.name)) {
+                track_at(*x, at[k], v);
+                if (x->has[0]) memcpy(s2, v, sizeof s2);
+                if (x->has[1]) quat(v + 3, q2);
+                if (x->has[2]) memcpy(t2, v + 6, sizeof t2);
+            }
+            float m = k ? p.mix : 1, dot = q[0] * q2[0] + q[1] * q2[1] + q[2] * q2[2] + q[3] * q2[3], sg = dot < 0 ? -1.0f : 1.0f, l = 0;
+            for (int c = 0; c < 3; c++) s[c] += (s2[c] - s[c]) * m, t[c] += (t2[c] - t[c]) * m;
+            for (int c = 0; c < 4; c++) q[c] += (q2[c] * sg - q[c]) * m, l += q[c] * q[c];
+            l = l > 1e-12f ? 1 / sqrtf(l) : 0;
+            for (float &c : q) c *= l;
+        }
+        M34 l = trs(s, q, t, false), o = b.parent >= 0 ? mul(w[b.parent], l) : l;
+        if (!p.a) {   // the models stand with their arms straight out: down to the sides, a little forward, the elbows not stiff
+            float side = b.name == "Arm_1_L" ? -1.0f : b.name == "Arm_1_R" ? 1.0f : 0, zero[3] = {}, one[3] = {1, 1, 1}, turn[3] = {};
+            if (side) turn[0] = -0.10f, turn[2] = side * 1.08f;
+            else if (b.name == "Arm_2_L" || b.name == "Arm_2_R") turn[0] = -0.30f, turn[2] = b.name[6] == 'L' ? -0.08f : 0.08f;
+            if (turn[0] != 0 || turn[2] != 0) {   // about the joint, in the room
+                float j[3] = {o.m[0][3], o.m[1][3], o.m[2][3]};
+                for (int a = 0; a < 3; a++) o.m[a][3] = 0;
+                o = mul(trs(one, turn, zero, true), o);
+                for (int a = 0; a < 3; a++) o.m[a][3] = j[a];
+            }
+        }
+        w.push_back(o);
+        M34 u;
+        memcpy(u.m, b.undo, sizeof u.m);
+        move.push_back(mul(o, u));                     // from where a vertex is in the file to where it goes
+    }
+    for (Mesh3 &g : mesh) {
+        g.v.resize(g.rest.size());
+        for (size_t i = 0; i < g.rest.size(); i++) {
+            const Vert3 &s = g.rest[i];
+            const Hold3 &h = g.hold[i];
+            Vert3 &v = g.v[i];
+            v = s;
+            float m[3][4] = {};
+            bool any = false;
+            for (int k = 0; k < 4; k++) {
+                if (h.w[k] <= 0 || h.bone[k] >= move.size()) continue;
+                const M34 &b = move[h.bone[k]];
+                any = true;
+                for (int a = 0; a < 3; a++) for (int c = 0; c < 4; c++) m[a][c] += b.m[a][c] * h.w[k];
+            }
+            if (!any) continue;
+            for (int a = 0; a < 3; a++) {
+                v.p[a] = m[a][0] * s.p[0] + m[a][1] * s.p[1] + m[a][2] * s.p[2] + m[a][3];
+                v.n[a] = m[a][0] * s.n[0] + m[a][1] * s.n[1] + m[a][2] * s.n[2];
+                v.t[a] = m[a][0] * s.t[0] + m[a][1] * s.t[1] + m[a][2] * s.t[2];
+            }
+        }
+    }
+}
+
+void Model3::bounds() {
+    bool first = true;
+    for (const Mesh3 &g : mesh)
         for (uint32_t x : g.i) {
             const float *p = g.v[x].p;
             for (int c = 0; c < 3; c++) {
-                if (first || p[c] < m->lo[c]) m->lo[c] = p[c];
-                if (first || p[c] > m->hi[c]) m->hi[c] = p[c];
+                if (first || p[c] < lo[c]) lo[c] = p[c];
+                if (first || p[c] > hi[c]) hi[c] = p[c];
             }
             first = false;
         }
-        m->mesh.push_back(mini::move(g));
-    }
-    return !first || fail("nothing to show in the file");
 }
 
 void Model3::free() {
     for (Tex3 &t : tex) t.free();
-    tex.clear(), texname.clear(), mesh.clear(), mat.clear(), covers.clear();
+    tex.clear(), texname.clear(), mesh.clear(), mat.clear(), covers.clear(), bone.clear();
     actor.clear(), dye = -1;
 }
 
