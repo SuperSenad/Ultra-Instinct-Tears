@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "prompt_icons.h"
+#include "prompt_live.h"
 #include "uit_str.h"
 #include "../runtime/logline.h"
 #define LOG(...) uit_logline("[totk] button prompts: " __VA_ARGS__)
@@ -153,6 +154,8 @@ int prompts_is_font_archive(const char *path) { return is_font_path(path); }
 int prompts_wants(const char *path) {
     if (!path) return 0;
     size_t n = strlen(path);
+    if (prompt_live_on() && (is_font_path(path) || (!strncmp(path, "Mals/", 5) && n > 8 && !strcmp(path + n - 8, ".sarc.zs") && !strchr(path + 5, '/')) ||
+                             (!strncmp(path, "UI/LayoutArchive/", 17) && n > 9 && !strcmp(path + n - 9, ".blarc.zs") && !strchr(path + 17, '/')))) return 1;   /* [UIT 0595] */
     if (is_font_path(path)) return uit_prompts_style() != UIT_PROMPTS_SWITCH;
     /* [UIT 0459] every style: the one-letter panes' messages (Xbox letters, PlayStation shapes) */
     if (!strncmp(path, "Mals/", 5) && n > 8 && !strcmp(path + n - 8, ".sarc.zs") && !strchr(path + 5, '/'))
@@ -163,6 +166,7 @@ int prompts_wants(const char *path) {
     return 0;
 }
 int prompts_fonts_may_grow(void) {
+    if (prompt_live_on()) return 1;   /* [UIT 0595] */
     const char *v = getenv("TOTK_BUTTON_PROMPTS");
     if (v && !uit_stricmp(v, "switch")) return 0;
     return !v || !*v || !strcmp(v, "-") || !uit_stricmp(v, "auto") || parse_style(v) > UIT_PROMPTS_SWITCH;
@@ -218,10 +222,9 @@ static size_t tk_encode(const Toks *s, uint8_t *out, size_t cap) {
 }
 enum { T2_RMOVETO = 21, T2_RLINETO = 5, T2_HLINETO = 6, T2_VLINETO = 7, T2_RRCURVETO = 8, T2_ENDCHAR = 14,
        T2_VHCURVETO = 30, T2_HVCURVETO = 31, T2_HHCURVETO = 27, T2_VVCURVETO = 26 };
-/* the outline of icon through xf as Type 2 tokens (width first); xmin: the outline's least x */
-static int tk_outline(Toks *s, int icon, const Xf *xf, int width, int *xmin) {
-    const int16_t *o = kPromptIcons[icon].ops;
-    int cx = 0, cy = 0, first = 1, mn = 1 << 30;
+/* the outline o through xf as Type 2 tokens (width first); xmin: the outline's least x */
+static int tk_ops(Toks *s, const int16_t *o, const Xf *xf, int width, int *first_, int at[2], int *xmin) {
+    int cx = at[0], cy = at[1], first = *first_, mn = *xmin;
     for (size_t i = 0; o[i];) {
         int op = o[i++];
         if (op == 4) continue;   /* contours close by themselves */
@@ -253,8 +256,21 @@ static int tk_outline(Toks *s, int icon, const Xf *xf, int width, int *xmin) {
         cx = px[np - 1], cy = py[np - 1];
     }
     if (first) return -1;
-    *xmin = mn;
+    *xmin = mn, *first_ = first, at[0] = cx, at[1] = cy;
     return 0;
+}
+/* [UIT 0595] full: also two specks too small to see, at corners of the square the game's round buttons fill, so that a
+   lower icon (LB, L1 ...) gets that much room in the game's font texture: a key has to fit there too (prompt_live.c) */
+static int full_size;
+void prompts_full_size(int on) { full_size = on; }
+static int tk_outline(Toks *s, int icon, const Xf *xf, int width, int advance, int *xmin) {
+    int first = 1, at[2] = {0, 0};
+    *xmin = 1 << 30;
+    int r = tk_ops(s, kPromptIcons[icon].ops, xf, width, &first, at, xmin);
+    if (r || !full_size) return r;
+    int l = advance / 2 - 283 > 20 ? advance / 2 - 283 : 20, m = advance - l;
+    const int16_t dots[] = {1, (int16_t)l, 20, 2, (int16_t)(l + 1), 20, 2, (int16_t)l, 21, 4, 1, (int16_t)m, 585, 2, (int16_t)(m - 1), 585, 2, (int16_t)m, 584, 4, 0};
+    return tk_ops(s, dots, &(Xf){1, 0, 1, 0}, width, &first, at, xmin);
 }
 /* exactly pad more bytes, same outline: numbers written in a longer form (1 -> 3 bytes: +2, 2 -> 3 bytes: +1) and,
    when that is not enough, moves of 0 0 before endchar (a move that draws nothing) */
@@ -284,7 +300,7 @@ static int cs_build(int icon, int advance, int nominal, size_t pad, uint8_t *out
     double w = x1 - x0, room = advance - 40.0, k = w > room && room > 0 ? room / w : 1.0;
     Xf xf = {k, advance / 2.0 - (x0 + x1) / 2.0 * k, k, ICON_CY - ICON_CY * k};
     Toks s = {0};
-    int ok = !tk_outline(&s, icon, &xf, advance - nominal, xmin);
+    int ok = !tk_outline(&s, icon, &xf, advance - nominal, advance, xmin);
     if (ok) ok = !tk_pad(&s, pad) && !tk_push(&s, 0, T2_ENDCHAR);   /* the padding moves, then endchar */
     size_t n = ok ? tk_encode(&s, out, cap) : 0;
     free(s.t);
@@ -953,6 +969,131 @@ int prompts_otf(uint8_t *f, size_t n, const PromptMap *map) {
     return prompts_otf_grow(f, n, map, 0, &out, &on);
 }
 
+
+/* ======================================== [UIT 0595] reading outlines from the game's fonts ======================================== */
+/* The outline of code point cp of the OpenType CFF font f (also a CID-keyed one, as the text fonts are): Type 2 charstrings
+   with their subroutines; hints are skipped. 1: *s is the outline and *advance its width. */
+typedef struct { const uint8_t *c; size_t n; CffIndex gs, ls; int has_ls; PShape *s; double st[96], x, y; int sp, stems, open, steps; } T2;
+static int t2_run(T2 *t, size_t a, size_t b, int depth) {   /* 1: endchar, 0: return, -1: bad */
+    const uint8_t *c = t->c;
+    #define A(i) (t->st[i])
+    #define TO(dx, dy) (t->x += (dx), t->y += (dy))
+    #define CURVE(a1, b1, c1, d1, e1, f1) do { double x1 = t->x + (a1), y1 = t->y + (b1), x2 = x1 + (c1), y2 = y1 + (d1); t->x = x2 + (e1), t->y = y2 + (f1); \
+        ps_curve(t->s, x1, y1, x2, y2, t->x, t->y); } while (0)
+    #define LINE(dx, dy) do { TO(dx, dy); ps_line(t->s, t->x, t->y); } while (0)
+    while (a < b) {
+        if (++t->steps > 20000) return -1;
+        uint8_t v = c[a++];
+        if (v >= 32 || v == 28) {
+            double n;
+            if (v == 28) { if (a + 2 > b) return -1; n = (int16_t)be16(c + a), a += 2; }
+            else if (v <= 246) n = v - 139;
+            else if (v == 255) { if (a + 4 > b) return -1; n = (int32_t)be32(c + a) / 65536.0, a += 4; }
+            else { if (a + 1 > b) return -1; n = v <= 250 ? (v - 247) * 256 + c[a] + 108 : -(v - 251) * 256 - c[a] - 108; a++; }
+            if (t->sp >= 96) return -1;
+            t->st[t->sp++] = n;
+            continue;
+        }
+        int n = t->sp, i = 0;
+        switch (v) {
+        case 1: case 3: case 18: case 23: t->stems += n / 2, t->sp = 0; break;
+        case 19: case 20: t->stems += n / 2, t->sp = 0, a += (size_t)(t->stems + 7) / 8; break;
+        case 21: if (n < 2) return -1; TO(A(n - 2), A(n - 1)); ps_move(t->s, t->x, t->y), t->sp = 0, t->open = 1; break;
+        case 22: if (n < 1) return -1; TO(A(n - 1), 0); ps_move(t->s, t->x, t->y), t->sp = 0, t->open = 1; break;
+        case 4: if (n < 1) return -1; TO(0, A(n - 1)); ps_move(t->s, t->x, t->y), t->sp = 0, t->open = 1; break;
+        case 10: case 29: {
+            const CffIndex *ix = v == 10 ? &t->ls : &t->gs;
+            if (n < 1 || depth > 10 || (v == 10 && !t->has_ls)) return -1;
+            long k = (long)A(n - 1) + (ix->count < 1240 ? 107 : ix->count < 33900 ? 1131 : 32768);
+            t->sp--;
+            if (k < 0 || k >= (long)ix->count) return -1;
+            int r = t2_run(t, cff_off(c, ix, (unsigned)k), cff_off(c, ix, (unsigned)k + 1), depth + 1);
+            if (r) return r;
+            break;
+        }
+        case 11: return 0;
+        case 14: return 1;
+        default:
+            if (!t->open) return -1;
+            t->sp = 0;
+            if (v == 5) for (; i + 2 <= n; i += 2) LINE(A(i), A(i + 1));
+            else if (v == 6 || v == 7) for (int h = v == 6; i < n; i++, h = !h) { if (h) LINE(A(i), 0); else LINE(0, A(i)); }
+            else if (v == 8) for (; i + 6 <= n; i += 6) CURVE(A(i), A(i + 1), A(i + 2), A(i + 3), A(i + 4), A(i + 5));
+            else if (v == 24) { for (; i + 8 <= n; i += 6) CURVE(A(i), A(i + 1), A(i + 2), A(i + 3), A(i + 4), A(i + 5)); if (i + 2 <= n) LINE(A(i), A(i + 1)); }
+            else if (v == 25) { for (; i + 8 <= n; i += 2) LINE(A(i), A(i + 1)); if (i + 6 <= n) CURVE(A(i), A(i + 1), A(i + 2), A(i + 3), A(i + 4), A(i + 5)); }
+            else if (v == 26) { double d = 0; if (n & 1) d = A(i++); for (; i + 4 <= n; i += 4, d = 0) CURVE(d, A(i), A(i + 1), A(i + 2), 0, A(i + 3)); }
+            else if (v == 27) { double d = 0; if (n & 1) d = A(i++); for (; i + 4 <= n; i += 4, d = 0) CURVE(A(i), d, A(i + 1), A(i + 2), A(i + 3), 0); }
+            else if (v == 30 || v == 31)
+                for (int h = v == 31; i + 4 <= n; i += 4, h = !h) {
+                    double last = n - i == 5 ? A(i + 4) : 0;
+                    if (h) CURVE(A(i), 0, A(i + 1), A(i + 2), last, A(i + 3)); else CURVE(0, A(i), A(i + 1), A(i + 2), A(i + 3), last);
+                }
+            else if (v == 12) {
+                if (a >= b) return -1;
+                uint8_t w = c[a++];
+                if (w == 35 && n >= 12) { CURVE(A(0), A(1), A(2), A(3), A(4), A(5)); CURVE(A(6), A(7), A(8), A(9), A(10), A(11)); }
+                else if (w == 34 && n >= 7) { CURVE(A(0), 0, A(1), A(2), A(3), 0); CURVE(A(4), 0, A(5), -A(2), A(6), 0); }
+                else if (w == 36 && n >= 9) { CURVE(A(0), A(1), A(2), A(3), A(4), 0); CURVE(A(5), 0, A(6), A(7), A(8), -(A(1) + A(3) + A(7))); }
+                else if (w == 37 && n >= 11) {
+                    double dx = A(0) + A(2) + A(4) + A(6) + A(8), dy = A(1) + A(3) + A(5) + A(7) + A(9);
+                    CURVE(A(0), A(1), A(2), A(3), A(4), A(5));
+                    CURVE(A(6), A(7), A(8), A(9), fabs(dx) > fabs(dy) ? A(10) : -dx, fabs(dx) > fabs(dy) ? -dy : A(10));
+                } else return -1;
+            } else return -1;
+        }
+    }
+    return 0;
+    #undef A
+    #undef TO
+    #undef CURVE
+    #undef LINE
+}
+typedef struct { TopDict t; long fda, fds; } CidDict;
+static int cid_fn(void *ctx, int op, const double *v, int nv) {
+    CidDict *d = ctx;
+    if (op == 1236 && nv) d->fda = (long)v[nv - 1];
+    if (op == 1237 && nv) d->fds = (long)v[nv - 1];
+    return top_fn(&d->t, op, v, nv);
+}
+int prompts_outline(const uint8_t *f, size_t n, uint32_t cp, PShape *s, int *advance) {
+    Table cff, cmap, hmtx, hhea, maxp;
+    memset(s, 0, sizeof *s);
+    if (n < 12 || memcmp(f, "OTTO", 4) || sfnt_table(f, n, "CFF ", &cff, NULL) || sfnt_table(f, n, "cmap", &cmap, NULL) || sfnt_table(f, n, "hmtx", &hmtx, NULL) ||
+        sfnt_table(f, n, "hhea", &hhea, NULL) || sfnt_table(f, n, "maxp", &maxp, NULL) || hhea.len < 36 || maxp.len < 6) return 0;
+    unsigned g = cmap_glyph(f, &cmap, cp), nhm = be16(f + hhea.at + 34);
+    if (!g || !nhm || hmtx.len < (size_t)nhm * 4) return 0;
+    T2 t = {.c = f + cff.at, .n = cff.len, .s = s};
+    CffIndex names, tops, strs, cs;
+    CidDict d = {{0, 0, 0, 0, 2}, 0, 0};
+    if (t.n < 4 || cff_index(t.c, t.n, t.c[2], &names) || cff_index(t.c, t.n, names.end, &tops) || !tops.count || cff_index(t.c, t.n, tops.end, &strs) ||
+        cff_index(t.c, t.n, strs.end, &t.gs) || cff_dict(t.c, cff_off(t.c, &tops, 0), cff_off(t.c, &tops, 1), cid_fn, &d) < 0 ||
+        d.t.type != 2 || d.t.charstrings <= 0 || cff_index(t.c, t.n, (size_t)d.t.charstrings, &cs) || g >= cs.count) return 0;
+    if (d.t.cid) {   /* the glyph's own font dictionary has the Private DICT */
+        CffIndex fd;
+        size_t q = (size_t)d.fds;
+        unsigned which = 0;
+        if (d.fda <= 0 || d.fds <= 0 || cff_index(t.c, t.n, (size_t)d.fda, &fd) || q + 5 > t.n) return 0;
+        if (t.c[q] == 0) { if (q + 1 + g >= t.n) return 0; which = t.c[q + 1 + g]; }
+        else if (t.c[q] == 3) {
+            unsigned nr = be16(t.c + q + 1);
+            if (q + 3 + (size_t)nr * 3 + 2 > t.n) return 0;
+            for (unsigned r = 0; r < nr; r++) if (g >= be16(t.c + q + 3 + r * 3)) which = t.c[q + 5 + r * 3];
+        } else return 0;
+        TopDict sub = {0, 0, 0, 0, 2};
+        if (which >= fd.count || cff_dict(t.c, cff_off(t.c, &fd, which), cff_off(t.c, &fd, which + 1), top_fn, &sub) < 0) return 0;
+        d.t.priv_off = sub.priv_off, d.t.priv_size = sub.priv_size;
+    }
+    if (d.t.priv_size > 0 && d.t.priv_off > 0 && (size_t)(d.t.priv_off + d.t.priv_size) <= t.n) {
+        long pv[2] = {0, 0};
+        if (cff_dict(t.c, (size_t)d.t.priv_off, (size_t)(d.t.priv_off + d.t.priv_size), priv_all_fn, pv) < 0) return 0;
+        t.has_ls = pv[1] > 0 && !cff_index(t.c, t.n, (size_t)(d.t.priv_off + pv[1]), &t.ls);
+    }
+    int r = t2_run(&t, cff_off(t.c, &cs, g), cff_off(t.c, &cs, g + 1), 0);
+    if (r < 0 || s->bad || !s->n) { ps_free(s); return 0; }
+    if (advance) *advance = be16(f + hmtx.at + (g < nhm ? g : nhm - 1) * 4);
+    return 1;
+}
+
 /* [UIT 0458] the SARC d with the member at [mlo, mhi) replaced by body: the members laid out again in their order,
    each at an offset with at least the alignment its old one had (up to 0x2000); the header, SFAT and SFNT stay */
 static uint8_t *sarc_replace(const uint8_t *d, size_t n, size_t mlo, const uint8_t *body, size_t bl, size_t *on) {
@@ -1166,6 +1307,11 @@ static int images_apply(uint8_t *d, const RomfixMember *bn, const PromptMap *map
             changed++;
         } else if (!tex_paint(d, t, map->icon[b])) changed++;
         else (*skipped)++;
+    }
+    for (int i = 0; i < nt; i++) {   /* [UIT 0595] as the game gets them, for the keyboard's */
+        const Tex *t = &tex[i];
+        int st = !strncmp(t->name, "Nt_KeyTexLSt_", 13);
+        if (t->fmt == R8_UNORM && t->mips == 1 && (t->button >= 0 || st)) prompt_live_image(st ? PL_LSTICK : t->button, (int)t->variant, d + t->data, t->size, (int)t->w, (int)t->h);
     }
     for (int i = 0; save && i < nt; i++) free(save[i]);
     free(save), free(tex);

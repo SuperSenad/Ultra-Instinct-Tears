@@ -11,7 +11,7 @@
  *                       higher, and only then may that font grow (prompts_font_room); a font with no entry stays as it
  *                       is; Switch prompts, or mods with their size table off: the game's table byte for byte
  *   zcc -O1 -Isrc -Isrc/host -I<zstd.h> tools/tests/test_fs_romfix.c src/host/modfs.c src/host/restbl.c src/host/romfix.c \
- *       src/host/prompts.c src/host/uit_display.c src/host/save_txn.c -lzstd -lm -lpthread -o /tmp/t/fsromfix && /tmp/t/fsromfix */
+ *       src/host/prompts.c src/host/prompt_live.c src/host/uit_display.c src/host/save_txn.c -lzstd -lm -lpthread -o /tmp/t/fsromfix && /tmp/t/fsromfix */
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -355,7 +355,8 @@ int main(void) {
     rmrf("romfix-cache");
     run("fonts-room", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=ps5", c_fonts_room);
     run("fonts-room-xbox", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=xbox", c_fonts_room);
-    run("fonts-switch", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=switch", c_fonts_none);
+    run("fonts-switch", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=switch;TOTK_KEY_PROMPTS=off", c_fonts_none);
+    run("fonts-switch-keys", "TOTK_MODS=0;TOTK_BUTTON_PROMPTS=switch", c_fonts_room);   /* [UIT 0595] the keyboard's need the room */
     wfile("mods/Fix/romfs/Actor/Link.bfres.zs", "mod-link", 8);
     wfile("mods/load-order.txt", "+Fix\n", 5);
     run("fonts-mods-restbl-off", "TOTK_BUTTON_PROMPTS=ps4;TOTK_MODS_RESTBL=0", c_fonts_none);

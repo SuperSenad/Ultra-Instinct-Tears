@@ -30,6 +30,7 @@
 #define UIT_PROMPTS_H
 #include <stddef.h>
 #include <stdint.h>
+#include "prompt_shape.h"
 #include "romfix.h"
 #ifdef __cplusplus
 extern "C" {
@@ -76,6 +77,12 @@ int prompts_font_archive_grow(uint8_t *d, size_t n, const PromptMap *map, size_t
 /* [UIT 0460] a layout archive other than Common: its own button images, if it has any (0: none, nothing changed) */
 int prompts_layout(uint8_t *d, size_t n, const RomfixMember *m, int nm, const PromptMap *map);
 int prompts_mals(uint8_t *d, size_t n, const PromptMap *map);
+
+/* [UIT 0595] the outline of code point cp of an OpenType CFF font (font units); 1: ok (ps_free it) */
+int prompts_outline(const uint8_t *otf, size_t n, uint32_t cp, PShape *s, int *advance);
+
+/* [UIT 0595] our icons with room for a key around them */
+void prompts_full_size(int on);
 
 /* ---- pieces, for tests ---- */
 /* a bfotf (8-byte header, the rest XORed) as OpenType in place; 1 ok. Encoding again is the same call. */

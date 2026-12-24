@@ -114,6 +114,10 @@ typedef struct vkb_image {
     uint8_t wr_kind, sk_kind;
     uint64_t wr_frame, wr_detail, wr_dirty, sk_frame, tx_frame;
     uint32_t tx_count;
+    // [UIT 0595] it has button prompts (vkb_tex.c prompts_*): 1 the font texture, 2 + n button picture n (0: neither), and
+    // the look they were last drawn in (prompt_live_gen; __atomic)
+    int prompt;
+    uint32_t prompt_gen;
 } vkb_image;
 enum { VKB_W_OTHER, VKB_W_COLOR, VKB_W_DEPTH, VKB_W_CLEAR, VKB_W_COPY_BUF, VKB_W_COPY_TEX, VKB_W_BLIT_TEX, VKB_W_STORAGE, VKB_W_FXAA,
        VKB_W_UPSCALE, VKB_W_REFRESH, VKB_W_N };
@@ -308,7 +312,8 @@ int64_t vkb_copy_stride_get(void);
 int vkb_copy_t2b_range(const p_copy_b2t *c, uint64_t *addr, uint64_t *len);   // the buffer range CopyTextureToBuffer writes
 void vkb_copy_buf_tex(const p_copy_b2t *c, int to_tex);     // CopyBufferToTexture (1) / CopyTextureToBuffer (0)
 void vkb_copy_tex_tex(const p_copy_t2t *c);                 // CopyTextureToTexture
-int vkb_tex_stale(vkb_image *im);          // the CPU changed its game memory since the upload (checked once per submission)
+int vkb_tex_stale(vkb_image *im);
+int vkb_prompts_due(const vkb_image *im);   // [UIT 0595] its button prompts are to change          // the CPU changed its game memory since the upload (checked once per submission)
 VkFormat vkb_format(int nvn_format, VkImageAspectFlags *aspect, int *astc);
 void vkb_tex_release(const tex_t *t);
 int vkb_tex_snap_wanted(const char *vkey, const char *fkey, uint64_t frame);   // TOTK_SNAP (development)

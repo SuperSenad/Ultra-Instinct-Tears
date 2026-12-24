@@ -2,7 +2,7 @@
  * binding, the button images of a made-up texture list (R8 block-linear, the Xbox swap and the PlayStation drawings),
  * the one-letter panes of a layout and a message file, and the charstrings. tools/tests/test_prompts.py drives the
  * font part (made-up OpenType CFF fonts from fontTools, checked again with fontTools) through the "font" mode below.
- *   clang -O1 -Isrc/host -I<zstd.h folder> -I<SDL3 include> tools/tests/test_prompts.c src/host/prompts.c \
+ *   clang -O1 -Isrc/host -I<zstd.h folder> -I<SDL3 include> tools/tests/test_prompts.c src/host/prompts.c src/host/prompt_live.c \
  *       src/host/romfix.c src/host/uit_display.c -lzstd -lm -lpthread -o /tmp/t/prompts && /tmp/t/prompts
  *   /tmp/t/prompts font <xbox|ps4|ps5> in.sarc out.sarc [room] the font archive edit, for test_prompts.py (room: how many
  *                                                            bytes the archive may grow, [UIT 0458])

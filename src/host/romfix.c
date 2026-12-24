@@ -22,6 +22,7 @@
 #include <zstd.h>
 
 #include "uit_display.h"
+#include "prompt_live.h"
 #include "prompts.h"   /* [UIT 0452] button prompts that match the controller */
 
 #include "../runtime/logline.h"   // [UIT 0362] uit_logline: one write per line
@@ -502,7 +503,7 @@ static double layouts_aspect(int *corner) {
 }
 int romfix_wants(const char *path) {
     if (!path) return 0;
-    if (!strcmp(path, ROMFIX_COMMON)) { int c; return menu_fix_on() || layouts_aspect(&c) > 0 || uit_prompts_style() != UIT_PROMPTS_SWITCH; }
+    if (!strcmp(path, ROMFIX_COMMON)) { int c; return menu_fix_on() || layouts_aspect(&c) > 0 || uit_prompts_style() != UIT_PROMPTS_SWITCH || prompt_live_on(); }
     if (!strcmp(path, ROMFIX_HEAPDEF)) return uit_heap_extra_kib() > 0 || uit_tex_heap_extra_kib() > 0;
     return prompts_wants(path);   /* [UIT 0452] the button font archives and, for Xbox, the message archives */
 }
@@ -531,7 +532,7 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
         /* [UIT 0452] the button images and the action prompt's letters. A mod's archive keeps its own pictures (it may
            be a button-prompt mod itself). */
         PromptMap pm;
-        if (nm >= 0 && prompts_map(uit_prompts_style(), NULL, &pm)) {
+        if (nm >= 0 && (prompts_map(uit_prompts_style(), NULL, &pm) || prompt_live_on())) {
             if (from_mod) LOG("button prompts: a mod replaces %s: its button pictures are left as the mod has them", path);
             else if (prompts_common(d, len, m, nm, &pm) > 0) changed = 1;
         }
@@ -551,7 +552,7 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
         PromptMap pm;
         RomfixMember *m = NULL;
         int nm = romfix_sarc(d, len, &m);
-        if (nm >= 0 && !from_mod && prompts_map(uit_prompts_style(), NULL, &pm)) {
+        if (nm >= 0 && !from_mod && (prompts_map(uit_prompts_style(), NULL, &pm) || prompt_live_on())) {
             int r = prompts_layout(d, len, m, nm, &pm);
             if (r > 0) { changed = 1; LOG("button prompts: %s: %d button images changed", path, r); }
         }
@@ -560,14 +561,20 @@ int romfix_apply(const char *path, const uint8_t *in, size_t n, int from_mod, Ro
         /* [UIT 0452] a font archive (the button font) or a message archive (the action prompt's letters) */
         PromptMap pm;
         int font = prompts_is_font_archive(path);
-        if (!prompts_map(uit_prompts_style(), NULL, &pm)) ;
+        if (!prompts_map(uit_prompts_style(), NULL, &pm) && !prompt_live_on()) ;
         else if (from_mod) LOG("button prompts: a mod replaces %s: left as the mod has it", path);
         else {
             /* [UIT 0458] a font archive may grow by as much as its size table entry was raised */
             uint8_t *grown = NULL;
             size_t gn = 0;
+            PromptMap shown = pm;   /* [UIT 0595] */
+            /* the Chinese and Korean text fonts do not have the stand-ins: the controller's letters there */
+            int has = !font && !strstr(path, "zh.") && !strstr(path, "ko.");
+            for (int b = 0; b < 4 && has && prompt_live_on(); b++) pm.letter[b] = prompt_live_letter(b);
+            prompts_full_size(prompt_live_on());
             int r = font ? prompts_font_archive_grow(d, len, &pm, prompts_font_room(path), &grown, &gn) : prompts_mals(d, len, &pm);
             if (grown) free(d), d = grown, len = gn;
+            if (font && r >= 0) prompt_live_fonts(d, len, &shown);
             if (r > 0) { changed = 1; LOG("button prompts: %s: %d %s changed", path, r, font ? "glyphs" : "letters"); }
             else if (r < 0) LOG("button prompts: %s is not what this build expects (%d): left as it is", path, r);
         }

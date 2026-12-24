@@ -17,6 +17,7 @@
 #include "nvn/nvn_dirty.h"
 #include "tex/astc.h"
 #include "../host/uit_live.h"
+#include "../host/prompt_live.h"   // [UIT 0595]
 #include "tex/bc7.h"
 #include "tex/nvn_deswizzle.h"
 #include "nvn/totk_vpool.h"
@@ -1817,7 +1818,7 @@ int vkb_tex_upload(VkCommandBuffer cb, vkb_image *im) {
         stamp = __atomic_load_n(&im->upload_stamp, __ATOMIC_ACQUIRE);
     }
     if (im->gpu_written && cpu_rewrote(im)) stamp = 0;   // [UIT 0438] TOTK_VK_GPU_CPU_REWRITE
-    if (!im->storage || im->gpu_written || (stamp && !vkb_tex_stale(im))) return 0;   // the common case: nothing to do
+    if (!im->storage || im->gpu_written || (stamp && !vkb_tex_stale(im) && !vkb_prompts_due(im))) return 0;   // the common case: nothing to do
     uint64_t t0 = runtime_now_ns(), rb0 = vkb_ring_bytes_tl;
     int r;
     vkb_steps_begin(&t_us, t0);   // [UIT 0524]
@@ -2254,6 +2255,7 @@ static void rows_run(void *c, size_t off, size_t n) {
     r->lo[r->n] = off; r->hi[r->n] = off + n; r->n++;
 }
 static _Atomic uint64_t g_rows_n, g_rows_bytes, g_rows_whole;   // partial uploads, their bytes, the whole-texture bytes they replaced
+static void prompts_uploaded(VkCommandBuffer cb, vkb_image *im, uint32_t y0, uint32_t y1);
 static int tex_upload_rows(VkCommandBuffer cb, vkb_image *im, const nvn_texlayout *L, int bw, int bh, int bpb) {
     const nvn_texdesc *d = &im->d;
     if (im->astc || im->bc7 || __atomic_load_n((sjob **)&im->stream, __ATOMIC_ACQUIRE) || im->resident_base || im->vpool_gen ||
@@ -2324,6 +2326,12 @@ static int tex_upload_rows(VkCommandBuffer cb, vkb_image *im, const nvn_texlayou
                 a = b;
             }
         }
+    if (nl == 1 && ny == 1 && bpb == 1) {   // [UIT 0595]
+        uint32_t a = 0, b = total_gr;
+        while (a < b && !mark[a]) a++;
+        while (b > a && !mark[b - 1]) b--;
+        if (b > a) prompts_uploaded(cb, im, a * 8, b * 8 < im->height ? b * 8 : im->height);
+    }
     free(mark);
     __atomic_store_n(&im->uploading, 0, __ATOMIC_RELEASE);
     uint64_t n = atomic_fetch_add(&g_rows_n, 1) + 1;
@@ -2337,12 +2345,72 @@ static int tex_upload_rows(VkCommandBuffer cb, vkb_image *im, const nvn_texlayou
     return 1;
 }
 
+// ---------------- [UIT 0595] the keyboard's button prompts in place of the controller's (src/host/prompt_live.h) ----------------
+// The game writes its font texture (R8, 2048x4096, one level) and its button pictures (R8, 108x108) with the CPU; the
+// copies here are drawn over after each upload, and again when the player changes from the controller to the keyboard or
+// back. Game memory is only read. Recorded where uploads are (g_up_mu held by a recording thread).
+static void prompts_put(VkCommandBuffer cb, vkb_image *im, const PromptPaint *p) {
+    VkBuffer buf;
+    VkDeviceSize off;
+    uint8_t *px = vkb_ring_alloc((VkDeviceSize)p->w * p->h, 16, &buf, &off);
+    for (int y = 0; y < p->h; y++) memcpy(px + (size_t)y * p->w, p->px + (size_t)y * p->pitch, (size_t)p->w);
+    VkBufferImageCopy r = {.bufferOffset = off, .bufferRowLength = (uint32_t)p->w, .bufferImageHeight = (uint32_t)p->h,
+                           .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {p->x, p->y, 0},
+                           .imageExtent = {(uint32_t)p->w, (uint32_t)p->h, 1}};
+    vkb_image_use(cb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vk.vkCmdCopyBufferToImage(cb, buf, im->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+}
+typedef struct { VkCommandBuffer cb; vkb_image *im; } prompts_ctx;
+static void prompts_put_fn(void *c, const PromptPaint *p) { prompts_put(((prompts_ctx *)c)->cb, ((prompts_ctx *)c)->im, p); }
+int vkb_prompts_due(const vkb_image *im) {   // the player uses the other device now
+    return im->prompt && __atomic_load_n(&im->prompt_gen, __ATOMIC_ACQUIRE) != prompt_live_gen();
+}
+static void prompts_draw(VkCommandBuffer cb, vkb_image *im, int back) {   // back: also the controller's own pictures again
+    uint32_t gen = prompt_live_gen();
+    if (im->prompt == 1) prompt_live_atlas_paint(back, prompts_put_fn, &(prompts_ctx){cb, im});
+    else if (im->prompt >= 2) {
+        size_t n = (size_t)im->width * im->height;
+        uint8_t *px = malloc(n);
+        int ok = px && prompt_live_image_px(im->prompt - 2, px, n);
+        if (px && !ok && back) ok = !nvn_deswizzle(&im->d, 0, 0, im->storage, px, im->width);
+        if (ok) prompts_put(cb, im, &(PromptPaint){0, 0, (int)im->width, (int)im->height, (int)im->width, px});
+        free(px);
+    }
+    __atomic_store_n(&im->prompt_gen, gen, __ATOMIC_RELEASE);
+}
+// after an upload of rows [y0, y1) (level 0) of any texture: is it one of them?
+static void prompts_uploaded(VkCommandBuffer cb, vkb_image *im, uint32_t y0, uint32_t y1) {
+    if (im->d.format != 0x1 || im->levels != 1 || im->layers != 1 || im->depth > 1 || im->vpool_gen || im->format != VK_FORMAT_R8_UNORM || !prompt_live_on()) return;
+    uint32_t w = im->width, h = im->height;
+    if (w >= 1024 && h >= 1024 && !(w & (w - 1)) && !(h & (h - 1))) {
+        uint8_t *rows = malloc((size_t)w * (y1 - y0));
+        if (rows && !nvn_deswizzle_rows(&im->d, 0, 0, im->storage, rows, w, y0, y1)) {
+            prompt_live_atlas(im->serial, (int)w, (int)h, (int)y0, (int)y1, rows);
+            im->prompt = 1;
+        }
+        free(rows);
+    } else if (w == h && w >= 16 && w <= 512) {
+        nvn_texlayout L;
+        nvn_tex_layout(&im->d, &L);
+        int i = prompt_live_image_find(im->storage, L.size);
+        im->prompt = i >= 0 ? 2 + i : 0;
+    }
+    if (im->prompt) prompts_draw(cb, im, 0);
+}
+
 static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
     if (!im->storage || im->gpu_written) return 0;
     const nvn_texdesc *d = &im->d;
     nvn_texlayout L;
     nvn_tex_layout(d, &L);
-    if (im->upload_stamp && !vkb_tex_stale(im)) return 0;   // unchanged since the upload (checked once per submission)
+    if (im->upload_stamp && !vkb_tex_stale(im)) {   // unchanged since the upload (checked once per submission)
+        if (vkb_prompts_due(im)) {   // [UIT 0595]
+            __atomic_store_n(&im->uploading, 1, __ATOMIC_SEQ_CST);
+            prompts_draw(cb, im, 1);
+            __atomic_store_n(&im->uploading, 0, __ATOMIC_RELEASE);
+        }
+        return 0;
+    }
     im->stale = 0;
     vkb_cpuw_take(&im->cpu_written);   // [UIT 0143] before the game memory is read (vkb_cpuw.h)
     int bw = 1, bh = 1, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
@@ -2501,6 +2569,7 @@ static int tex_upload(VkCommandBuffer cb, vkb_image *im) {
     free(scratch);
     free(gathered);
     us_mark(US_FREE);
+    if (d->format == 0x1) prompts_uploaded(cb, im, 0, im->height);   // [UIT 0595]
     __atomic_store_n(&im->uploading, 0, __ATOMIC_RELEASE);
     return 1;
 }

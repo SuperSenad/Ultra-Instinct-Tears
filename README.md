@@ -110,7 +110,7 @@ The overlay is designed to work with a controller, too. You can change its activ
 
 ### Controller and keyboard customization
 
-Controllers work through SDL3, and the game uses button positions like a Switch controller. You can rebind controls in the launcher or in the overlay, including keyboard and controller inputs.
+Controllers work through SDL3, and the game uses button positions like a Switch controller. You can rebind controls in the launcher or in the overlay, including keyboard and controller inputs. The game's prompts follow along: they show your controller's buttons, and switch to the keys and mouse buttons you set as soon as you use the keyboard or mouse.
 
 The default keyboard layout is:
 

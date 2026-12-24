@@ -1170,7 +1170,7 @@ static int images_need_work(const vkb_shader *sh, int stage) {
         if (!im || fb_sampled(im)) continue;
         if (mt) vkb_tex_upload(VK_NULL_HANDLE, im);
         if (im->refresh_from || !vkb_layout_is(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)) return 1;
-        if (!mt && ((!im->upload_stamp && !im->gpu_written) || vkb_tex_stale(im) || vkb_tex_stream_due(im))) return 1;   // (streamed mips ready)
+        if (!mt && ((!im->upload_stamp && !im->gpu_written) || vkb_tex_stale(im) || vkb_tex_stream_due(im) || vkb_prompts_due(im))) return 1;   // (streamed mips ready)
     }
     for (int i = 0; i < sh->nimg; i++) {
         const view_t *v = NULL;

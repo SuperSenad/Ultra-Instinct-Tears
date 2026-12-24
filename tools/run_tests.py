@@ -32,7 +32,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'tools' / 'tests'
-FS = ('src/host/modfs.c src/host/restbl.c src/host/romfix.c src/host/prompts.c src/host/uit_display.c')
+FS = ('src/host/modfs.c src/host/restbl.c src/host/romfix.c src/host/prompts.c src/host/prompt_live.c src/host/uit_display.c')
 
 # Tests without a complete build line of their own: compiler arguments, then the runs (arguments of each).
 EXTRA = {

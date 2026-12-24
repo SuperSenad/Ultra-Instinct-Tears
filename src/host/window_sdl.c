@@ -41,6 +41,7 @@ void vkb_shader_bin_clean_exit(void);   // [UIT 0486] src/gfx/vkb_shader.c
 #include "../gfx/uit_frametime.h"   // [UIT 0303] the frame rate cap in the background
 #include "bench_live.h"   // [UIT 0302] Shift+F8: the benchmark
 #include "prompts.h"   // [UIT 0452] Button prompts = Auto asks which controller is connected
+#include "prompt_live.h"   // [UIT 0595] the prompts follow the keyboard and mouse, or the controller
 
 static SDL_Window *window;
 // [UIT 0580] the refresh rate of the screen the window is on (0: not known), kept by the window's thread for the others
@@ -70,12 +71,25 @@ static const uint64_t *_Atomic pad_bits_live = pad_slots[0];
 static int pad_slot;
 
 const UitBinds *uit_input_binds(void) { return &binds; }
+static const char *prompt_keys(void *ctx, const char *env) {   // [UIT 0595] the keys of one Switch button, as the cfg has them
+    static char v[96];
+    (void)ctx, v[0] = 0;
+    for (int b = 0; b < UIT_BIND_BUTTONS; b++) {
+        if (strcmp(uit_bind_cfg_key(UIT_BIND_KEY, b), env)) continue;
+        const UitBindList *l = &binds.b[UIT_BIND_KEY][b];
+        size_t at = 0;
+        for (int i = 0; i < l->n && at + 24 < sizeof v; i++) at += (size_t)snprintf(v + at, sizeof v - at, "%s%s", i ? "," : "", uit_bind_token(UIT_BIND_KEY, l->in[i]));
+        return l->n ? v : "none";
+    }
+    return NULL;
+}
 void uit_input_apply_binds(const UitBinds *b) {   // window thread (the overlay's hooks run there, as pad_update)
     if (b != &binds) binds = *b;
     pad_slot ^= 1;
     uit_binds_compile(&binds, pad_slots[pad_slot], key_bits);
     atomic_store_explicit(&pad_bits_live, pad_slots[pad_slot], memory_order_release);
     runtime_input_set_keymap(key_bits);   // copied there into its spare buffer
+    prompt_live_keys(prompt_keys, NULL);
 }
 static const char *env_get(const char *k) { return getenv(k); }
 static void input_map_init(void) {
@@ -230,15 +244,23 @@ static void mouse_event(const SDL_Event *e) {   // the overlay did not take it
             uit_mouse_aim_angles(e->motion.xrel, e->motion.yrel, sens, m_invert, &yaw, &pitch);
             runtime_motion_mouse(yaw, pitch);
         } else runtime_mouse_motion(e->motion.xrel, e->motion.yrel);
+        // [UIT 0595] a mouse that is really moved, not one that is bumped while the controller plays
+        static Uint64 since;
+        static float moved;
+        Uint64 t = SDL_GetTicks();
+        if (t - since > 250) since = t, moved = 0;
+        moved += SDL_fabsf(e->motion.xrel) + SDL_fabsf(e->motion.yrel);
+        if (moved > 40) prompt_live_device(1);
         return;
     }
     if (e->type != SDL_EVENT_MOUSE_BUTTON_DOWN && e->type != SDL_EVENT_MOUSE_BUTTON_UP) return;
     if (e->button.which == SDL_TOUCH_MOUSEID) return;
     if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && SDL_GetTicks() - m_focus_ms < 300) return;   // the click that brought the window back
     mouse_button(e->button.button, e->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) prompt_live_device(1);
 }
 int uit_mouse_on(void) { return m_on; }
-void uit_set_mouse_on(int on) { m_on = !!on; mouse_push(); mouse_capture_sync(); }
+void uit_set_mouse_on(int on) { m_on = !!on; mouse_push(); mouse_capture_sync(); prompt_live_mouse(m_on); }
 double uit_mouse_sens(void) { return m_sens; }
 void uit_set_mouse_sens(double v) { m_sens = v < 0.1 ? 0.1 : v > 5.0 ? 5.0 : v; mouse_push(); }
 double uit_mouse_aim_sens(void) { return m_aim; }
@@ -378,6 +400,8 @@ int window_init(void) {
     uit_bench_init(window);   // [UIT 0302] TOTK_BENCH_SECONDS
     uit_bg_set_fps(uit_bg_parse(getenv("TOTK_BG_FPS")));   // [UIT 0303] applies once the window loses the focus
     mouse_init();            // [UIT 0451] the mouse camera
+    prompt_live_mouse(m_on);
+    if (!SDL_HasGamepad()) prompt_live_device(1);   // [UIT 0595] no controller: the keyboard's prompts from the start
     mouse_capture_sync();
     return 1;
 }
@@ -548,6 +572,7 @@ _Noreturn void window_loop(void) {
                     }
                     int k = mac_key(e.key.scancode);
                     if (k >= 0 && !e.key.repeat) runtime_input_key((unsigned)k, e.type == SDL_EVENT_KEY_DOWN);
+                    if (k >= 0 && e.type == SDL_EVENT_KEY_DOWN) prompt_live_device(1);
                     break;
                 }
                 // [UIT 0348] audio_set_away: TOTK_BG_MUTE (it does nothing when that is off)
@@ -563,6 +588,8 @@ _Noreturn void window_loop(void) {
                 case SDL_EVENT_GAMEPAD_ADDED: open_pad(e.gdevice.which); break;
                 case SDL_EVENT_GAMEPAD_REMOVED: close_pad(e.gdevice.which); break;
                 case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+                    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e.gaxis.value > 14000 || e.gaxis.value < -14000)))
+                        prompt_live_device(0);   // [UIT 0595] not a stick that drifts a little
                     pad_update();
                     break;
                 case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: pad_sensor(&e.gsensor); break;

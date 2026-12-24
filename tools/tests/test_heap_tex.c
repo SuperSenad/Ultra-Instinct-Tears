@@ -1,7 +1,7 @@
 /* [UIT 0480] HD texture packs: the texture heap growth (src/host/romfix.c romfix_heapdef with tex_kib,
  * romfix_heapdef_tex_kib / _file_tex_kib) and the amount (src/host/uit_display.c uit_tex_heap_extra_kib: the larger of
  * TOTK_TEX_HEAP_EXTRA_MB and a mod's table, at most 4 GiB), on made-up HeapDef tables (no game data).
- *   cc -O1 -I<zstd.h folder> tools/tests/test_heap_tex.c src/host/romfix.c src/host/prompts.c src/host/uit_display.c -lzstd -lm -o /tmp/t/heaptex */
+ *   cc -O1 -I<zstd.h folder> tools/tests/test_heap_tex.c src/host/romfix.c src/host/prompts.c src/host/prompt_live.c src/host/uit_display.c -lzstd -lm -o /tmp/t/heaptex */
 #include "../../src/host/romfix.h"
 #include "../../src/host/uit_display.h"
 
