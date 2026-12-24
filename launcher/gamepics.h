@@ -15,6 +15,7 @@ struct GameFiles {
     void close();
     bool find(const char *path, uint64_t *off, uint64_t *size) const;   // the packed form only
     bool read(const char *path, Bytes *out);
+    bool has(const char *path) const;
     // a .zs file unpacked, with the dictionary its frame names (Pack/ZsDic.pack.zs)
     bool read_zs(const char *path, Bytes *out);
     ~GameFiles() { close(); }
@@ -28,6 +29,10 @@ private:
 };
 // A .bntx with one 2D ASTC picture (the item pictures are all ASTC 4x4 sRGB): RGBA8 rows, SDL_malloc'ed. False: another kind of file.
 bool bntx_rgba(const unsigned char *b, size_t n, int *w, int *h, unsigned char **rgba);
+
+// Block-linear (the console's order) to rows: bx x by blocks of bpb (8 / 16) bytes, 1 << layout GOBs a block (made lower for small
+// pictures, as the console does). Reads only inside n: false when a block is not there.
+bool deblock(const unsigned char *src, size_t n, unsigned bx, unsigned by, unsigned bpb, unsigned layout, unsigned char *out);
 
 // ---- pictures by name ("Armor_001_Head", "Armor_001_Head_Blue"), decoded on a thread of their own
 struct GamePics {

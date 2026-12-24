@@ -91,7 +91,7 @@ BUILDER = ('UltraTears-builder-0.1.0-windows-x86_64.zip', 154551282,
             'https://github.com/kuraeow/ultratears/releases/download/v0.1.0-beta/UltraTears-builder-0.1.0-windows-x86_64.zip'))
 KEEP = {'game', 'data', 'build', 'userdata', 'diag', 'deps', 'dist', 'dev-local'}
 OUTPUT_OWN = {'setup.bat', 'VERSION.txt', 'THIRD-PARTY-NOTICES.md', 'licenses', 'ultrainstincttears.cfg', 'UltraInstinctTears.exe',
-              'UltraInstinctTearsLauncher.exe', 'UltraInstinctTears.pdb', 'setup-files.txt',
+              'UltraInstinctTearsLauncher.exe', 'uit-meshcodec.exe', 'UltraInstinctTears.pdb', 'setup-files.txt',
               'ultratears.cfg', 'UltraTears.exe', 'UltraTearsLauncher.exe', 'UltraTears.pdb',   # the names before the rename
               'sl.interposer.dll', 'sl.common.dll', 'sl.dlss.dll', 'nvngx_dlss.dll',
               'sl.pcl.dll', 'NvLowLatencyVk.dll'}

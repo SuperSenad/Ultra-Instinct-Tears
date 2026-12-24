@@ -22,6 +22,8 @@
     struct SvState {
         SvPage page = SP_Slots;
         int sec = 0;                        // [UIT 0581] SP_Main: 0 player, 1 abilities, 2 this save
+        View3 view;                         // [UIT 0582] how the model is turned
+        bool on_link = true;                // worn by Link, or the piece alone
         int col = 0, cols = 5;              // the box of a Grid row that has the focus, and how many fit in a row
         bool scanned = false, journal = false;
         mini::vector<save::SlotInfo> slots;
@@ -45,6 +47,10 @@
     } sv;
     mini::vector<SvRow> svrows, svcells;
     GamePics pics;
+    ArmorView armor;                        // [UIT 0582] the armor as a model
+    bool svturn = false;                    // the mouse holds it
+    ImVec2 sv3a, sv3b;                      // where it is drawn
+    double sv3at = -10;                     // when it was last drawn
 
     static constexpr const char *kGameExe = "UltraInstinctTears.exe";
 
@@ -226,6 +232,89 @@
         flash(!ch ? mini::string("The whole set already has this color") : (n == 1 ? mini::string("This piece is the only one of its set here: ") : plural(n, "piece", "pieces") + " of this set: ") + label);
         if (ch) sv_edited(save::C_ARMOR);
     }
+    // ---- [UIT 0582] the model of an armor piece
+    static int sv_slot_of(const char *id) { return strstr(id, "_Head") ? 0 : strstr(id, "_Upper") ? 1 : strstr(id, "_Lower") ? 2 : -1; }
+    static int sv_dye_index(const char *dye) {
+        save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
+        for (int i = 0; i < ol.n; i++) if (!strcmp(ol.o[i].value, dye)) return i;
+        return 0;
+    }
+    // this piece in this dye, and with "on Link" what else of its set is carried, on him
+    mini::vector<Wear3> sv_wear(const char *id, int dye) {
+        mini::vector<Wear3> w;
+        w.push_back({id, save::armor_dyeable(id) ? dye : 0});
+        int slot = sv_slot_of(id);
+        if (!sv.on_link || slot < 0) return w;
+        bool has[3] = {};
+        has[slot] = true;
+        mini::string set = sv_set(id);
+        for (const save::Entry &e : sv.pouch[save::C_ARMOR].items) {
+            const char *x = e.v[0].s.c_str();
+            int s = sv_slot_of(x);
+            if (s < 0 || has[s] || sv_set(x) != set) continue;
+            has[s] = true;
+            w.push_back({x, save::armor_dyeable(x) ? sv_dye_index(sv_dye_of(e)) : 0});
+        }
+        if (!has[0]) w.push_back({kHair3, 0});
+        w.push_back({kLink3, 0}), w.push_back({kHand3, 0});
+        return w;
+    }
+    bool sv_model_shown() const { return sv_is_open() && now - sv3at < 0.2 && modal.kind == Modal::None; }
+    void sv_turn(float dx, float dy) {   // pixels
+        sv.view.yaw += dx * 0.011f / d.s;
+        sv.view.pitch = mini::clamp(sv.view.pitch + dy * 0.008f / d.s, -1.2f, 1.2f);
+        if (sv.view.yaw > 6.2831853f) sv.view.yaw -= 6.2831853f; else if (sv.view.yaw < -6.2831853f) sv.view.yaw += 6.2831853f;
+    }
+    void sv_stick(float x, float y) {
+        if (!sv_model_shown()) return;
+        auto dead = [](float v) { float a = mini::fabs(v); return a < 0.18f ? 0.0f : (v < 0 ? -1.0f : 1.0f) * (a - 0.18f) / 0.82f; };
+        x = dead(x), y = dead(y);
+        if (x == 0 && y == 0) return;
+        dev = Device::Gamepad;
+        sv_turn(x * 290 * d.s * (float)dt, y * 190 * d.s * (float)dt);
+    }
+    bool sv_wheel(float n) {   // over the model: closer
+        if (!sv_model_shown() || !hovered(sv3a, sv3b)) return false;
+        sv.view.zoom = mini::clamp(sv.view.zoom * (n > 0 ? 1.12f : 1 / 1.12f), 1.0f, 4.0f);
+        return true;
+    }
+    void sv_link_toggle() { sv.on_link = !sv.on_link, sv.view.zoom = 1; }
+    // Draws the model in a box; false: there is none (then the picture is shown).
+    bool sv_model(const mini::vector<Wear3> &w, ImVec2 a, ImVec2 b) {
+        float m = d.px(8);
+        armor.want(w, sv.view, (int)(b.x - a.x - m * 2), (int)(b.y - a.y - m * 2 - d.px(18)), now);
+        ArmorView::State s = armor.state();
+        SDL_Texture *t = armor.frame(ren);
+        if (s == ArmorView::Off || s == ArmorView::Missing) return false;
+        sv3a = a, sv3b = b, sv3at = now;
+        d.rect(a, b, mix(pal::panel, pal::raised, 0.75f), d.px(10));
+        if (t) d.dl->AddImage((ImTextureID)(intptr_t)t, {mini::floor(a.x + m), mini::floor(a.y + m)}, {mini::floor(a.x + m) + armor.tw, mini::floor(a.y + m) + armor.th});
+        bool live = modal.kind == Modal::None, pad_dev = dev == Device::Gamepad;
+        if (live) hit(a, b, -1, [this] { svturn = true; });
+        // alone / on Link
+        mini::string l = sv.on_link ? "On Link" : "This piece";
+        float fs = d.fs(13.5f), gw = pad_dev ? d.px(24) + d.px(6) : 0;
+        ImVec2 ts = d.measure(d.semi, fs, l);
+        ImVec2 ba = {b.x - ts.x - gw - d.px(30), a.y + d.px(10)}, bb = {b.x - d.px(10), a.y + d.px(40)};
+        bool hov = live && hovered(ba, bb);
+        d.rect(ba, bb, hov ? pal::focus : alpha(pal::panel, 0.85f), d.px(15));
+        d.outline(ba, bb, hov ? pal::teal : pal::line, d.px(15), d.px(1));
+        float cy = (ba.y + bb.y) / 2, tx = ba.x + d.px(10);
+        if (pad_dev) { stick_glyph(tx, cy), tx += gw; }
+        d.text(d.semi, fs, {tx, cy - ts.y / 2}, pal::body, l);
+        if (live) hit(ba, bb, -1, [this] { sv_link_toggle(); });
+        mini::string how = pad_dev ? "Right stick turns it, press it to switch" : "Drag to turn, wheel to zoom";
+        ImVec2 hs = d.measure(d.reg, d.fs(13), how);
+        d.text(d.reg, d.fs(13), {(a.x + b.x - hs.x) / 2, b.y - hs.y - d.px(8)}, alpha(pal::faint, 0.95f), how);
+        return true;
+    }
+    void stick_glyph(float x, float cy) {   // the right stick, pressed
+        float r = d.px(12);
+        d.dl->AddCircleFilled({x + r, cy}, r, pal::raised, 28), d.dl->AddCircle({x + r, cy}, r, alpha(pal::faint, 0.9f), 28, d.px(1.25f));
+        ImVec2 s = d.measure(d.semi, d.fs(11.5f), "R");
+        d.text(d.semi, d.fs(11.5f), {x + r - s.x / 2, cy - s.y / 2}, pal::body, "R");
+    }
+
     bool sv_can_add() const { return sv.page == SP_Cat && sv.cat != save::C_HORSE && sv.pouch_ok[sv.cat] && !sv.pouch[sv.cat].full(); }
     // The buttons of an open save, before the usual ones (App::handle). True: done.
     bool sv_key(const Action &a) {
@@ -238,6 +327,7 @@
         case A_Play: sv_save_now(); return true;
         case A_Grab:
             if (sv_can_add()) { sv.pick = 1; sv_page(SP_Pick); }
+            else if (sv.page == SP_Item && sv.cat == save::C_ARMOR) sv_link_toggle();
             else if (sv.page == SP_Cat && sv.pouch_ok[sv.cat] && sv.cat != save::C_HORSE) flash("This list is full. Remove an item first");
             return true;
         case A_Reset: sv_dye_set(); return true;
@@ -387,7 +477,18 @@
         }
         {   // [UIT 0581]
             mini::string r = romfs_path();
-            pics.start(r.empty() ? join(dir, "data/romfs") : r);
+            if (r.empty()) r = join(dir, "data/romfs");
+            pics.start(r);
+#ifdef _WIN32
+            const char *exe = "uit-meshcodec.exe";
+#else
+            const char *exe = "uit-meshcodec";
+#endif
+            mini::string t = join(dir, exe);
+            const char *base = SDL_GetBasePath();
+            if (!file_exists(t) && base) t = mini::string(base) + exe;
+            armor.log = join(join(dir, "logs"), "armor-viewer.txt");
+            armor.start(file_exists(t) ? r : mini::string(), t);
         }
         sv_page(SP_Main);
     }
@@ -1222,11 +1323,28 @@
         mini::string title = item && !other ? sv_entry_title() : r.name;
         bool box = sv.page == SP_Pick || sv.page == SP_Cat || item;
         if (box && sv.cat != save::C_HORSE && !r.plus && (!pic.empty() || item)) {
+            // [UIT 0582] armor as a model: more room for it
+            const char *mid = nullptr;
+            int mdye = 0;
+            if (sv.cat == save::C_ARMOR && !other) {
+                if (item) mid = e->v[0].s.c_str(), mdye = r.swatch >= 0 ? r.swatch : sv_dye_index(sv_dye_of(*e));
+                else if (sv.page == SP_Cat && r.key.rfind("entry:", 0) == 0) {
+                    int k = atoi(r.key.c_str() + 6);
+                    if (k >= 0 && k < (int)sv.pouch[save::C_ARMOR].items.size()) { const save::Entry &q = sv.pouch[save::C_ARMOR].items[k]; mid = q.v[0].s.c_str(), mdye = sv_dye_index(sv_dye_of(q)); }
+                } else if (sv.page == SP_Pick && r.key.rfind("pick:", 0) == 0) mid = r.key.c_str() + 5;
+            }
+            bool shown = false;
+            if (mid) {
+                float mh = mini::max((y1 - y) - d.px(136), (y1 - y) * 0.6f);
+                if (sv_model(sv_wear(mid, mdye), {x - d.px(12), y}, {x + w + d.px(12), y + mh})) y += mh + d.px(16), shown = true;
+            }
+            if (!shown) {
             float ph = mini::min(w, (y1 - y) * 0.52f), ps = mini::min(ph - d.px(16), d.px(300));
             d.rect({x, y}, {x + w, y + ph}, pal::raised, d.px(10));
             sv_picture(pic, other ? r.value : title, {x + (w - ps) / 2, y + (ph - ps) / 2}, ps);
             y += ph + d.px(18);
             if (other) title = r.value;
+            }
         }
         y += d.text(d.semi, d.fs(item || box ? 24 : 27), {x, y}, pal::text, title, w) + d.px(8);
         if (r.swatch >= 0) {

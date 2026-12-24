@@ -41,6 +41,12 @@ NVIDIA NVAPI (MIT License, Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES), 
   - src/host/nv_profile.h (UIT 0567): the layouts and numbers of its driver settings functions. No file of it is included.
   Full license text: third_party/licenses/NVIDIA-nvapi.txt
 
+MeshCodec (GPL-2.0, https://github.com/dt-12345/MeshCodec, commit b360095) and zstd's decoder (BSD, Copyright (c) Meta Platforms, Inc.)
+  - third_party/meshcodec, built as uit-meshcodec.exe (UIT 0582): a separate program that the launcher runs to unpack the game's
+    models for the save editor's armor viewer. No part of it is linked into the game or the launcher.
+  - Parts of MeshCodec are based on meshoptimizer (MIT License, Copyright (c) 2016-2025 Arseny Kapoulkine).
+  Full license texts: third_party/meshcodec/LICENSE, third_party/meshcodec/zstd/LICENSE, third_party/meshcodec/LICENSE-meshoptimizer
+
 The save editor's notices are in NOTICE-savegame-editor.md.
 
 RecompLauncher's recomplauncher.json schema (GPL-3.0, https://github.com/elripalda/RecompLauncher, docs/recomplauncher.schema.json at

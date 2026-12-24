@@ -28,6 +28,7 @@
 #include "save_backup.h"
 #include "benchcmp.h"      // [UIT 0572] About > Compare benchmarks
 #include "gamepics.h"      // [UIT 0581] the pictures of the Saves tab
+#include "armorview.h"     // [UIT 0582] and its models
 #include "saveedit.h"      // [UIT 0475] the Saves tab
 #include "single_instance.h"
 #include "ui.h"
@@ -5290,6 +5291,7 @@ struct App {
         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: if (!edit_m && !sosk) push(A_TabPrev); break;
         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: if (!edit_m && !sosk) push(A_TabNext); break;
         case SDL_GAMEPAD_BUTTON_START: push(edit_m || sosk ? A_Done : A_Play); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: if (sv_model_shown()) sv_link_toggle(); break;   // [UIT 0582]
         case SDL_GAMEPAD_BUTTON_BACK: if (modal.kind == Modal::None) push(A_Search); break;   // [UIT 0251] View: search
         default: break;
         }
@@ -5313,6 +5315,7 @@ struct App {
         int sd = -1;
         for (auto *p : pads) {
             float x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f, y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
+            if (sd < 0) sv_stick(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f, SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f);   // [UIT 0582]
             float th = stick_dir >= 0 ? 0.42f : 0.55f;     // a little hysteresis
             if (mini::fabs(y) > mini::fabs(x) && mini::fabs(y) > th) sd = y < 0 ? 0 : 1;
             else if (mini::fabs(x) > th) sd = x < 0 ? 2 : 3;
@@ -5400,7 +5403,12 @@ struct App {
             mx = x, my = y, mouse_moved = true, dev = Device::Keyboard;
         } else if (c == "click") click(mx, my);
         else if (c == "wait") cmd_wait = n;
-        else if (c == "pics") { if (!pics.settled()) cmd_i--; }   // [UIT 0581] until the pictures asked for are there
+        else if (c == "turn") sv.view.yaw = atoi(arg.c_str()) / 57.3f;   // [UIT 0582] degrees
+        else if (c == "checkarmor") {   // [UIT 0582] checkarmor:0 off, 1 loading, 2 shown, 3 no model
+            int have = (int)armor.state();
+            SDL_Log("script: check armor %d %s (have %d)", n, have == n ? "ok" : "FAILED", have);
+        }
+        else if (c == "pics") { if (!pics.settled() || !armor.settled()) cmd_i--; }   // [UIT 0581] until the pictures asked for are there
         else if (c == "shot") shot_path = arg;
         // bindings: bind:KEY opens the dialog for setting KEY; presskey:J / presspad:south / presstrig:right send a press
         // (as from the keyboard / controller); padtype:xbox|ps|nintendo|generic names the controller
@@ -5497,12 +5505,12 @@ struct App {
         } else if (c == "text") { for (char ch : arg) { char t[2] = {ch, 0}; text_input(t); } run_actions(); }
         else if (c == "padbtn") {
             static const char *names[] = {"a", "b", "x", "y", "view", "start", "lb", "rb", "up", "down", "left", "right",
-                                          "south", "east", "west", "north"};
+                                          "south", "east", "west", "north", "rs"};
             static const int btns[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
                                        SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
                                        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
                                        SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_SOUTH,
-                                       SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
+                                       SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
             int b = -1;
             for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) if (arg == names[k]) b = btns[k];
             if (b < 0) SDL_Log("script: check padbtn %s FAILED (unknown button)", arg.c_str());
@@ -5917,6 +5925,7 @@ static int app_main(int argc, char **argv) {
                     app.dev = Device::Keyboard;
                     if (app.drag >= 0) app.slider_set(app.drag_hit, app.mx);
                 }
+                if (app.svturn) app.sv_turn(e.motion.xrel, e.motion.yrel);   // [UIT 0582]
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 app.dev = Device::Keyboard;
@@ -5930,9 +5939,10 @@ static int app_main(int argc, char **argv) {
                 else if (e.button.button == SDL_BUTTON_X1) app.push(A_Back);
                 break;
             case SDL_EVENT_MOUSE_BUTTON_UP:
-                if (e.button.button == SDL_BUTTON_LEFT) app.drag = -1;
+                if (e.button.button == SDL_BUTTON_LEFT) app.drag = -1, app.svturn = false;
                 break;
             case SDL_EVENT_MOUSE_WHEEL:
+                if (app.sv_wheel(e.wheel.y)) break;   // [UIT 0582]
                 if (app.modal.kind == Modal::None && app.tab != TAB_PLAY && app.tab != TAB_ABOUT) {
                     app.scroll_to[app.tab] -= e.wheel.y * app.d.px(90);
                     app.follow = false;
@@ -5980,7 +5990,7 @@ static int app_main(int argc, char **argv) {
 
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
-    app.pics.stop();   // [UIT 0581]
+    app.pics.stop(), app.armor.stop();   // [UIT 0581]
     if (app.logo) SDL_DestroyTexture(app.logo);
     ImGui::DestroyContext();
     for (auto *p : pads) SDL_CloseGamepad(p);

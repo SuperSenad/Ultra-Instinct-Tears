@@ -54,6 +54,13 @@ bool GameFiles::find(const char *path, uint64_t *off, uint64_t *size) const {
     return false;
 }
 
+bool GameFiles::has(const char *path) const {
+    uint64_t o, s;
+    if (packed) return find(path, &o, &s);
+    SDL_PathInfo pi;
+    return SDL_GetPathInfo((root + "/" + path).c_str(), &pi) && pi.type == SDL_PATHTYPE_FILE;
+}
+
 bool GameFiles::read(const char *path, Bytes *out) {
     out->free();
     if (!packed) {
@@ -116,6 +123,20 @@ bool GameFiles::read_zs(const char *path, Bytes *out) {
     return ok;
 }
 
+bool deblock(const unsigned char *src, size_t n, unsigned bx, unsigned by, unsigned bpb, unsigned layout, unsigned char *out) {
+    unsigned gx = (bx * bpb + 63) / 64, bh = 1u << layout;       // GOBs (64 bytes x 8 rows) across
+    while (bh > 1 && by <= bh * 4) bh /= 2;                      // lower than half a block of GOBs: a smaller one
+    for (unsigned y = 0; y < by; y++)
+        for (unsigned x = 0; x < bx; x++) {
+            unsigned X = x * bpb, xx = X % 64;
+            uint64_t gob = (uint64_t)(y / (bh * 8)) * gx * bh + (X / 64) * bh + (y % (bh * 8)) / 8;
+            uint64_t o = gob * 512 + (xx / 32) * 256 + ((y % 8) / 2) * 64 + ((xx % 32) / 16) * 32 + (y % 2) * 16 + xx % 16;
+            if (o + bpb > n) return false;
+            memcpy(out + ((size_t)y * bx + x) * bpb, src + o, bpb);
+        }
+    return true;
+}
+
 bool bntx_rgba(const unsigned char *b, size_t n, int *pw, int *ph, unsigned char **rgba) {
     if (n < 0x40 || memcmp(b, "BNTX", 4)) return false;
     size_t t = 0;
@@ -127,22 +148,10 @@ bool bntx_rgba(const unsigned char *b, size_t n, int *pw, int *ph, unsigned char
     uint64_t list = r64(b + t + 0x70);
     if (list + 8 > n) return false;
     uint64_t at = r64(b + list);
-    uint32_t bx = (w + 3) / 4, by = (h + 3) / 4, gx = (bx * 16 + 63) / 64;   // blocks, and GOBs (64 bytes x 8 rows) across
-    // a mip lower than half a block of GOBs uses a smaller one
-    uint32_t bh = 1u << layout;
-    while (bh > 1 && by <= bh * 4) bh /= 2;
-    uint32_t rows = (by + bh * 8 - 1) / (bh * 8);
-    uint64_t need = (uint64_t)rows * gx * bh * 512;
+    uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
     if (at >= n) return false;
     unsigned char *lin = (unsigned char *)SDL_calloc(bx * by, 16), *px = (unsigned char *)SDL_malloc((size_t)w * h * 4);
-    bool ok = lin && px;
-    for (uint32_t y = 0; ok && y < by; y++)
-        for (uint32_t x = 0; x < bx; x++) {
-            uint32_t X = x * 16, gob = (y / (bh * 8)) * gx * bh + (X / 64) * bh + (y % (bh * 8)) / 8, yy = y % 8, xx = X % 64;
-            uint64_t o = (uint64_t)gob * 512 + ((xx % 64) / 32) * 256 + ((yy % 8) / 2) * 64 + ((xx % 32) / 16) * 32 + (yy % 2) * 16 + xx % 16;
-            if (o + 16 > need || at + o + 16 > n) { ok = false; break; }
-            memcpy(lin + ((size_t)y * bx + x) * 16, b + at + o, 16);
-        }
+    bool ok = lin && px && deblock(b + at, n - at, bx, by, 16, layout, lin);
     if (ok) astc_decode_ldr(lin, w, h, 4, 4, (fmt & 0xff) == 6, px);
     SDL_free(lin);
     if (!ok) { SDL_free(px); return false; }

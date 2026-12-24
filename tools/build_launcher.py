@@ -21,7 +21,7 @@ import version  # noqa: E402
 
 SOURCES = ['launcher/main.cpp', 'launcher/model.cpp', 'launcher/notes.cpp', 'launcher/platform.cpp', 'launcher/save_backup.cpp', 'launcher/saveedit.cpp', 'launcher/single_instance.cpp', 'launcher/ui.cpp', 'launcher/modfs_cxx.cpp',
            'launcher/unzip.cpp', 'launcher/sha256.cpp', 'launcher/install_os.cpp',   # [UIT 0433] the installer
-           'launcher/gamepics.cpp', 'src/gfx/tex/astc.c',   # [UIT 0581] the game's item pictures (needs zstd, as the game does)
+           'launcher/gamepics.cpp', 'launcher/armor3d.cpp', 'launcher/armorgpu.cpp', 'launcher/armorview.cpp', 'src/gfx/tex/astc.c',   # [UIT 0581] the game's item pictures (needs zstd, as the game does)
            'third_party/imgui/imgui.cpp', 'third_party/imgui/imgui_draw.cpp', 'third_party/imgui/imgui_tables.cpp',
            'third_party/imgui/imgui_widgets.cpp', 'third_party/imgui/backends/imgui_impl_sdl3.cpp',
            'third_party/imgui/backends/imgui_impl_sdlrenderer3.cpp']
@@ -35,6 +35,14 @@ CXXFLAGS = ['-std=c++17', '-O2', '-nostdinc++', '-fno-exceptions', '-fno-rtti', 
             '-Ibuild/launcher']
 CFLAGS = ['-x', 'c', '-std=gnu11', '-O2']   # the game's own C files
 NO_CXX_LIB = ['-nostdlib++']
+# [UIT 0582] uit-meshcodec, a program of its own beside the launcher (GPL-2.0: third_party/meshcodec/README.md): it unpacks the
+# models for the armor viewer. No fused multiply-add: the numbers must round as in the original.
+MC = 'third_party/meshcodec'
+MC_SOURCES = [f'{MC}/main.cpp', f'{MC}/zstd/uit_zstd.c'] + [f'{MC}/src/mc_{x}.cpp' for x in (
+    'AttributeCodec', 'AttributeStreamInfo', 'Codec', 'Float', 'IndexCodec', 'IndexDecompressor', 'IndexStreamContext', 'MeshCodec', 'StackAllocator',
+    'VertexCodec', 'VertexDecompContext', 'VertexDecompressor', 'Zstd')]
+MC_FLAGS = ['-std=c++20', '-O2', '-march=x86-64-v3', '-ffp-contract=off', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics',
+            f'-I{MC}/shim', f'-I{MC}/src/include', f'-I{MC}/zstd']
 # the static SDL3 also needs iconv; its CM_* (device) calls resolve from libsetupapi.a (the builder package has no
 # libcfgmgr32.a, and MinGW's setupapi import library carries them too). The GUI subsystem is a linker flag, not
 # -mwindows: clang's -mwindows also adds -lcomdlg32, which the builder package does not have either.
@@ -91,6 +99,34 @@ END
     return v
 
 
+def build_meshcodec(cxx, env, win, out, jobs, lld):
+    """uit-meshcodec next to the launcher. True when it is there; without it the save editor shows pictures instead of models."""
+    d = ROOT / 'build' / 'launcher' / 'mc'
+    d.mkdir(parents=True, exist_ok=True)
+    sig = ' '.join(cxx + MC_FLAGS + CFLAGS)
+    newest = max(p.stat().st_mtime for p in (ROOT / MC).rglob('*') if p.is_file())
+    if out.is_file() and out.stat().st_mtime >= newest and (d / 'flags.txt').is_file() and (d / 'flags.txt').read_text() == sig:
+        return True
+
+    def one(src):
+        o = d / (pathlib.Path(src).stem + '.o')
+        p = subprocess.run(cxx + (CFLAGS if src.endswith('.c') else MC_FLAGS) + ['-c', src, '-o', str(o)], cwd=ROOT, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return str(o), p.returncode, p.stdout + p.stderr
+    with concurrent.futures.ThreadPoolExecutor(max(1, jobs)) as pool:
+        done = list(pool.map(one, MC_SOURCES))
+    for o, code, log in done:
+        if code:
+            print(log, flush=True)
+            return False
+    # (a windowed program on Windows, so no console flashes up; its input and output are pipes)
+    link = cxx + lld + NO_CXX_LIB + ['-o', str(out)] + [o for o, _, _ in done] + (['-static', '-Wl,--subsystem,windows'] if win else ['-lm'])
+    if subprocess.run(link, cwd=ROOT, env=env).returncode:
+        return False
+    (d / 'flags.txt').write_text(sig)
+    print(f'{out.name}: {out.stat().st_size // 1024} KB', flush=True)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--cxx', help='C++ compiler command (default: CLANG64 clang in g++ mode)')
@@ -121,7 +157,7 @@ def main():
     print(f'Ultra Instinct Tears Launcher {v} ({a.target})', flush=True)
 
     deps = [ROOT / p for p in ('launcher/mini.h', 'launcher/model.h', 'launcher/notes.h', 'launcher/platform.h', 'launcher/ui.h', 'launcher/installer.inc',
-                               'launcher/unzip.h', 'launcher/saveedit.h', 'launcher/save_tables.inc', 'launcher/saves_ui.inc', 'launcher/gamepics.h', 'launcher/sha256.h', 'launcher/install_os.h', 'launcher/newest.h', 'build/launcher/launcher_data.h',
+                               'launcher/unzip.h', 'launcher/saveedit.h', 'launcher/save_tables.inc', 'launcher/saves_ui.inc', 'launcher/gamepics.h', 'launcher/armor3d.h', 'launcher/armorview.h', 'launcher/armorgpu.h', 'launcher/armor_spv.h', 'launcher/sha256.h', 'launcher/install_os.h', 'launcher/newest.h', 'build/launcher/launcher_data.h',
                                'build/launcher/version.h', 'third_party/imgui/imgui.h', 'third_party/imgui/imconfig.h',
                                'third_party/imgui/imgui_internal.h')]
     newest_dep = max(p.stat().st_mtime for p in deps)
@@ -183,6 +219,8 @@ def main():
     r = subprocess.run(link, cwd=ROOT, env=env)
     if r.returncode:
         sys.exit('linking the launcher failed')
+    if not build_meshcodec(cxx, env, win, out.parent / ('uit-meshcodec.exe' if win else 'uit-meshcodec'), a.j, ['-fuse-ld=lld'] if win and not a.cxx else []):
+        print('  note: uit-meshcodec did not build, so the save editor shows pictures of armor instead of models', flush=True)
     print(f'{out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}: {out.stat().st_size // 1024} KB', flush=True)
 
 
