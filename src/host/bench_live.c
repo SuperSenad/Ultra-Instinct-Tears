@@ -157,7 +157,7 @@ static void live_state(Job *j) {
     int w = 0, h = 0;
     if (win) SDL_GetWindowSizeInPixels(win, &w, &h);
     int fs = win && (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN);
-    const char *up = dlss_active() ? "DLSS" : vkp_fsr_wanted() ? "FSR 1" : "Off";
+    const char *up = dlss_active() ? dlss_engine_name() : vkp_fsr_wanted() ? "FSR 1" : "Off";
     char upm[64] = "";
     if (dlss_active()) snprintf(upm, sizeof upm, " (%s)", dlss_mode_name(dlss_mode()));
     // [UIT 0498] what decides the GPU's work: the game's canvas, the scene setting, the GPU busy average and the

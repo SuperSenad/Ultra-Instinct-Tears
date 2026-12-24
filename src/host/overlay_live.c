@@ -1057,8 +1057,8 @@ static char stall_text[160];
 // when that is more than the screen can show
 static int gen_text(char *b, size_t n, double shown) {
     double hz = uit_screen_hz();
-    if (hz > 0 && shown > hz * 1.05 + 2) return snprintf(b, n, "%.0f with frame generation, more than your %.0f Hz screen can show: lower the frame rate target", shown, hz);
-    return snprintf(b, n, "%.0f shown with frame generation", shown);
+    if (hz > 0 && shown > hz * 1.05 + 2) return snprintf(b, n, "%.0f +fg (your screen shows %.0f: lower the FPS target)", shown, hz);
+    return snprintf(b, n, "%.0f +fg", shown);
 }
 static void fps_update(uint64_t now) {
     static uint64_t t0, f0, w0, s0, g0;
