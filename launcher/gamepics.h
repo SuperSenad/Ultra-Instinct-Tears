@@ -27,7 +27,7 @@ private:
     bool packed = false, dic_tried = false;
     bool unzs(const Bytes &in, Bytes *out);
 };
-// A .bntx with one 2D ASTC picture (the item pictures are all ASTC 4x4 sRGB): RGBA8 rows, SDL_malloc'ed. False: another kind of file.
+// A .bntx with one 2D ASTC picture (the item pictures are all ASTC 4x4 sRGB, the map 12x12): RGBA8 rows, SDL_malloc'ed. False: another kind of file.
 bool bntx_rgba(const unsigned char *b, size_t n, int *w, int *h, unsigned char **rgba);
 
 // Block-linear (the console's order) to rows: bx x by blocks of bpb (8 / 16) bytes, 1 << layout GOBs a block (made lower for small
@@ -35,6 +35,8 @@ bool bntx_rgba(const unsigned char *b, size_t n, int *w, int *h, unsigned char *
 bool deblock(const unsigned char *src, size_t n, unsigned bx, unsigned by, unsigned bpb, unsigned layout, unsigned char *out);
 
 // ---- pictures by name ("Armor_001_Head", "Armor_001_Head_Blue"), decoded on a thread of their own
+// [UIT 0586] "photo:<anything>|<caption.sav>": the photo of a save. [UIT 0587] "map:G_05-04_02": a tile of the map (an h after it: at half its size).
+// [UIT 0588] "book:Enemy_Bokoblin_Junior": from the Hyrule Compendium
 struct GamePics {
     enum State { Off, Loading, Ready, Missing };       // Off: there are no game files to read
     void start(const mini::string &romfs);              // the first call only; "" or a folder without the game: Off

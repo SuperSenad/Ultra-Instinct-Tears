@@ -119,6 +119,8 @@ struct SlotInfo {
     bool autosave = false, valid = false;
     mini::string note;                                     // why it is not editable
     int64_t mtime = 0;
+    mini::string place;                                    // [UIT 0586] where it was saved, by the game's id ("TowerR01")
+    int64_t photo = 0;                                     // when caption.sav was written
 };
 mini::vector<SlotInfo> list_slots(const mini::string &profile);
 bool read_file(const mini::string &path, mini::string *out);

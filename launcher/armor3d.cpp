@@ -80,6 +80,8 @@ struct By {
         if (type != 0xc0 || i >= c) return with(0, 0);
         return with(r.u8(v + 4 + (uint64_t)i), r.u32(v + 4 + ((uint64_t)c + 3 & ~3ull) + (uint64_t)i * 4));
     }
+    float num() const { return type == 0xd2 ? bits(v) : type == 0xd1 ? (float)(int32_t)v : type == 0xd3 ? (float)v : 0; }
+    static float bits(uint32_t x) { float f; memcpy(&f, &x, 4); return f; }
     mini::string text() const { return type == 0xa0 ? at_table(r.u32(8), v) : mini::string(); }
 };
 
@@ -122,6 +124,20 @@ static bool model_name(const Bytes &pack, mini::string *model) {
     }
     *model = project + "." + name;
     return !project.empty() && !name.empty();
+}
+// [UIT 0588] its colors when several share a model (Bokoblin: red, blue, black ...), and where its animations are
+struct Variation { mini::string table; int frame = 0; };
+static void variation(const Bytes &pack, mini::vector<Variation> *v, mini::vector<mini::string> *anims) {
+    for (const Descr &d : descriptions(pack, "Component/ModelInfo/")) {
+        By l = By::open(d.p, d.n).key("ModelVariationAnims");
+        for (uint32_t i = 0; i < l.count() && i < 8 && l.type == 0xc0; i++) v->push_back({stem(l.item(i).key("Fmab").text()), (int)l.item(i).key("Frame").num()});
+        if (!v->empty()) break;
+    }
+    for (const Descr &d : descriptions(pack, "Component/AnimationParam/")) {
+        By l = By::open(d.p, d.n).key("AnimationResources");
+        for (uint32_t i = l.type == 0xc0 ? l.count() : 0; i-- > 0;) anims->push_back(l.item(i).key("ModelProjectName").text());   // the last one is its own
+        if (!anims->empty()) break;
+    }
 }
 bool armor_model(GameFiles &g, const mini::string &id, mini::string *model) {
     Bytes b;
@@ -487,6 +503,16 @@ bool anim_read(const Bytes &b, const char *name, Anim3 *out) {
     return false;
 }
 
+void anim_names(const Bytes &b, mini::vector<AnimName3> *out) {
+    Rd r{b.p, b.n};
+    if (b.n < 0x140 || memcmp(b.p, "FRES", 4)) return;
+    for (uint64_t o = 0xf0; o + 0x50 <= b.n && !memcmp(b.p + o, "FSKA", 4); o += 0x50) {
+        AnimName3 a;
+        a.name = r.str(r.u64(o + 8)), a.frames = (int)r.u32(o + 0x40);
+        if (!a.name.empty()) out->push_back(a);
+    }
+}
+
 static void track_at(const Track3 &t, float f, float *v) {
     memcpy(v, t.base, 9 * sizeof(float));
     for (const Curve3 &c : t.curve) {
@@ -522,7 +548,7 @@ void Model3::pose(const Pose3 &p) {
                 track_at(*x, at[k], v);
                 if (x->has[0]) memcpy(s2, v, sizeof s2);
                 if (x->has[1]) quat(v + 3, q2);
-                if (x->has[2]) memcpy(t2, v + 6, sizeof t2);
+                if (x->has[2] && (b.parent >= 0 || !(b.name == "Root"))) memcpy(t2, v + 6, sizeof t2);   // [UIT 0588] (Root is how far he gets: he stays here)
             }
             float m = k ? p.mix : 1, dot = q[0] * q2[0] + q[1] * q2[1] + q[2] * q2[2] + q[3] * q2[3], sg = dot < 0 ? -1.0f : 1.0f, l = 0;
             for (int c = 0; c < 3; c++) s[c] += (s2[c] - s[c]) * m, t[c] += (t2[c] - t[c]) * m;
@@ -572,6 +598,20 @@ void Model3::pose(const Pose3 &p) {
     }
 }
 
+void Model3::stand_up(bool bow) {
+    pose(Pose3());
+    for (Mesh3 &g : mesh) {
+        for (Vert3 &v : g.v)
+            for (float *q : {v.p, v.n, v.t}) {
+                float x = q[0], y = q[1], z = q[2];
+                if (bow) q[0] = z, q[1] = x, q[2] = y; else q[1] = z, q[2] = -y;
+            }
+        g.rest = g.v;
+        for (Hold3 &h : g.hold) h = Hold3();
+    }
+    anim_from.clear();
+}
+
 void Model3::bounds() {
     bool first = true;
     for (const Mesh3 &g : mesh)
@@ -587,7 +627,7 @@ void Model3::bounds() {
 
 void Model3::free() {
     for (Tex3 &t : tex) t.free();
-    tex.clear(), texname.clear(), mesh.clear(), mat.clear(), covers.clear(), bone.clear();
+    tex.clear(), texname.clear(), mesh.clear(), mat.clear(), covers.clear(), bone.clear(), anim_from.clear();
     actor.clear(), dye = -1;
 }
 
@@ -602,8 +642,9 @@ int Model3::texture(GameFiles &g, const mini::string &name) {
     return t.px ? (int)tex.size() - 1 : -1;
 }
 
-// A dye is a frame of an animation that swaps textures: for each material a curve that steps through a list of texture names.
-bool dyes_read(const Bytes &b, const char *table, Model3 *m) {
+// An animation that swaps textures has for each material and texture slot a curve that steps through a list of names.
+// fn(material, slot, the names of the frames from .. from + count - 1)
+template <class F> static bool tex_anim(const Bytes &b, const char *table, int from, int count, F fn) {
     Rd r{b.p, b.n};
     if (b.n < 0x100 || memcmp(b.p, "FRES    ", 8)) return false;
     for (uint64_t o = 0xf0; o + 0x70 <= b.n && !memcmp(b.p + o, "FMAA", 4); o += 0x70) {
@@ -616,12 +657,12 @@ bool dyes_read(const Bytes &b, const char *table, Model3 *m) {
             uint32_t np = r.u16(q + 0x34), nc = r.u16(q + 0x38);
             for (uint32_t k = 0; k < np && k < 16; k++) {
                 uint32_t ci = r.u16(pat + k * 0x10ull + 8);
-                if (ci >= nc || r.str(r.u64(pat + k * 0x10ull)) != "_a0") continue;
+                if (ci >= nc) continue;
                 uint64_t c = cur + ci * 0x30ull, fr = r.u64(c), ky = r.u64(c + 8);
                 uint32_t fl = r.u16(c + 0x10), keys = r.u16(c + 0x12), ft = fl & 3, kt = fl >> 2 & 3;
                 int base = (int)r.u32(c + 0x24);
                 mini::vector<mini::string> d;
-                for (int f = 0; f < 16; f++) {   // the last step at or before this frame
+                for (int f = from; f < from + count; f++) {   // the last step at or before this frame
                     int at = -1;
                     for (uint32_t j = 0; j < keys && j < 64; j++) {
                         float t = ft == 0 ? r.f32(fr + j * 4) : ft == 1 ? (int16_t)r.u16(fr + j * 2) / 32.0f : r.u8(fr + j);
@@ -632,12 +673,18 @@ bool dyes_read(const Bytes &b, const char *table, Model3 *m) {
                     if (v < 0 || v >= (int)nt) break;
                     d.push_back(r.str(r.u64(names + v * 8ull)));
                 }
-                if (d.size() == 16 && !r.bad) for (Mat3 &x : m->mat) if (x.name == name) x.dyes = d;
+                if ((int)d.size() == count && !r.bad) fn(name, r.str(r.u64(pat + k * 0x10ull)), d);
             }
         }
         return !r.bad;
     }
     return false;
+}
+// A dye is a frame of one.
+bool dyes_read(const Bytes &b, const char *table, Model3 *m) {
+    return tex_anim(b, table, 0, 16, [&](const mini::string &mat, const mini::string &slot, const mini::vector<mini::string> &d) {
+        if (slot == "_a0") for (Mat3 &x : m->mat) if (x.name == mat) x.dyes = d;
+    });
 }
 
 void Model3::set_dye(GameFiles &g, int d) {
@@ -658,6 +705,8 @@ bool Model3::load(GameFiles &g, const mini::string &id, int d, const Unpack3 &un
     if (!ok) *why = "the game files have no model for it";
     else if (!unpack(mc, &b)) ok = false, *why = "its model could not be unpacked";
     mc.free();
+    mini::vector<Variation> var;
+    if (ok && !file) variation(pack, &var, &anim_from);
     ok = ok && bfres_read(b, this, why);
     b.free();
     if (ok && !file) covering(pack, this);
@@ -673,11 +722,95 @@ bool Model3::load(GameFiles &g, const mini::string &id, int d, const Unpack3 &un
         }
     if (!ok) { free(); return false; }
     actor = id;
-    if (!file && g.read_zs(("Model/" + model.substr(0, model.find('.')) + ".anim.bfres.zs").c_str(), &b))
-        dyes_read(b, strstr(id.c_str(), "_Head") ? "Head_ftp" : strstr(id.c_str(), "_Upper") ? "Upper_ftp" : "Lower_ftp", this);
+    if (!file && g.read_zs(("Model/" + model.substr(0, model.find('.')) + ".anim.bfres.zs").c_str(), &b)) {
+        for (const Variation &v : var)
+            tex_anim(b, v.table.c_str(), v.frame, 1, [&](const mini::string &mat_, const mini::string &slot, const mini::vector<mini::string> &t) {
+                for (Mat3 &x : mat) if (x.name == mat_) { if (slot == "_a0") x.albedo = t[0]; else if (slot == "_n0") x.normal = t[0]; else if (slot == "_s0") x.spec = t[0]; }
+            });
+        if (id.rfind("Armor_", 0) == 0) dyes_read(b, strstr(id.c_str(), "_Head") ? "Head_ftp" : strstr(id.c_str(), "_Upper") ? "Upper_ftp" : "Lower_ftp", this);
+    }
     b.free();
     for (Mat3 &m : mat) m.tn = texture(g, m.normal), m.ts = texture(g, m.spec), m.to = texture(g, m.ao);
     set_dye(g, d);
+    // [UIT 0588] rock and jelly are painted by the game's shaders, not by a texture: nothing (or a mask in loud colors) would be seen
+    bool seen = false;
+    for (const Mat3 &m : mat) seen |= m.ta >= 0;
+    if (!seen || id.rfind("Enemy_Chuchu_", 0) == 0) { free(); *why = "it has no texture of its own"; return false; }
+    return true;
+}
+
+// ---------------------------------------------------------------- [UIT 0589] a build of Autobuild
+// "CmbAct", two zeros, a version, how many parts, how many joints; then 21 places of 280 bytes: where it is (3 x 4), two more of
+// those, how large, the actor's name; then the joints.
+bool cai_parts(const unsigned char *b, size_t n, mini::vector<Part3> *out) {
+    out->clear();
+    if (n < kCaiSize || memcmp(b, "CmbAct", 6)) return false;
+    Rd r{b, n};
+    uint32_t c = b[9];
+    if (!c || c > kCaiParts) return false;
+    for (uint32_t i = 0; i < c; i++) {
+        uint64_t o = 12 + i * 280ull;
+        Part3 p;
+        for (int k = 0; k < 12; k++) {
+            p.m[k] = r.f32(o + k * 4);
+            if (!(p.m[k] > -1000 && p.m[k] < 1000)) return false;
+        }
+        const char *t = (const char *)b + o + 0x98;
+        size_t l = 0;
+        while (l < 64 && t[l]) {   // a name of a file: letters, digits and _
+            if (!((t[l] >= 'a' && t[l] <= 'z') || (t[l] >= 'A' && t[l] <= 'Z') || (t[l] >= '0' && t[l] <= '9') || t[l] == '_')) return false;
+            l++;
+        }
+        if (!l || l == 64) return false;
+        p.actor = mini::string(t, l);
+        out->push_back(p);
+    }
+    return true;
+}
+
+bool Model3::load_build(GameFiles &g, const unsigned char *cai, size_t n, const Unpack3 &unpack, mini::string *why) {
+    free();
+    mini::vector<Part3> part;
+    if (!cai_parts(cai, n, &part)) { *why = "this is not a build"; return false; }
+    for (size_t i = 0; i < part.size(); i++) {
+        bool seen = false;
+        for (size_t k = 0; k < i; k++) seen |= part[k].actor == part[i].actor;
+        if (seen) continue;
+        Model3 one;
+        mini::string w;
+        if (!one.load(g, part[i].actor, 0, unpack, &w)) { *why = part[i].actor + ": " + w; continue; }   // (the others can still be seen)
+        int t0 = (int)tex.size(), m0 = (int)mat.size();
+        for (size_t k = 0; k < one.tex.size(); k++) tex.push_back(one.tex[k]), texname.push_back(one.texname[k]);
+        one.tex.clear();                       // (they are this model's now)
+        for (Mat3 &m : one.mat) {
+            for (int *t : {&m.ta, &m.tn, &m.ts, &m.to}) if (*t >= 0) *t += t0;
+            m.dyes.clear(), m.hidden = false;
+            mat.push_back(mini::move(m));
+        }
+        for (size_t k = i; k < part.size(); k++) {
+            if (!(part[k].actor == part[i].actor)) continue;
+            const float *a = part[k].m;
+            for (const Mesh3 &s : one.mesh) {
+                Mesh3 d;
+                d.name = s.name, d.mat = s.mat + m0, d.i = s.i;
+                d.rest.reserve(s.v.size()), d.hold.resize(s.v.size());
+                for (const Vert3 &v : s.v) {
+                    Vert3 q = v;
+                    for (int x = 0; x < 3; x++) {
+                        q.p[x] = a[x * 4] * v.p[0] + a[x * 4 + 1] * v.p[1] + a[x * 4 + 2] * v.p[2] + a[x * 4 + 3];
+                        q.n[x] = a[x * 4] * v.n[0] + a[x * 4 + 1] * v.n[1] + a[x * 4 + 2] * v.n[2];
+                        q.t[x] = a[x * 4] * v.t[0] + a[x * 4 + 1] * v.t[1] + a[x * 4 + 2] * v.t[2];
+                    }
+                    d.rest.push_back(q);
+                }
+                d.v = d.rest;
+                mesh.push_back(mini::move(d));
+            }
+        }
+    }
+    if (mesh.empty()) { free(); return false; }
+    actor = "build", dye = 0;
+    bounds();
     return true;
 }
 
@@ -824,6 +957,7 @@ bool camera3(const Model3 *const *m, int n, const View3 &vw, int w, int h, Cam3 
     memcpy(c->R, R, sizeof R);
     float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
     for (int k = 0; k < 3; k++) c->mid[k] = (lo[k] + hi[k]) / 2;
+    c->mid[1] += dy * 0.5f * vw.height;
     // it fits from every side: as wide as its corner to corner, seen from five times its size
     float wide = sqrtf(dx * dx + dz * dz);
     c->rad = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz), c->dist = c->rad * 5 + 0.01f;

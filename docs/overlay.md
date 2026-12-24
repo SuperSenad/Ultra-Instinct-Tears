@@ -355,6 +355,24 @@ went (with the overlay turned off, the screenshot is still saved, just without t
 The Capture / Share button is never used: Windows, Steam and the controller's own software already have it. With a
 combo, the game still sees the first button(s) and never sees the one that completes it.
 
+## Photo mode (UIT 0585)
+
+F2 (Game > Photo mode > Photo mode key), a controller combo if you set one, or **Photo mode** in the overlay. The game is
+paused and the camera is yours until you leave.
+
+| | Controller | Keyboard and mouse |
+|---|---|---|
+| Move | left stick | W A S D |
+| Look | right stick | mouse |
+| Up / down | RT / LT | Space / Ctrl |
+| Tilt | LB / RB | Q / E |
+| Zoom | D-pad up / down | wheel |
+| Faster | L3 | Shift |
+| Take a photo | A | Enter, left click |
+| Reset the camera | X | R |
+| Hide the controls | Y | H |
+| Leave | B | Esc |
+
 ## Mute in the background (UIT 0348)
 
 Game > Sound > Mute in the background (TOTK_BG_MUTE, default off, read at start). When it's on, the output gain

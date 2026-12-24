@@ -7,6 +7,9 @@ variable lives where, how arrays and strings are stored) and the English item na
 `launcher/save_tables.inc` holds only text tables (names, id lists, durabilities, option lists) produced by
 `tools/gen_save_tables.js` and `tools/gen_save_tables.py`.
 
+The Extra tab's map uses that project's positions of shrines, Koroks, caves and the other markers, and the variables that say
+whether they were found: `launcher/map_tables.inc`, produced by `tools/gen_map_tables.js`.
+
 Not included: no icons, images, sample saves (`progress.sav`) or the large `hashes.csv` of that project are bundled.
 The launcher never ships or downloads game files or saves.
 

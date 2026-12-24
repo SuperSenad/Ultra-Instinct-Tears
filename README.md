@@ -29,7 +29,7 @@ source. Go give it a star.
 When I forked it there was no settings app, no tests, and the game ran at its original 30 FPS with a lot of stutter.
 Since then I've added:
 
-- **More than 200 new settings.** The launcher now has 315 in all, each with a plain-English explanation.
+- **More than 200 new settings.** The launcher now has 327 in all, each with a plain-English explanation.
 - **Higher frame rates**, from 60 up to an experimental 165 FPS, and a lot of work to make busy places run faster.
 - **DLSS, FSR and HDR**, sharper output up to 4K, and 21:9 ultrawide.
 - **A launcher and an in-game overlay**, with mods, amiibo, cheats, controller support and a save editor.
@@ -157,9 +157,25 @@ They're **off by default**. When a cheat is off, the game runs its own code unto
 
 The launcher's **Saves** tab can open your save and change what's in it. Weapons, armor, materials and the rest are shown as boxes with the game's own pictures.
 
-Armor can be dyed right there, one piece or the whole set, and you see it on Link in 3D before you save. Turn and zoom with the right stick or the mouse. The pictures and models are read from your own copy of the game.
+Armor can be dyed right there, one piece or the whole set, and you see it on Link in 3D before you save. Turn and zoom with the right stick or the mouse, move the camera up to his face or down to his boots, and play some of his animations. The pictures and models are read from your own copy of the game.
+
+Each save slot shows the photo the game took with it, where you were, and what you had.
 
 Your save is copied to `backups\save-editor` before every change, and you can put an older one back from the same tab.
+
+### Hyrule Map, museum and Autobuild
+
+The **Extra** tab has three things that aren't in the game:
+
+- **Hyrule Map** draws everywhere you've walked on the sky, surface and Depths maps, and can play it back. It also counts your shrines, lightroots, Koroks, caves, wells and more. By default it only marks what you've already found. You can switch it to show what's missing, near you or everywhere.
+- **Museum** has everything from the Hyrule Compendium in 3D, with animations for the creatures and monsters. (A few things, like Taluses and ChuChus, only have a picture for now.)
+- **Autobuild** shows your saved builds, schema stones and Yiga schematics in 3D. You can save a build as a `.cai` file to share, or put one from somewhere else in its place.
+
+It all reads your save and your own copy of the game. Only replacing a build changes your save, and it's backed up first.
+
+### Photo mode
+
+Press **F2** to freeze the game and move the camera freely, then take the shot. You can also start it from the overlay, or pick a button combo for your controller. The controls are listed along the bottom of the screen, and you can hide them. The key and the combo are under **Game > Photo mode**.
 
 ### Screenshots
 
@@ -362,6 +378,6 @@ and the SIL Open Font License for the Inter font). The full list is in
 [third_party/README.md](third_party/README.md). NVIDIA Streamline and DLSS aren't included here; `setup.py --get-dlss`
 downloads them from NVIDIA under NVIDIA's own license.
 
-The launcher's Saves tab uses the save layout and item names from Marc Robledo's savegame editors (MIT, copyright 2017-2023 Marc Robledo); see [NOTICE-savegame-editor.md](NOTICE-savegame-editor.md). No images or saves from that project are included.
+The launcher's Saves tab uses the save layout, item names and map positions from Marc Robledo's savegame editors (MIT, copyright 2017-2023 Marc Robledo); see [NOTICE-savegame-editor.md](NOTICE-savegame-editor.md). No images or saves from that project are included.
 
 There's also a [Russian README](README.ru.md). It started as upstream's and is older than this one, so trust the English version if they disagree.

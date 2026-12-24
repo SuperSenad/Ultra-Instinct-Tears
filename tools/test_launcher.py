@@ -170,7 +170,7 @@ CASES = [
     # [UIT 0320] Advanced > Updates and reports > Check for updates when the launcher starts (startupcheck = what the launcher
     # does a few seconds after it opens): a notice only (dot on About, the bottom line), never a dialog, never a download
     ("update start newer", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:1;"
-     "checkflash:Update available: v1.0.0 - About > Install update;nodialog;tab:7;shot:{OUT}/about.png;"
+     "checkflash:Update available: v1.0.0 - About > Install update;nodialog;tab:8;shot:{OUT}/about.png;"
      "press:update;waittask;title:Update available: v1.0.0;cancel;checkbadge:1", None),
     ("update start same", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:0;checknoflash:Update available;nodialog", None),
     ("update start offline", True, USER_CFG, "startupcheck;waitcheck;checkucheck:done;checkbadge:0;checknoflash:Update available;nodialog", None),
@@ -308,7 +308,7 @@ CASES = [
     # [UIT 0572] About > Compare benchmarks: none, one, two reports (put there below by the case's name), and the shared form
     ("bench none", True, USER_CFG, "press:bench;title:No benchmarks yet;bodyhas:Shift+F8;ok;nodialog", None),
     ("bench one", True, USER_CFG, "press:bench;title:One benchmark so far;rowhas:Average=112.6 FPS;ok;nodialog", None),
-    ("bench two", True, USER_CFG, "tab:7;press:bench;title:Your last two benchmarks;bodyhas:8.2% faster;rowhas:Average=(+8.2%);rowhas:Skip the Windows desktop (NVIDIA)=Default;"
+    ("bench two", True, USER_CFG, "tab:8;press:bench;title:Your last two benchmarks;bodyhas:8.2% faster;rowhas:Average=(+8.2%);rowhas:Skip the Windows desktop (NVIDIA)=Default;"
      "alt;title:Share how it runs on your PC?;bodyhas:nothing is sent until you submit it;rowhas:Average=121.8;ok;nodialog", None),
     ("confirm setting", True, USER_CFG + "TOTK_UI_CONFIRM=game\n",
      "firstrun;nodialog;pad;padtype:xbox;checkbuttons:B/A;jump:TOTK_UI_CONFIRM;left;check:TOTK_UI_CONFIRM=standard;checkbuttons:A/B;"
@@ -353,6 +353,10 @@ CASES = [
     ("saves open dye", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;page:5;checksave:section=5;checkdyed:Blue=0;savefocus:entry:0;accept;checksave:page=3;savefocus:dye:1;accept;checksave:dirty=1;"
      "checkdyed:Blue=1;savefocus:dye:2;padbtn:x;checkflash:pieces dyed: Red;checkdyed:Blue=0;checkdyed:Red=6;padbtn:start;checkflash:Saved;checksave:dirty=0;back;back;checksave:page=0;"
      "savefocus:slot:1;accept;page:5;checkdyed:Red=6;back;tab:0", None),
+    # [UIT 0587] the Extra tab (tab 7): the map, the museum and the builds, with made-up saves and no game files
+    ("extra empty", True, USER_CFG, "tab:7;checktab:7;extra:1;checksave:rows=0;extra:2;savefocus:stone:11;accept;page:1;back;checktab:0", None),
+    ("saves open extra", True, USER_CFG, "pad;tab:7;savefocus:save;right;left;savefocus:layer;right;right;right;savefocus:zoom;right;accept;savefocus:marks;right;right;right;savefocus:kind:20;accept;"
+     "search:shrines;savefocus:kind:0;back;back;page:1;page:1;savefocus:yiga:33;accept;page:1;padbtn:x;padbtn:y;tab:5;checksave:slots=3;tab:7;savefocus:save;tab:0", None),
     ("saves open cannot dye", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;page:5;savefocus:entry:3;accept;savefocus:dye;accept;checksave:dirty=0;padbtn:x;checksave:dirty=0;back;back;tab:0", None),
 ]
 OLD_CFG = "ultratears.cfg"

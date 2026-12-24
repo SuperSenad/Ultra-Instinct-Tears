@@ -1,6 +1,7 @@
 // [UIT 0581] see gamepics.h. The formats: zstd frames, some with a dictionary from Pack/ZsDic.pack.zs (a SARC archive); BNTX, one
 // block-linear texture. Every offset read from a file is checked against its size: a damaged file is a picture that is not there.
 #include "gamepics.h"
+#include "jpeg.h"
 #include <string.h>
 #include <zstd.h>
 extern "C" {
@@ -143,16 +144,18 @@ bool bntx_rgba(const unsigned char *b, size_t n, int *pw, int *ph, unsigned char
     for (size_t i = 0; i + 0x2a0 < n && !t; i += 8) if (!memcmp(b + i, "BRTI", 4)) t = i;
     if (!t) return false;
     uint32_t fmt = r32(b + t + 0x1c), w = r32(b + t + 0x24), h = r32(b + t + 0x28), layout = r32(b + t + 0x34);
-    if ((fmt >> 8) != 0x2d || !w || !h || w > 2048 || h > 2048 || layout > 5) return false;   // ASTC 4x4
+    // the item pictures are ASTC 4x4, [UIT 0587] the tiles of the map 12x12 (the large ones) and 8x8
+    unsigned bs = (fmt >> 8) == 0x2d ? 4 : (fmt >> 8) == 0x34 ? 8 : (fmt >> 8) == 0x3a ? 12 : 0;
+    if (!bs || !w || !h || w > 4096 || h > 4096 || layout > 5) return false;
     // the address of the first mip: a pointer to a list of offsets from the start of the file
     uint64_t list = r64(b + t + 0x70);
     if (list + 8 > n) return false;
     uint64_t at = r64(b + list);
-    uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
+    uint32_t bx = (w + bs - 1) / bs, by = (h + bs - 1) / bs;
     if (at >= n) return false;
-    unsigned char *lin = (unsigned char *)SDL_calloc(bx * by, 16), *px = (unsigned char *)SDL_malloc((size_t)w * h * 4);
+    unsigned char *lin = (unsigned char *)SDL_calloc((size_t)bx * by, 16), *px = (unsigned char *)SDL_malloc((size_t)w * h * 4);
     bool ok = lin && px && deblock(b + at, n - at, bx, by, 16, layout, lin);
-    if (ok) astc_decode_ldr(lin, w, h, 4, 4, (fmt & 0xff) == 6, px);
+    if (ok) astc_decode_ldr(lin, w, h, bs, bs, (fmt & 0xff) == 6, px);
     SDL_free(lin);
     if (!ok) { SDL_free(px); return false; }
     *pw = (int)w, *ph = (int)h, *rgba = px;
@@ -160,6 +163,31 @@ bool bntx_rgba(const unsigned char *b, size_t n, int *pw, int *ph, unsigned char
 }
 
 // ---------------------------------------------------------------- the pictures
+
+// [UIT 0586] the photo of a save: caption.sav says at the variable 0x63696a32 where it is: its size, then a JPEG
+static bool caption_photo(const char *file, int *w, int *h, unsigned char **px) {
+    size_t n = 0;
+    unsigned char *b = (unsigned char *)SDL_LoadFile(file, &n);
+    for (size_t i = 0x28; b && i + 8 <= n && i < 0x400; i += 8) {
+        if (r32(b + i) != 0x63696a32u) continue;
+        size_t at = r32(b + i + 4), size = at + 4 <= n ? r32(b + at) : 0;
+        if (size && size <= n - at - 4) *px = jpeg_rgba(b + at + 4, size, w, h);
+        break;
+    }
+    SDL_free(b);
+    return *px != nullptr;
+}
+// [UIT 0587] a tile of the map. There is one picture for every mix of what a player has uncovered on it (F, T): the one with all of it.
+static bool map_tile(GameFiles &f, const mini::string &name, Bytes *b) {
+    mini::string base = "UI/Map/MainField/" + name.substr(0, 10);
+    if (f.read_zs((base + ".bntx.zs").c_str(), b)) return true;      // (the Depths have only one)
+    for (const char *more : {"", "_A_A", "_A"})   // (where there is an _A_A, _A is without its clouds)
+        for (const char *t : {"_T", "_TT", "_TTT", "_TTTT"}) {
+            mini::string p = base + t + more + ".bntx.zs";
+            if (f.has(p.c_str()) && f.read_zs(p.c_str(), b)) return true;
+        }
+    return false;
+}
 
 int SDLCALL GamePics::worker(void *self) {
     GamePics &g = *(GamePics *)self;
@@ -172,14 +200,24 @@ int SDLCALL GamePics::worker(void *self) {
         if (g.todo.empty()) { SDL_WaitCondition(g.cv, g.mu); continue; }
         Pic *p = g.todo.back();   // the newest wish: what is on the screen now
         g.todo.pop_back();
-        mini::string path = "UI/Tex/Icon/" + p->name + ".bntx.zs";
+        const mini::string name = p->name;
         g.busy = 1;
         SDL_UnlockMutex(g.mu);
         Bytes b;
         int w = 0, h = 0;
         unsigned char *px = nullptr;
-        if (have && f.read_zs(path.c_str(), &b)) bntx_rgba(b.p, b.n, &w, &h, &px);
+        if (name.rfind("photo:", 0) == 0) caption_photo(name.c_str() + 6 + strcspn(name.c_str() + 6, "|") + 1, &w, &h, &px);
+        else if (have && (name.rfind("map:", 0) == 0 ? map_tile(f, name.substr(4), &b)
+                          : f.read_zs((name.rfind("book:", 0) == 0 ? "UI/Tex/PictureBook/" + name.substr(5) + "_Icon.bntx.zs" : "UI/Tex/Icon/" + name + ".bntx.zs").c_str(), &b))) bntx_rgba(b.p, b.n, &w, &h, &px);
         b.free();
+        if (px && name.rfind("map:", 0) == 0 && name.back() == 'h') {   // half its size: the largest tiles are 36 MB as they come
+            for (int y = 0; y < h / 2; y++) for (int x = 0; x < w / 2; x++) for (int c = 0; c < 4; c++) {
+                const unsigned char *q = px + ((size_t)y * 2 * w + x * 2) * 4 + c;
+                px[((size_t)y * (w / 2) + x) * 4 + c] = (unsigned char)((q[0] + q[4] + q[(size_t)w * 4] + q[(size_t)w * 4 + 4] + 2) / 4);
+            }
+            w /= 2, h /= 2;
+            if (void *n = SDL_realloc(px, (size_t)w * h * 4)) px = (unsigned char *)n;
+        }
         SDL_LockMutex(g.mu);
         g.busy = 0;
         p->px = px, p->w = w, p->h = h;
@@ -193,7 +231,7 @@ void GamePics::start(const mini::string &romfs) {
     if (started) return;
     started = true;
     root = romfs;
-    if (root.empty()) { off = true; return; }
+    off = root.empty();
     mu = SDL_CreateMutex(), cv = SDL_CreateCondition();
     th = SDL_CreateThread(worker, "game pictures", this);
     if (!th) off = true;
@@ -211,7 +249,7 @@ SDL_Texture *GamePics::get(SDL_Renderer *ren, const mini::string &name, State *s
     *st = Off;
     if (!started || !th || name.empty()) return nullptr;
     SDL_LockMutex(mu);
-    if (off) { SDL_UnlockMutex(mu); return nullptr; }
+    if (off && name.rfind("photo:", 0) != 0) { SDL_UnlockMutex(mu); return nullptr; }
     Pic *p = find(name);
     if (!p) {
         void *mem = SDL_malloc(sizeof(Pic));
@@ -236,6 +274,7 @@ void GamePics::frame(SDL_Renderer *ren, double now) {
     int made = 0;
     for (Pic *p : pics) {
         if (!p->px || made >= 8) continue;
+        if (p->w > 1000) made += 7;        // (a large tile of the map: one a frame)
         SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, p->w, p->h);
         if (t) {
             SDL_UpdateTexture(t, nullptr, p->px, p->w * 4);
@@ -246,7 +285,10 @@ void GamePics::frame(SDL_Renderer *ren, double now) {
         p->px = nullptr, p->tex = t, p->st = t ? Ready : Missing, p->since = now;
         made++;
     }
-    if (pics.size() > 400) {   // 100 MB of pictures: those not shown for two seconds go (they are read again when needed)
+    size_t bytes = 0;
+    for (Pic *p : pics) if (p->tex) bytes += (size_t)p->w * p->h * 4;
+    // 100 MB of item pictures, [UIT 0587] or 320 MB with the map: those not shown for two seconds go (they are read again when needed)
+    if (pics.size() > 400 || bytes > 320u << 20) {
         size_t k = 0;
         for (size_t i = 0; i < pics.size(); i++) {
             Pic *p = pics[i];
@@ -261,7 +303,7 @@ void GamePics::frame(SDL_Renderer *ren, double now) {
 bool GamePics::settled() {
     if (!th) return true;
     SDL_LockMutex(mu);
-    bool s = off || (todo.empty() && !busy);
+    bool s = todo.empty() && !busy;
     for (Pic *p : pics) s = s && !p->px;
     SDL_UnlockMutex(mu);
     return s;

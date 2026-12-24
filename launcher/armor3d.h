@@ -25,6 +25,9 @@ struct Curve3 { int at = 0; mini::vector<float> t, c; int n = 1; };        // wh
 struct Track3 { mini::string bone; bool has[3] = {}; float base[9] = {}; mini::vector<Curve3> curve; };   // sizes, turns (X Y Z), places
 struct Anim3 { mini::string name; float frames = 0; mini::vector<Track3> track; };
 bool anim_read(const Bytes &b, const char *name, Anim3 *a);
+// [UIT 0588] every animation of a file, by name and length (in frames, 30 a second)
+struct AnimName3 { mini::string name; int frames = 0; };
+void anim_names(const Bytes &b, mini::vector<AnimName3> *out);
 struct Bone3 { mini::string name; int parent = -1; float s[3], r[4], t[3]; bool euler = true; float undo[12]; };
 // Every bone's place at a moment: an animation, or two while one goes over into the other (mix: the share of b)
 struct Pose3 { const Anim3 *a = nullptr, *b = nullptr; float ta = 0, tb = 0, mix = 0; };
@@ -41,12 +44,16 @@ struct Model3 {
     mini::vector<mini::string> texname;
     mini::vector<mini::string> covers;   // the groups this piece hides on Link and on the other pieces
     mini::vector<Bone3> bone;
+    mini::vector<mini::string> anim_from;   // [UIT 0588] the files its animations are in (Model/<name>.anim.bfres.zs), the best first
     unsigned moved = 0;                  // counts the poses: the card's copy is as old as its number
     float lo[3] = {}, hi[3] = {};
 
     bool load(GameFiles &g, const mini::string &id, int dye_index, const Unpack3 &unpack, mini::string *why);
+    // [UIT 0589] a build of Autobuild: every part where it is glued, as one model
+    bool load_build(GameFiles &g, const unsigned char *cai, size_t n, const Unpack3 &unpack, mini::string *why);
     void set_dye(GameFiles &g, int dye_index);   // 0: as it comes, 1 .. 15: the game's dyes (saveedit's list has the same order)
     void pose(const Pose3 &p);           // no animation: standing, arms down
+    void stand_up(bool bow);             // [UIT 0588] a weapon lies along Z in its file (a bow along X): its tip up, its front to the viewer
     void bounds();                       // lo, hi: the room it takes as it stands now
     void free();
     ~Model3() { free(); }
@@ -68,11 +75,17 @@ bool bfres_read(const Bytes &b, Model3 *m, mini::string *why);
 bool dyes_read(const Bytes &anim, const char *table, Model3 *m);   // the "Head_ftp" of an .anim.bfres: fills Mat3::dyes
 bool txtg_read(const Bytes &b, Tex3 *t);
 
-struct View3 { float yaw = 0.5f, pitch = 0.1f, zoom = 1; int threads = 4; };
+// height: what is in the middle of the picture, from the feet (-1) to the head (1)
+struct View3 { float yaw = 0.5f, pitch = 0.1f, zoom = 1; int threads = 4; float height = 0; };
 // where it is seen from: turn (rows), the middle, the size, the distance, pixels at distance 1. False: nothing to see.
 struct Cam3 { float R[9], mid[3], rad, dist, fit; };
 bool camera3(const Model3 *const *m, int n, const View3 &v, int w, int h, Cam3 *c);
 // The models together in one picture: w x h RGBA8, see-through where there is nothing. fine: four samples a pixel.
 void render3(const Model3 *const *m, int n, const View3 &v, int w, int h, bool fine, unsigned char *rgba);
+
+// [UIT 0589] the parts of a build (.cai, or AutoBuilder.Draft.Content.CombinedActorInfo of a save)
+enum { kCaiSize = 6688, kCaiParts = 21 };
+struct Part3 { mini::string actor; float m[12]; };       // where it is: three rows of four
+bool cai_parts(const unsigned char *b, size_t n, mini::vector<Part3> *out);
 
 }  // namespace ut

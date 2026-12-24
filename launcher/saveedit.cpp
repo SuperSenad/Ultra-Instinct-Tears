@@ -671,6 +671,15 @@ static void caption_info(SlotInfo *si) {
         uint32_t k = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
         if (k == 0x25F03CAAu) si->autosave = p[4] == 1;
     }
+    for (size_t i = 0x28; i + 8 <= c.size() && i < 0x1e0; i += 8) {   // [UIT 0586] the place: a text of up to 64 bytes elsewhere in the file
+        const uint8_t *p = (const uint8_t *)c.data() + i;
+        uint32_t k = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24, o = p[4] | (uint32_t)p[5] << 8 | (uint32_t)p[6] << 16 | (uint32_t)p[7] << 24;
+        if (k != 0xf74e0e8eu) continue;
+        for (size_t n = 0; n < 64 && (size_t)o + n < c.size() && c[o + n]; n++) si->place += c[o + n];
+        break;
+    }
+    SDL_PathInfo pi;
+    if (SDL_GetPathInfo(pj(si->dir, "caption.sav").c_str(), &pi)) si->photo = pi.modify_time;
 }
 
 static void walk(const mini::string &dir, const mini::string &account, int depth, mini::vector<SlotInfo> *out) {

@@ -17,6 +17,8 @@
         int first = 0, count = 0;
         int swatch = -1;                    // a dye: which one of the list (0: not dyed)
         bool plus = false;                  // the "add" box
+        bool play = false;                  // [UIT 0588] accept plays it
+        ImU32 dot = 0;                      // [UIT 0587] the color of a marker
     };
     enum SvPage { SP_Slots, SP_Main, SP_Cat, SP_Item, SP_Pick, SP_Backups };
     struct SvState {
@@ -25,6 +27,10 @@
         double clock = 0;                   // [UIT 0584] scripts: the moment of his animation
         View3 view;                         // [UIT 0582] how the model is turned
         bool on_link = true;                // worn by Link, or the piece alone
+        int preset = 0;                     // [UIT 0588] kViews
+        int anim = 0;                       // the animation the buttons show, and when it was started (-1: he just stands)
+        double anim_t = -1;
+        double played = 0;                  // scripts: how far it is
         int col = 0, cols = 5;              // the box of a Grid row that has the focus, and how many fit in a row
         bool scanned = false, journal = false;
         mini::vector<save::SlotInfo> slots;
@@ -50,6 +56,13 @@
     GamePics pics;
     ArmorView armor;                        // [UIT 0582] the armor as a model
     bool svturn = false;                    // the mouse holds it
+    bool svlift = false;                    // [UIT 0588] held with the right button: up and down
+    int svmove = 0;                         // the up (1) or down (-1) button is held
+    bool l3held = false, l3used = false;
+    GameText texts;                         // [UIT 0586] names of places
+    int svpeek = -1;                        // the slot whose numbers svpeek_st has
+    save::Stats svpeek_st;
+    bool svpeek_ok = false;
     ImVec2 sv3a, sv3b;                      // where it is drawn
     double sv3at = -10;                     // when it was last drawn
 
@@ -75,6 +88,7 @@
     mini::string sv_slot_name() const { const save::SlotInfo *s = sv_slot(); return s ? s->label : mini::string("Save"); }
 
     mini::string tab_blurb() const {
+        if (tab == TAB_EXTRA) return x_blurb();
         if (tab != TAB_SAVES) return kTabBlurb[tab];
         switch (sv.page) {
         case SP_Slots: return "Edit rupees, hearts, stamina, abilities and items. Close the game first.";
@@ -145,6 +159,7 @@
             size_t n = strlen(e);
             if (p.size() > n && !strcmp(p.c_str() + p.size() - n, e)) { p.resize(p.size() - n); break; }
         }
+        if (p == "Item_Cook_C_17") p += "_LifeMaxUp";   // [UIT 0586] an elixir has a picture for each effect, none for itself
         return p;
     }
     // an armor piece in one of the dyes ("" / "None": as it comes)
@@ -158,6 +173,16 @@
     mini::string sv_entry_pic(save::Cat c, const save::Entry &e) const {
         const char *id = e.v[0].s.c_str();
         if (c == save::C_HORSE) return "";
+        if (c == save::C_FOOD && !strcmp(id, "Item_Cook_C_17")) {   // [UIT 0586] an elixir: the bottle of its effect
+            static const struct { const char *effect, *pic; } t[] = {
+                {"AllSpeed", "AllSpeed"}, {"ClimbSpeedUp", "AllSpeed"}, {"SwimSpeedUp", "AllSpeed"}, {"SandMoveUp", "AllSpeed"}, {"SnowMoveUp", "AllSpeed"}, {"DivingMobilityUp", "AllSpeed"},
+                {"AttackUp", "AttackUp"}, {"AttackUpCold", "AttackUp"}, {"AttackUpHot", "AttackUp"}, {"AttackUpThunderstorm", "AttackUp"}, {"DefenseUp", "DefenseUp"},
+                {"ExStaminaMaxUp", "ExStaminaMaxUp"}, {"StaminaRecover", "StaminaRecover"}, {"LightEmission", "LightEmission"}, {"NotSlippy", "NotSlippy"}, {"QuietnessUp", "QuietnessUp"},
+                {"ResistBurn", "ResistBurn"}, {"ResistCold", "ResistCold"}, {"ResistElectric", "ResistElectric"}, {"ResistHot", "ResistHot"}};
+            uint32_t h = (uint32_t)e.v[save::field_index(c, "effect")].i;
+            for (auto &x : t) if (save::hash(x.effect) == h) return mini::string(id) + "_" + x.pic;
+            return sv_pic(id);
+        }
         if (!strcmp(id, "Obj_Battery_Get")) {   // the battery has one for each size
             char b[40];
             SDL_snprintf(b, sizeof b, "Obj_Battery_Get_Capacity%02d", mini::clamp((int)(sv.stats.battery / 1000), 3, 48));
@@ -175,6 +200,7 @@
         *n = (int)(sizeof t / sizeof *t);
         return t;
     }
+    bool sv_rows_tab() const { return tab == TAB_SAVES || tab == TAB_EXTRA; }   // [UIT 0587] both are made of these rows
     bool sv_is_open() const { return tab == TAB_SAVES && sv.page != SP_Slots && sv.slot >= 0; }
     int sv_sec() const {
         int n;
@@ -267,24 +293,85 @@
         sv.view.pitch = mini::clamp(sv.view.pitch + dy * 0.008f / d.s, -1.2f, 1.2f);
         if (sv.view.yaw > 6.2831853f) sv.view.yaw -= 6.2831853f; else if (sv.view.yaw < -6.2831853f) sv.view.yaw += 6.2831853f;
     }
+    // [UIT 0588] higher and lower: 1 is the top of the head, -1 the feet
+    void sv_lift(float by) { sv.view.height = mini::clamp(sv.view.height + by, -1.0f, 1.0f), sv.preset = -1; }
+    void sv_zoom(float by) { sv.view.zoom = mini::clamp(sv.view.zoom * by, 1.0f, 6.0f), sv.preset = -1; }
+    struct ViewAt { const char *name; float height, zoom; };
+    static const ViewAt *sv_views(int *n) {
+        static const ViewAt t[] = {{"Full", 0, 1}, {"Face", 0.80f, 4.2f}, {"Body", 0.28f, 2.1f}, {"Feet", -0.80f, 3.4f}};
+        *n = (int)(sizeof t / sizeof *t);
+        return t;
+    }
+    void sv_view(int k) { int n; const ViewAt *t = sv_views(&n); sv.preset = (k % n + n) % n, sv.view.height = t[sv.preset].height, sv.view.zoom = t[sv.preset].zoom; }
     void sv_stick(float x, float y) {
-        if (!sv_model_shown()) return;
+        bool map = x_map_shown();
+        if (!map && !sv_model_shown()) return;
         auto dead = [](float v) { float a = mini::fabs(v); return a < 0.18f ? 0.0f : (v < 0 ? -1.0f : 1.0f) * (a - 0.18f) / 0.82f; };
         x = dead(x), y = dead(y);
         if (x == 0 && y == 0) return;
         dev = Device::Gamepad;
+        if (map) { x_map_move(-x * 900 * d.s * (float)dt, -y * 900 * d.s * (float)dt); return; }
+        if (l3held) { l3used = true, sv_lift(-y * 1.3f * (float)dt / SDL_sqrtf(sv.view.zoom)), sv_zoom(SDL_powf(4.0f, x * (float)dt)); return; }
         sv_turn(x * 290 * d.s * (float)dt, y * 190 * d.s * (float)dt);
     }
+    void sv_l3(bool down) {   // pressed: the next view; held: the right stick moves up and down, and closer
+        if (down) { l3held = sv_model_shown(), l3used = false; if (x_map_shown()) x_layer(1); }
+        else { if (l3held && !l3used && sv_model_shown()) sv_view(sv.preset + 1), sv_row_values(); l3held = false; }
+    }
     bool sv_wheel(float n) {   // over the model: closer
+        if (x_map_wheel(n)) return true;
         if (!sv_model_shown() || !hovered(sv3a, sv3b)) return false;
-        sv.view.zoom = mini::clamp(sv.view.zoom * (n > 0 ? 1.12f : 1 / 1.12f), 1.0f, 4.0f);
+        sv_zoom(n > 0 ? 1.12f : 1 / 1.12f);
         return true;
     }
-    void sv_link_toggle() { sv.on_link = !sv.on_link, sv.view.zoom = 1; }
+    bool sv_right_drag(bool down) { svlift = down && sv_model_shown() && hovered(sv3a, sv3b); return svlift; }
+    void sv_link_toggle() { sv.on_link = !sv.on_link; sv_view(0); }
+
+    // ---- [UIT 0588] animations: Link's by our own names, a creature's by the game's
+    enum Shown { M_Armor, M_Creature, M_Still };
+    Shown svshown = M_Armor;
+    mini::vector<AnimName3> xanims;         // the creature's
+    int anim_count() const { return svshown == M_Armor ? (sv.on_link ? kLinkAnimCount : 0) : svshown == M_Creature ? (int)xanims.size() : 0; }
+    mini::string anim_label(int i) const {
+        if (i < 0 || i >= anim_count()) return "";
+        if (svshown == M_Armor) return kLinkAnims[i].label;
+        mini::string t = xanims[i].name;
+        for (char &c : t) if (c == '_') c = ' ';
+        return t;
+    }
+    mini::string anim_name(int i) const { return i < 0 || i >= anim_count() ? mini::string() : svshown == M_Armor ? mini::string(kLinkAnims[i].name) : xanims[i].name; }
+    double anim_length(int i) const {
+        if (i < 0 || i >= anim_count()) return 0;
+        if (svshown == M_Armor) return play_length(kLinkAnims[i].frames, kLinkAnims[i].loop);
+        return play_length(xanims[i].frames, xanims[i].frames < 45);
+    }
+    bool anim_on() const { return sv.anim_t >= 0 && now - sv.anim_t < anim_length(sv.anim); }
+    void anim_play() { if (anim_on()) sv.anim_t = -1; else if (anim_count()) sv.anim_t = now; }
+    void anim_pick(int i) { int n = anim_count(); if (n) sv.anim = (i % n + n) % n, sv.anim_t = now, sv_row_values(); }
+    void sv_row_values() { if (tab == TAB_SAVES && sv.page == SP_Item) build_items(), clamp_focus(); }   // the rows say the same as the buttons
+
+    void round_button(ImVec2 a, ImVec2 b, bool live, int kind, mini::function<void()> fn) {   // kind: 0 .. 3 a chevron (right, down, left, up), 4 play, 5 stop
+        bool hov = live && hovered(a, b);
+        d.rect(a, b, hov ? pal::focus : alpha(pal::panel, 0.9f), d.px(8));
+        d.outline(a, b, hov ? pal::teal : pal::line, d.px(8), d.px(1));
+        ImVec2 o = {(a.x + b.x) / 2, (a.y + b.y) / 2};
+        ImU32 c = hov ? pal::teal : pal::body;
+        float r = d.px(6);
+        if (kind < 4) d.chevron(o, d.px(5.5f), c, kind);
+        else if (kind == 4) d.dl->AddTriangleFilled({o.x - r * 0.7f, o.y - r}, {o.x - r * 0.7f, o.y + r}, {o.x + r, o.y}, c);
+        else d.rect({o.x - r * 0.8f, o.y - r * 0.8f}, {o.x + r * 0.8f, o.y + r * 0.8f}, c, d.px(1));
+        if (live) hit(a, b, -1, mini::move(fn));
+    }
     // Draws the model in a box; false: there is none (then the picture is shown).
-    bool sv_model(const mini::vector<Wear3> &w, ImVec2 a, ImVec2 b) {
-        float m = d.px(8);
-        armor.want(w, sv.view, (int)(b.x - a.x - m * 2), (int)(b.y - a.y - m * 2 - d.px(18)), now, snap ? sv.clock : now);
+    bool sv_model(const mini::vector<Wear3> &w, ImVec2 a, ImVec2 b, Shown what = M_Armor) {
+        if (what != svshown) svshown = what, sv.anim = 0, sv.anim_t = -1;
+        if (svmove) sv_lift(svmove * 0.9f * (float)dt / SDL_sqrtf(sv.view.zoom));
+        bool bar = anim_count() > 0, still = what == M_Still || (what == M_Creature && !armor.moves());
+        float m = d.px(8), low = d.px(bar ? 60 : 18);
+        double played = snap ? sv.played : now - sv.anim_t;
+        bool play = bar && (snap ? sv.played > 0 : anim_on());
+        armor.want(w, sv.view, (int)(b.x - a.x - m * 2), (int)(b.y - a.y - m * 2 - low), now, still ? 0 : snap ? sv.clock : now,
+                   play ? anim_name(sv.anim) : mini::string(), play ? played : 0, play ? anim_length(sv.anim) : 0);
         ArmorView::State s = armor.state();
         SDL_Texture *t = armor.frame(ren);
         if (s == ArmorView::Off || s == ArmorView::Missing) return false;
@@ -293,29 +380,51 @@
         if (t) d.dl->AddImage((ImTextureID)(intptr_t)t, {mini::floor(a.x + m), mini::floor(a.y + m)}, {mini::floor(a.x + m) + armor.tw, mini::floor(a.y + m) + armor.th});
         bool live = modal.kind == Modal::None, pad_dev = dev == Device::Gamepad;
         if (live) hit(a, b, -1, [this] { svturn = true; });
-        // alone / on Link
-        mini::string l = sv.on_link ? "Outfit" : "Piece";
-        float fs = d.fs(13.5f), gw = pad_dev ? d.px(24) + d.px(6) : 0;
-        ImVec2 ts = d.measure(d.semi, fs, l);
-        ImVec2 ba = {b.x - ts.x - gw - d.px(30), a.y + d.px(10)}, bb = {b.x - d.px(10), a.y + d.px(40)};
-        bool hov = live && hovered(ba, bb);
-        d.rect(ba, bb, hov ? pal::focus : alpha(pal::panel, 0.85f), d.px(15));
-        d.outline(ba, bb, hov ? pal::teal : pal::line, d.px(15), d.px(1));
-        float cy = (ba.y + bb.y) / 2, tx = ba.x + d.px(10);
-        if (pad_dev) { stick_glyph(tx, cy, true), tx += gw; }
-        d.text(d.semi, fs, {tx, cy - ts.y / 2}, pal::body, l);
-        if (live) hit(ba, bb, -1, [this] { sv_link_toggle(); });
+        if (what == M_Armor) {   // alone / on Link
+            mini::string l = sv.on_link ? "Outfit" : "Piece";
+            float fs = d.fs(13.5f), gw = pad_dev ? d.px(24) + d.px(6) : 0;
+            ImVec2 ts = d.measure(d.semi, fs, l);
+            ImVec2 ba = {b.x - ts.x - gw - d.px(30), a.y + d.px(10)}, bb = {b.x - d.px(10), a.y + d.px(40)};
+            bool hov = live && hovered(ba, bb);
+            d.rect(ba, bb, hov ? pal::focus : alpha(pal::panel, 0.85f), d.px(15));
+            d.outline(ba, bb, hov ? pal::teal : pal::line, d.px(15), d.px(1));
+            float cy = (ba.y + bb.y) / 2, tx = ba.x + d.px(10);
+            if (pad_dev) { stick_glyph(tx, cy, true), tx += gw; }
+            d.text(d.semi, fs, {tx, cy - ts.y / 2}, pal::body, l);
+            if (live) hit(ba, bb, -1, [this] { sv_link_toggle(); });
+        }
+        {   // [UIT 0588] higher, lower
+            float q = d.px(34), x = a.x + d.px(10), y = a.y + d.px(10);
+            round_button({x, y}, {x + q, y + q}, live, 3, [this] { svmove = 1, sv_lift(0.05f); });
+            round_button({x, y + q + d.px(6)}, {x + q, y + q * 2 + d.px(6)}, live, 1, [this] { svmove = -1, sv_lift(-0.05f); });
+            ImVec2 ts = d.measure(d.reg, d.fs(13), "Height");
+            d.text(d.reg, d.fs(13), {x + q + d.px(9), y + q + d.px(3) - ts.y / 2}, pal::dim, "Height");
+        }
+        float hf = d.fs(13), hy = b.y - d.px(18), gap = d.px(18), in = d.px(7), th2 = d.measure(d.reg, hf, "Ag").y / 2;
+        if (bar) {   // the animations: back, its name, on, play
+            float q = d.px(32), nw = mini::min(d.px(180), b.x - a.x - q * 3 - d.px(60)), all = q * 3 + nw + d.px(8), x = (a.x + b.x - all) / 2, y = hy - d.px(20) - q;
+            bool on = snap ? play : anim_on();
+            round_button({x, y}, {x + q, y + q}, live, 2, [this] { anim_pick(sv.anim - 1); });
+            mini::string l = anim_label(sv.anim);
+            float lw = mini::min(d.measure(d.semi, d.fs(14.5f), l).x, nw - d.px(12));
+            d.text_fit(d.semi, d.fs(14.5f), {x + q + (nw - lw) / 2, y + q / 2 - d.measure(d.semi, d.fs(14.5f), "Ag").y / 2}, on ? pal::teal : pal::body, l, nw - d.px(10));
+            round_button({x + q + nw, y}, {x + q * 2 + nw, y + q}, live, 0, [this] { anim_pick(sv.anim + 1); });
+            round_button({x + q * 2 + nw + d.px(8), y}, {x + all, y + q}, live, on ? 5 : 4, [this] { anim_play(); });
+        }
         // what moves it: icons and a word, along the bottom
-        float hf = d.fs(13), hy = b.y - d.px(18), gap = d.px(18), in = d.px(7);
-        const char *w1 = "Camera", *w2 = "Zoom";
-        float g = d.px(24), l1 = d.measure(d.reg, hf, w1).x, l2 = d.measure(d.reg, hf, w2).x, th2 = d.measure(d.reg, hf, "Ag").y / 2;
-        float all = g + in + l1 + (pad_dev ? 0 : gap + g + in + l2), hx = (a.x + b.x - all) / 2;
-        if (pad_dev) stick_glyph(hx, hy, false); else mouse_glyph(hx, hy, false);
-        d.text(d.reg, hf, {hx + g + in, hy - th2}, pal::dim, w1);
-        if (!pad_dev) { hx += g + in + l1 + gap; mouse_glyph(hx, hy, true); d.text(d.reg, hf, {hx + g + in, hy - th2}, pal::dim, w2); }
+        struct { const char *w; int g; } h[3] = {{"Camera", 0}, {pad_dev ? "View" : "Zoom", 1}, {"Height", 2}};
+        int nh = 2 + !pad_dev;
+        float g = d.px(24), all = -gap;
+        for (int i = 0; i < nh; i++) all += g + in + d.measure(d.reg, hf, h[i].w).x + gap;
+        float hx = (a.x + b.x - all) / 2;
+        for (int i = 0; i < nh; i++) {
+            if (pad_dev) stick_glyph(hx, hy, i == 1, i == 1 ? "L" : "R"); else mouse_glyph(hx, hy, h[i].g);
+            d.text(d.reg, hf, {hx + g + in, hy - th2}, pal::dim, h[i].w);
+            hx += g + in + d.measure(d.reg, hf, h[i].w).x + gap;
+        }
         return true;
     }
-    void stick_glyph(float x, float cy, bool press) {   // the right stick: moved (arrows around it), or pressed
+    void stick_glyph(float x, float cy, bool press, const char *name = "R") {   // a stick: moved (arrows around it), or pressed
         float r = d.px(12);
         ImVec2 o = {x + r, cy};
         if (press) {
@@ -329,14 +438,16 @@
                 d.dl->AddTriangleFilled({o.x + dx * e, o.y + dy * e}, {o.x + dx * i + dy * q, o.y + dy * i + dx * q}, {o.x + dx * i - dy * q, o.y + dy * i - dx * q}, pal::dim);
             }
         }
-        ImVec2 s = d.measure(d.semi, d.fs(11), "R");
-        d.text(d.semi, d.fs(11), {o.x - s.x / 2, cy - s.y / 2}, pal::body, "R");
+        ImVec2 s = d.measure(d.semi, d.fs(11), name);
+        d.text(d.semi, d.fs(11), {o.x - s.x / 2, cy - s.y / 2}, pal::body, name);
     }
-    void mouse_glyph(float x, float cy, bool wheel) {     // a mouse with its left button, or its wheel, lit
+    void mouse_glyph(float x, float cy, int lit) {        // a mouse with its left button (0), wheel (1) or right button (2) lit
+        bool wheel = lit == 1;
         float w = d.px(8), h = d.px(11.5f), cx = x + d.px(12);
         ImVec2 a = {cx - w, cy - h}, b = {cx + w, cy + h};
         d.rect(a, b, pal::raised, w);
-        if (!wheel) d.dl->AddRectFilled({a.x, a.y}, {cx, cy - d.px(1)}, pal::teal, w, ImDrawFlags_RoundCornersTopLeft);
+        if (lit == 0) d.dl->AddRectFilled({a.x, a.y}, {cx, cy - d.px(1)}, pal::teal, w, ImDrawFlags_RoundCornersTopLeft);
+        if (lit == 2) d.dl->AddRectFilled({cx, a.y}, {b.x, cy - d.px(1)}, pal::teal, w, ImDrawFlags_RoundCornersTopRight);
         d.outline(a, b, alpha(pal::faint, 0.95f), w, d.px(1.25f));
         d.dl->AddLine({a.x, cy - d.px(1)}, {b.x, cy - d.px(1)}, alpha(pal::faint, 0.95f), d.px(1));
         if (!wheel) d.dl->AddLine({cx, a.y}, {cx, cy - d.px(1)}, alpha(pal::faint, 0.95f), d.px(1));
@@ -346,6 +457,7 @@
     bool sv_can_add() const { return sv.page == SP_Cat && sv.cat != save::C_HORSE && sv.pouch_ok[sv.cat] && !sv.pouch[sv.cat].full(); }
     // The buttons of an open save, before the usual ones (App::handle). True: done.
     bool sv_key(const Action &a) {
+        if (tab == TAB_EXTRA) return x_key(a);
         if (!sv_is_open()) return false;
         switch (a.a) {
         case A_PagePrev: case A_PageNext:
@@ -374,7 +486,7 @@
     }
 
     void sv_heading(const char *t) { if (!searching()) items.push_back({Item::Heading, -1, t, "sv", 46}); }
-    void sv_note(int kind, const mini::string &t) { sv.note = t, sv.note_kind = kind; items.push_back({Item::Note, 5 + (kind == 2), "", "sv", 56}); }
+    void sv_note(int kind, const mini::string &t) { sv.note = t, sv.note_kind = kind; items.push_back({Item::Note, 5 + (kind == 2), t, "sv", 56}); }
 
     static mini::string sv_fmt(long long v, long long scale, const mini::string &unit) {
         char b[48];
@@ -465,7 +577,7 @@
         sv.page = p;
         sv.want_key = want, sv.col = 0;
         if (p == SP_Slots) sv.scanned = false;
-        query[TAB_SAVES].clear();
+        query[tab].clear();
         set_sfield(false);
         scroll[tab] = scroll_to[tab] = 0;
         focus[tab] = 0;
@@ -488,6 +600,23 @@
         sv.scanned = true;
     }
 
+    // [UIT 0581] the readers of the player's game files (each starts once)
+    void sv_game_files() {
+        mini::string r = romfs_path();
+        if (r.empty()) r = join(dir, "data/romfs");
+        pics.start(r), texts.start(r);
+#ifdef _WIN32
+        const char *exe = "uit-meshcodec.exe";
+#else
+        const char *exe = "uit-meshcodec";
+#endif
+        mini::string t = join(dir, exe);
+        const char *base = SDL_GetBasePath();
+        if (!file_exists(t) && base) t = mini::string(base) + exe;
+        armor.log = join(join(dir, "logs"), "armor-viewer.txt");
+        armor.start(file_exists(t) ? r : mini::string(), t);
+    }
+
     void sv_open(int k) {
         if (k < 0 || k >= (int)sv.slots.size() || !sv_guard()) return;
         const save::SlotInfo &s = sv.slots[k];
@@ -503,21 +632,7 @@
             sv.pouch_dirty[c] = false;
             sv.pouch_ok[c] = sv.file.read_pouch((save::Cat)c, &sv.pouch[c], &sv.pouch_why[c]);
         }
-        {   // [UIT 0581]
-            mini::string r = romfs_path();
-            if (r.empty()) r = join(dir, "data/romfs");
-            pics.start(r);
-#ifdef _WIN32
-            const char *exe = "uit-meshcodec.exe";
-#else
-            const char *exe = "uit-meshcodec";
-#endif
-            mini::string t = join(dir, exe);
-            const char *base = SDL_GetBasePath();
-            if (!file_exists(t) && base) t = mini::string(base) + exe;
-            armor.log = join(join(dir, "logs"), "armor-viewer.txt");
-            armor.start(file_exists(t) ? r : mini::string(), t);
-        }
+        sv_game_files();
         sv_page(SP_Main);
     }
     void sv_discard() {
@@ -594,7 +709,7 @@
 
     // ---- building the pages
     mini::string sv_focus_key() const {
-        if (tab != TAB_SAVES || items.empty() || focus[tab] >= (int)items.size() || items[focus[tab]].kind != Item::Sv) return "";
+        if (!sv_rows_tab() || items.empty() || focus[tab] >= (int)items.size() || items[focus[tab]].kind != Item::Sv) return "";
         const SvRow *r = const_cast<App *>(this)->sv_row(items[focus[tab]].idx);
         return r ? r->key : mini::string();
     }
@@ -615,6 +730,7 @@
         smatch = 0;
         for (int t = 0; t < TAB_COUNT; t++) sother[t] = 0;
         if (!sv.scanned && sv.page == SP_Slots) sv_scan();
+        if (tab == TAB_EXTRA) x_build(); else
         switch (sv.page) {
         case SP_Slots: sv_build_slots(); break;
         case SP_Main: sv_build_main(); break;
@@ -642,9 +758,12 @@
         if (sv.slots.empty() && !searching()) {
             sv_note(1, "No saves found in " + join(sv_profile(), "save"));
         }
+        sv_game_files();                    // [UIT 0586] the photos, and the names of the places
+        svpeek = -1;
         for (int k = 0; k < (int)sv.slots.size(); k++) {
             const save::SlotInfo &s = sv.slots[k];
             SvRow r;
+            r.pic = sv_photo(s);
             r.k = SvRow::Slot, r.key = "slot:" + mini::to_string(k), r.name = s.label + (s.autosave ? "  (autosave)" : "");
             r.sub = s.valid ? (s.when.empty() ? mini::string() : s.when) : s.note;
             r.value = s.valid ? "Edit" : "Not editable";
@@ -652,12 +771,56 @@
             r.detail = s.valid ? ""
                                : "Load it in the game and save once to edit it here.";
             if (s.valid) r.accept = [this, k] { sv_open(k); };
-            sv_add(mini::move(r));
+            sv_add(mini::move(r), 96);
         }
         sv_heading("More");
         if (!searching()) sv_note(1, "Save layout and item names: Marc Robledo's savegame editors (MIT license). See NOTICE-savegame-editor.md.");
         sv_action("folder", "Save folder", "", "", [this] { mini::string p = join(sv_profile(), "save"); SDL_CreateDirectory(p.c_str()); open_path(p); });
         sv_action("backupfolder", "Backup folder", "", "", [this] { mini::string p = sv_backup_dir(); SDL_CreateDirectory(p.c_str()); open_path(p); });
+    }
+
+    // [UIT 0586] the photo the game took with this save
+    static mini::string sv_photo(const save::SlotInfo &s) { return "photo:" + mini::to_string((long long)s.photo) + "|" + s.dir + "/caption.sav"; }
+    void sv_photo_box(const save::SlotInfo &s, ImVec2 a, ImVec2 b, float round) {
+        GamePics::State st = GamePics::Off;
+        SDL_Texture *t = pics.get(ren, sv_photo(s), &st, now);
+        d.rect(a, b, pal::raised, round);
+        if (t) d.dl->AddImageRounded((ImTextureID)(intptr_t)t, a, b, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255), round);
+        else if (st == GamePics::Missing) { ImVec2 ts = d.measure(d.reg, d.fs(13), "No photo"); if (ts.x < b.x - a.x) d.text(d.reg, d.fs(13), {(a.x + b.x - ts.x) / 2, (a.y + b.y - ts.y) / 2}, pal::faint, "No photo"); }
+        d.outline(a, b, pal::line, round, d.px(1));
+    }
+    // the panel for a slot: its photo, where and when it was saved, and what Link had
+    void sv_slot_detail(int k, float x, float y, float w) {
+        const save::SlotInfo &s = sv.slots[k];
+        float ph = w * 9 / 16;
+        sv_photo_box(s, {x, y}, {x + w, y + ph}, d.px(10));
+        y += ph + d.px(20);
+        const char *place = texts.place(s.place.c_str());
+        if (*place) y += d.text(d.semi, d.fs(25), {x, y}, pal::text, place, w) + d.px(4);
+        else y += d.text(d.semi, d.fs(25), {x, y}, pal::text, s.label, w) + d.px(4);
+        mini::string l = *place ? s.label : mini::string();
+        if (s.autosave) l += l.empty() ? "Autosave" : " (autosave)";
+        if (!s.when.empty()) l += (l.empty() ? "" : "  \xC2\xB7  ") + s.when;
+        y += d.text(d.reg, d.fs(15.5f), {x, y}, pal::dim, l, w) + d.px(18);
+        if (!s.valid) { d.text(d.reg, d.fs(15.5f), {x, y}, pal::gold, s.note + ". Load it in the game and save once to edit it here.", w); return; }
+        if (svpeek != k) {
+            mini::string b, why;
+            save::Save f;
+            svpeek = k, svpeek_ok = save::read_file(s.progress, &b) && f.load(b, &why) && save::read_stats(f, &svpeek_st);
+        }
+        if (!svpeek_ok) return;
+        const save::Stats &t = svpeek_st;
+        const char *stam = "";
+        for (int i = 0; i < save::kStaminaOptCount; i++) if ((uint32_t)SDL_strtoll(save::kStaminaOpts[i].value, nullptr, 10) == t.stamina_bits) stam = save::kStaminaOpts[i].label;
+        const mini::string row[][2] = {{"Hearts", num(t.hearts / 4)}, {"Stamina", stam}, {"Rupees", num(t.rupees)}, {"Play time", save::playtime_text(t.playtime)}};
+        for (auto &q : row) {
+            if (q[1].empty()) continue;
+            float fs = d.fs(16);
+            d.text(d.reg, fs, {x, y}, pal::dim, q[0]);
+            ImVec2 ts = d.measure(d.semi, fs, q[1]);
+            d.text(d.semi, fs, {x + w - ts.x, y}, pal::body, q[1]);
+            y += d.px(30);
+        }
     }
 
     void sv_build_main() {
@@ -887,6 +1050,21 @@
             const char *up = save::armor_upgrade(id);
             sv_action("upgrade", "Upgrade", up ? mini::string(save::item_name(up)) : mini::string("Max"),
                       "", [this, up] { if (up) { sv_change_id(up); } }, up != nullptr);
+            if (armor.state() != ArmorView::Off && armor.state() != ArmorView::Missing) {   // [UIT 0588] the viewer, for a controller
+                sv_heading("3D view");
+                mini::vector<mini::string> labels;
+                if (sv.on_link) {
+                    for (int i = 0; i < kLinkAnimCount; i++) labels.push_back(kLinkAnims[i].label);
+                    sv_choice("anim", "Animation", "", "", labels, sv.anim, [this](int i) { anim_pick(i); follow = true; });
+                    svrows.back().accept = [this] { anim_play(); };
+                    svrows.back().play = true;
+                    labels.clear();
+                }
+                int n;
+                const ViewAt *t = sv_views(&n);
+                for (int i = 0; i < n; i++) labels.push_back(t[i].name);
+                sv_choice("view", "Camera", "", "", labels, sv.preset, [this](int i) { sv_view(i); sv_refresh(); });
+            }
         } else if (sv_qty(c)) {
             bool countable = c != save::C_KEY || save::key_countable(id);
             if (c == save::C_FOOD) {
@@ -1096,10 +1274,11 @@
     }
     void sv_hints(mini::vector<Hint> &h, const Item *it) {
         const SvRow *r = it && it->kind == Item::Sv ? sv_row(it->idx) : nullptr;
+        if (tab == TAB_EXTRA) { x_hints(h, r); return; }
         bool open = sv_is_open();
         if (r && r->on && (r->k == SvRow::Num || r->k == SvRow::Choice)) h.push_back({G_Change, "Change", A_Right});
         if (r && r->on && r->accept)
-            h.push_back({G_Accept, r->swatch >= 0 ? "Dye" : r->k == SvRow::Num ? "Type" : r->k == SvRow::Choice ? "Next" : r->k == SvRow::Toggle ? "Toggle" : r->plus ? "Add"
+            h.push_back({G_Accept, r->swatch >= 0 ? "Dye" : r->play ? "Play" : r->k == SvRow::Num ? "Type" : r->k == SvRow::Choice ? "Next" : r->k == SvRow::Toggle ? "Toggle" : r->plus ? "Add"
                                    : r->k == SvRow::Action ? "Select" : r->k == SvRow::Pick && sv.page == SP_Pick ? "Choose" : "Open", A_Accept});
         if (sv.page == SP_Item && sv.cat == save::C_ARMOR && sv_ent() && save::armor_dyeable(sv_ent()->v[0].s.c_str())) h.push_back({G_Reset, "Dye whole set", A_Reset});
         if (open && sv_can_add()) h.push_back({G_Grab, "Add item", A_Grab});
@@ -1213,10 +1392,16 @@
     }
     // [UIT 0581] above an open save: its sections, and the button that writes it
     float sv_strip(float x0, float x1, float y, bool live) {
-        int n, cur = sv_sec();
+        int n;
         const SvSec *t = sv_secs(&n);
+        mini::vector<mini::string> names;
+        mini::vector<bool> ok;
+        for (int i = 0; i < n; i++) names.push_back(t[i].name), ok.push_back(t[i].cat < 0 || sv.pouch_ok[t[i].cat]);
+        return strip(names, ok, sv_sec(), sv.page != SP_Pick, x0, x1, y, live, [this](int i) { sv_go(i); });
+    }
+    float strip(const mini::vector<mini::string> &names, const mini::vector<bool> &oks, int cur, bool lit, float x0, float x1, float y, bool live, mini::function<void(int)> go) {
+        int n = (int)names.size();
         float h = d.px(40), fs = d.fs(15), cy = y + h / 2;
-        bool lit = sv.page != SP_Pick;
         // LT before the first section and RT after the last one, as LB / RB around the tabs
         bool pad_dev = dev == Device::Gamepad;
         const char *kn[2] = {pad_dev ? "LT" : "PgUp", pad_dev ? "RT" : "PgDn"};
@@ -1228,22 +1413,22 @@
             d.outline(a, b, alpha(pal::faint, 0.9f), d.px(5));
             ImVec2 ts = d.measure(d.semi, d.fs(12.5f), kn[k]);
             d.text(d.semi, d.fs(12.5f), {kx + (w - ts.x) / 2, (a.y + b.y - ts.y) / 2}, pal::body, kn[k]);
-            if (live) hit(a, b, -1, [this, k] { sv_go(sv_sec() + (k ? 1 : -1)); });
+            if (live) hit(a, b, -1, [go, cur, k] { go(cur + (k ? 1 : -1)); });
         };
         float gw = key_w(0) + key_w(1) + d.px(12), tw = 0;
-        for (int i = 0; i < n; i++) tw += d.measure(d.semi, fs, t[i].name).x;
+        for (int i = 0; i < n; i++) tw += d.measure(d.semi, fs, names[i]).x;
         float pad = mini::min(d.px(15), (x1 - x0 - gw - tw) / (n * 2)), x = x0;
         if (lit) key(0, x);
         x += key_w(0) + d.px(4);
         d.rect({x0 - d.px(16), y + h - 1}, {x1, y + h}, pal::line);
         for (int i = 0; i < n; i++) {
-            float w = d.measure(d.semi, fs, t[i].name).x;
+            float w = d.measure(d.semi, fs, names[i]).x;
             ImVec2 a = {x, y}, b = {x + w + pad * 2, y + h};
-            bool ok = t[i].cat < 0 || sv.pouch_ok[t[i].cat], hov = live && hovered(a, b);
+            bool ok = oks[i], hov = live && hovered(a, b);
             if (hov && i != cur) d.rect(a, {b.x, b.y - d.px(4)}, mix(pal::bg, pal::focus, 0.6f), d.px(7));
-            d.text(d.semi, fs, {x + pad, cy - d.measure(d.semi, fs, "Ag").y / 2}, i == cur ? pal::text : alpha(hov ? pal::body : pal::dim, ok ? 1.0f : 0.5f), t[i].name);
+            d.text(d.semi, fs, {x + pad, cy - d.measure(d.semi, fs, "Ag").y / 2}, i == cur ? pal::text : alpha(hov ? pal::body : pal::dim, ok ? 1.0f : 0.5f), names[i]);
             if (i == cur) d.rect({x + pad, b.y - d.px(3)}, {b.x - pad, b.y}, pal::teal, d.px(1));
-            if (live) hit(a, b, -1, [this, i] { sv_go(i); });
+            if (live) hit(a, b, -1, [go, i] { go(i); });
             x = b.x;
         }
         if (lit) key(1, x + d.px(4));
@@ -1329,7 +1514,13 @@
             right = cx1 - chev - vw - d.px(16);
         } else right = cx1;
         // name and what it is
-        if (!r.pic.empty()) { float ps = y1 - y0 - d.px(16); sv_picture(r.pic, r.value, {tx, y0 + d.px(8)}, ps, fade); tx += ps + d.px(12); }
+        if (r.dot) { d.dl->AddCircleFilled({tx + d.px(6), cy}, d.px(6), r.dot, 20), tx += d.px(26); }
+        if (r.pic.rfind("photo:", 0) == 0) {   // [UIT 0586] a save's photo, 16:9
+            float ph = y1 - y0 - d.px(20), pw = ph * 16 / 9;
+            int k = atoi(r.key.c_str() + 5);
+            if (k >= 0 && k < (int)sv.slots.size()) sv_photo_box(sv.slots[k], {tx, y0 + d.px(10)}, {tx + pw, y0 + d.px(10) + ph}, d.px(6));
+            tx += pw + d.px(18);
+        } else if (!r.pic.empty()) { float ps = y1 - y0 - d.px(16); sv_picture(r.pic, r.value, {tx, y0 + d.px(8)}, ps, fade); tx += ps + d.px(12); }
         float maxw = right - tx - d.px(8);
         float ny, sy;
         bool two = !r.sub.empty() && r.k != SvRow::Action;
@@ -1342,8 +1533,14 @@
     }
 
     void sv_detail(const SvRow &r, float x, float y, float w, float y1) {
+        if (tab == TAB_EXTRA) { x_detail(r, x, y, w, y1); return; }
         d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, sv_crumb(), d.px(1.5f));
         y += d.px(28);
+        if (sv.page == SP_Slots && r.key.rfind("slot:", 0) == 0) {   // [UIT 0586]
+            int k = atoi(r.key.c_str() + 5);
+            if (k >= 0 && k < (int)sv.slots.size()) sv_slot_detail(k, x, y, w);
+            return;
+        }
         // [UIT 0581] the picture: the item of this box, or the item that is open (in the dye with the focus)
         const save::Entry *e = sv.page == SP_Item ? sv_ent() : nullptr;
         bool item = e && sv.cat != save::C_HORSE;

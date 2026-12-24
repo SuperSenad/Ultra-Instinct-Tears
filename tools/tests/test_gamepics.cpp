@@ -2,6 +2,7 @@
 // built and run by tools/tests/run_gamepics.sh
 // test_gamepics --sample FOLDER NAME=RRGGBB ... writes a made-up packed game folder with those pictures (tools/test_launcher.py).
 #include "gamepics.h"
+#include "gametext.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -170,6 +171,38 @@ int main(int argc, char **argv) {
         CHECK(!q.get(r, "A", &st) && st == GamePics::Off);
         q.stop();
         SDL_DestroyRenderer(r), SDL_DestroySurface(s);
+    }
+    {   // [UIT 0586] a photo that is not there, without the game; and texts: two labels in one bucket, a color code, a line break
+        GamePics p;
+        p.start("");
+        GamePics::State st;
+        CHECK(!p.get(nullptr, "photo:1|/nowhere/caption.sav", &st) && st == GamePics::Loading);
+        for (int i = 0; i < 500 && (SDL_Delay(2), !p.settled()); i++) {}
+        CHECK(!p.get(nullptr, "photo:1|/nowhere/caption.sav", &st) && st == GamePics::Missing);
+        p.stop();
+        S d;
+        d.resize(0xe0, 0);
+        auto w16 = [&](size_t o, unsigned v) { d[o] = (char)v, d[o + 1] = (char)(v >> 8); };
+        memcpy(&d[0], "MsgStdBn", 8), w16(8, 0xfeff), d[0xc] = 1, w16(0xe, 2);
+        memcpy(&d[0x20], "LBL1", 4), w32(d, 0x24, 34), w32(d, 0x30, 1), w32(d, 0x34, 2), w32(d, 0x38, 12);
+        d[0x3c] = 6, memcpy(&d[0x3d], "Tower1", 6), w32(d, 0x43, 1), d[0x47] = 6, memcpy(&d[0x48], "Tower2", 6), w32(d, 0x4e, 0);
+        memcpy(&d[0x60], "TXT2", 4), w32(d, 0x64, 60), w32(d, 0x70, 2), w32(d, 0x74, 12), w32(d, 0x78, 20);
+        w16(0x7c, 'H'), w16(0x7e, 0xe9), w16(0x80, 0);
+        unsigned t[] = {0x0e, 0, 3, 2, 7, 'B', '\n', 0x2019, 0x0f, 0, 3, 'C', 0};
+        for (int i = 0; i < 13; i++) w16(0x84 + i * 2, t[i]);
+        S got;
+        auto add = [&](const S &l, const S &x) { got += l + "=" + x + ";"; };
+        CHECK(msbt_read((const unsigned char *)d.c_str(), d.size(), add) && got == "Tower1=B \xE2\x80\x99" "C;Tower2=H\xC3\xA9;");
+        unsigned r = 1;
+        for (int k = 0; k < 40000; k++) {
+            size_t n = k % 3 ? d.size() : (r >> 5) % d.size();
+            unsigned char *e = (unsigned char *)malloc(n + 1);
+            memcpy(e, d.c_str(), n);
+            for (int j = 0; j < 3 && n; j++) r = r * 1103515245 + 12345, e[(r >> 8) % n] = (unsigned char)(r >> 20);
+            r = r * 1103515245 + 12345;
+            msbt_read(e, n, [](const S &, const S &) {});
+            free(e);
+        }
     }
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;

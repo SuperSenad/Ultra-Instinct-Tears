@@ -79,6 +79,20 @@ int main(int argc, char **argv) {
     { Model3 m; S why, s; s.resize(4096, 0); memcpy(&s[0], "FRES    ", 8); s[0xa] = 10; CHECK(!bfres_read(bytes(s), &m, &why) && !why.empty()); unsigned r = 1;
       for (int k = 0; k < 20000; k++) { for (int j = 0; j < 4; j++) r = r * 1103515245 + 12345, s[12 + (r >> 8) % 4000] = (char)(r >> 20); bfres_read(bytes(s), &m, &why); m.free(); } }
 
+    {   // [UIT 0589] the parts of a build: the count, the names, nothing past the end
+        S c;
+        c.resize(kCaiSize, 0);
+        memcpy(&c[0], "CmbAct", 6), c[9] = 2;
+        for (int i = 0; i < 2; i++) { float one = 1, at = 2.5f; memcpy(&c[12 + i * 280], &one, 4), memcpy(&c[12 + i * 280 + 12], &at, 4); memcpy(&c[12 + i * 280 + 0x98], "SpObj_Fan_A", 11); }
+        mini::vector<Part3> p;
+        auto parts = [&](const S &x) { return cai_parts((const unsigned char *)x.c_str(), x.size(), &p); };
+        CHECK(parts(c) && p.size() == 2 && p[1].actor == "SpObj_Fan_A" && p[0].m[3] == 2.5f);
+        S e = c; e[9] = 22; CHECK(!parts(e));
+        e = c, e[9] = 3; CHECK(!parts(e));                      // a part without a name
+        e = c, e[12 + 0x98] = '/'; CHECK(!parts(e));            // not the name of a file
+        CHECK(!parts(c.substr(0, 6000)));
+    }
+
     {   // the table of dyes: 16 textures for the material "Cloth", the step of dye 3 missing (the one before counts)
         S d;
         d.resize(0x1000, 0);
