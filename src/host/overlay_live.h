@@ -14,6 +14,7 @@ int uit_overlay_mouse(const SDL_Event *e);         // 1: the overlay took it (op
 // The physical buttons the game must not see now (all of them = ~0u while open); runs the hold-to-open combo.
 uint32_t uit_overlay_pad(SDL_Gamepad *pad);
 int uit_overlay_open(void);
+int uit_overlay_photo(void);                       // [UIT 0585] photo mode has the mouse, the keyboard and the controller
 int uit_overlay_busy(void);                        // open or the combo held: poll the controller, redraw at ~60 Hz
 int uit_overlay_wait_ms(int idle_ms);              // how long the window loop may wait for an event
 void uit_overlay_frame(void);                      // after the events: save, rebuild, publish

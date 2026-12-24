@@ -45,6 +45,8 @@
 #include "../gfx/uit_frametime.h"   // [UIT 0301] the graph, [UIT 0303] the background cap
 #include "bench_live.h"   // [UIT 0302]
 #include "screenshot.h"   // [UIT 0346]
+#include "uit_photo.h"   // [UIT 0585]
+#include "mouse_direct_math.h"
 #include "uit_font.h"   // build/: third_party/inter (tools/build_game.py font_header)
 
 // ---------------------------------------------------------------- the hand-over to the present thread
@@ -68,6 +70,8 @@ static UitOvQuad build_q[UIT_OV_MAX_QUADS];
 static int last_n = -1;
 static uint32_t last_phys;
 static double fps = -1;
+static char photo_msg[128];   // [UIT 0585] why photo mode did not open, for the corner
+static uint64_t photo_msg_until;
 
 int runtime_nfp_present(const UitAmiibo *a);   // nfp.c: the figure on the reader (signals the game)
 void runtime_nfp_tick(void);
@@ -93,6 +97,11 @@ static int hdr_next(void) {
     int v = atomic_load(&g_hdr_next);
     return v < 0 ? uit_hdr_wanted() : v;
 }
+
+static SDL_Scancode photo_key;   // [UIT 0585] below
+static int photo_key_i, photo_pad_i;
+static SDL_Scancode photo_key_of(const char *v);
+static uint32_t photo_combo_of(int i);
 
 static double hk_get(int id) {
     int b, started, a;
@@ -158,6 +167,8 @@ static double hk_get(int id) {
     case OV_CHEAT_ARROWS: return uit_cheat_arrows();
     case OV_SHOTKEY: return uit_shot_key_choice();   // [UIT 0346]
     case OV_SHOTPAD: return uit_shot_pad_choice();
+    case OV_PHOTOKEY: return photo_key_i;   // [UIT 0585]
+    case OV_PHOTOPAD: return photo_pad_i;
     default: return 0;
     }
 }
@@ -219,6 +230,12 @@ static void hk_set(int id, double v) {
         ov.shot_combo = uit_shot_pad();
         ov.shot_down = 1;   // what is held now does not take one
         break;
+    case OV_PHOTOKEY: {   // [UIT 0585]
+        char c[32];
+        if (uit_ov_choice(&kUitOvSettings[OV_PHOTOKEY], i, c, sizeof c, NULL, 0)) photo_key_i = i, photo_key = photo_key_of(c);
+        break;
+    }
+    case OV_PHOTOPAD: photo_pad_i = i, ov.photo_combo = photo_combo_of(i), ov.photo_down = 1; break;
     default: break;
     }
 }
@@ -251,6 +268,8 @@ static const char *hk_why(int id) {
     case OV_CHEAT_AMIIBO: return uit_cheat_amiibo_available() ? NULL : "Not in this build: the game code it patches was not found";
     case OV_CHEAT_STAMINA: return uit_cheat_stamina_available() ? NULL : "Not in this build: the game code it patches was not found";
     case OV_CHEAT_ARROWS: return uit_cheat_arrows_available() ? NULL : "Not in this build: the game code it patches was not found";
+    case OV_PHOTO: case OV_PHOTOKEY: case OV_PHOTOPAD:   // [UIT 0585]
+        return uit_photo_available() ? NULL : "Needs the game rebuilt with this version (About > Rebuild the game)";
     default: return NULL;
     }
 }
@@ -285,17 +304,25 @@ static int hk_pad_clash(uint32_t a, uint32_t b) {   // two combos that would bot
     return a && b && ((a & b) == a || (a & b) == b);
 }
 static int hk_choice_ok(int id, int i) {
-    if (id == OV_OPENPAD || id == OV_SHOTPAD) {   // [UIT 0455] the overlay's buttons and the screenshot's never clash; none needs a keyboard
+    if (id == OV_OPENPAD || id == OV_SHOTPAD || id == OV_PHOTOPAD) {   // [UIT 0455] the overlay's buttons and the screenshot's never clash; none needs a keyboard
         char v[96], l[96];
         if (!uit_ov_choice(&kUitOvSettings[id], i, v, sizeof v, l, sizeof l)) return 0;
         if (id == OV_OPENPAD && !strcmp(v, "none")) return SDL_HasKeyboard();   // the keyboard key must be there to open it
         uint32_t cs[2];
-        if (!parse_pad_spec(strcmp(v, "-") || id == OV_SHOTPAD ? v : "leftstick+rightstick", 0, cs, v, 0)) return 1;
+        if (!parse_pad_spec(strcmp(v, "-") || id != OV_OPENPAD ? v : "leftstick+rightstick", 0, cs, v, 0)) return 1;
+        if (id != OV_PHOTOPAD && (hk_pad_clash(cs[0], ov.photo_combo) || hk_pad_clash(cs[1], ov.photo_combo))) return 0;   // [UIT 0585]
+        if (id == OV_PHOTOPAD && hk_pad_clash(cs[0], uit_shot_pad())) return 0;
         if (id == OV_OPENPAD) return !(hk_pad_clash(cs[0], uit_shot_pad()) || hk_pad_clash(cs[1], uit_shot_pad()));
         return !(hk_pad_clash(cs[0], ov.combo) || hk_pad_clash(cs[0], ov.combo2) || hk_pad_clash(cs[0], ov.trial ? ov.sv[0] : 0) ||
                  hk_pad_clash(cs[0], ov.trial ? ov.sv[1] : 0));
     }
-    if (id == OV_SHOTKEY) return !hotkey || menu_off || uit_shot_key_of_choice(i) != (int)hotkey;   // [UIT 0346] the overlay's key
+    if (id == OV_SHOTKEY) return (!hotkey || menu_off || uit_shot_key_of_choice(i) != (int)hotkey) && (!photo_key || uit_shot_key_of_choice(i) != (int)photo_key);   // [UIT 0346] the overlay's key
+    if (id == OV_PHOTOKEY) {   // [UIT 0585]
+        char v[32];
+        if (!uit_ov_choice(&kUitOvSettings[id], i, v, sizeof v, NULL, 0)) return 0;
+        SDL_Scancode k = photo_key_of(v);
+        return !k || (k != hotkey && (int)k != uit_shot_key());
+    }
     if (id == OV_FPS) return i > 0;   // 30 <-> 60 is not live: the 60 FPS game patches are chosen at start
     if (id == OV_WINSIZE) {           // not larger than the screen
         int w, h;
@@ -306,12 +333,139 @@ static int hk_choice_ok(int id, int i) {
     return 1;
 }
 
+static int parse_pad_spec(const char *e, int fam, uint32_t cs[2], char *name, size_t name_n);
+static void photo_toggle(const char *how);
 static void hk_action(int id) {
+    if (id == OV_PHOTO) photo_toggle("overlay");   // [UIT 0585]
     if (id == OV_MARK && mark_cb) mark_cb();
     if (id == OV_CAPTURE) vkb_capture_request();   // [UIT 0157] as Shift+F7
     if (id == OV_BENCH) ov.bench_on = uit_bench_toggle();   // [UIT 0302] as Shift+F8
     if (id == OV_SHOT) uit_shot_take("overlay");   // [UIT 0346]
 }
+// ---------------------------------------------------------------- [UIT 0585] photo mode (uit_photo.c)
+// Its key and buttons, and what they do in it. The game sees a controller at rest the whole time.
+static SDL_Scancode photo_key = SDL_SCANCODE_F2;
+static int photo_key_i, photo_pad_i, photo_was, photo_fast;
+static uint32_t photo_btn;      // the controller's buttons at the last look
+static UitPhotoIn photo_in;     // the controller's part
+static SDL_Scancode photo_key_of(const char *v) {
+    if (!strcmp(v, "-")) return SDL_SCANCODE_F2;
+    if (!strcmp(v, "0") || !SDL_strcasecmp(v, "none")) return SDL_SCANCODE_UNKNOWN;
+    SDL_Scancode k = SDL_GetScancodeFromName(v);
+    return k >= SDL_SCANCODE_F7 && k <= SDL_SCANCODE_F11 ? SDL_SCANCODE_UNKNOWN : k;
+}
+static int photo_choice(int id, const char *want) {
+    char v[96];
+    for (int i = 0; uit_ov_choice(&kUitOvSettings[id], i, v, sizeof v, NULL, 0); i++) if (!SDL_strcasecmp(v, want)) return i;
+    return -1;
+}
+static uint32_t photo_combo_of(int i) {
+    char v[96], nm[96];
+    uint32_t cs[2];
+    if (!uit_ov_choice(&kUitOvSettings[OV_PHOTOPAD], i, v, sizeof v, NULL, 0) || !strcmp(v, "-")) return 0;
+    return parse_pad_spec(v, 0, cs, nm, sizeof nm) ? cs[0] : 0;
+}
+static void photo_init(void) {
+    const char *e = getenv("TOTK_PHOTO_KEY");
+    photo_key_i = photo_choice(OV_PHOTOKEY, "-"), photo_pad_i = photo_choice(OV_PHOTOPAD, "-");
+    if (e && *e) {
+        int i = photo_choice(OV_PHOTOKEY, e);
+        if (i < 0) fprintf(stderr, "[photo] TOTK_PHOTO_KEY=%s is not one of its keys: F2\n", e);
+        else photo_key_i = i, photo_key = photo_key_of(e);
+    }
+    e = getenv("TOTK_PHOTO_PAD");
+    if (e && *e) {
+        int i = photo_choice(OV_PHOTOPAD, e);
+        if (i < 0) fprintf(stderr, "[photo] TOTK_PHOTO_PAD=%s is not one of its choices: none\n", e);
+        else photo_pad_i = i;
+    }
+    ov.photo_combo = photo_combo_of(photo_pad_i);
+}
+static void photo_say(const char *why) {   // where the player looks: in the menu while it is open, else the corner
+    snprintf(photo_msg, sizeof photo_msg, "%s", why);
+    photo_msg_until = SDL_GetTicks() + 4000;
+    if (ov.open) uit_ov_note(&ov, 1, why);
+}
+static void set_open(int open);
+static void photo_toggle(const char *how) {
+    if (uit_photo_active()) { uit_photo_leave(); return; }
+    const char *why = uit_photo_enter();
+    fprintf(stderr, "[photo] asked for (%s)%s%s\n", how, why ? ": " : "", why ? why : "");
+    if (why) { photo_say(why); return; }
+    memset(&photo_in, 0, sizeof photo_in);
+    photo_fast = 0, photo_btn = ~0u;   // what is held now does nothing until it is let go
+    if (ov.open) set_open(0);
+}
+static void photo_shoot(void) { uit_shot_take("photo mode"); }
+static int photo_keydown(const SDL_KeyboardEvent *k) {   // in it, every key but F7 .. F12 is its own
+    if ((k->scancode >= SDL_SCANCODE_F7 && k->scancode <= SDL_SCANCODE_F11) || (uit_shot_key() && k->scancode == (SDL_Scancode)uit_shot_key())) return 0;
+    if (!k->down || k->repeat) return 1;
+    if (ov.photo_pad) ov.photo_pad = 0, ov.dirty = 1;
+    if (k->scancode == photo_key || k->scancode == SDL_SCANCODE_ESCAPE) uit_photo_leave();
+    else if (k->scancode == SDL_SCANCODE_RETURN || k->scancode == SDL_SCANCODE_KP_ENTER) photo_shoot();
+    else if (k->scancode == SDL_SCANCODE_R) uit_photo_home();
+    else if (k->scancode == SDL_SCANCODE_H) ov.photo = ov.photo == 1 ? 2 : 1;
+    return 1;
+}
+static double photo_axis(SDL_Gamepad *pad, SDL_GamepadAxis a) {   // -1 .. 1, still at rest, finer near the middle
+    double v = SDL_GetGamepadAxis(pad, a) / 32767.0, m = fabs(v);
+    if (m < 0.15) return 0;
+    m = (m - 0.15) / 0.85;
+    if (m > 1) m = 1;
+    return (v < 0 ? -1 : 1) * m * m;
+}
+static void photo_pad(SDL_Gamepad *pad, uint32_t phys) {
+    UitPhotoIn in = {0};
+    if (pad) {
+        in.side = photo_axis(pad, SDL_GAMEPAD_AXIS_LEFTX), in.ahead = -photo_axis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        in.turn = photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHTX), in.tilt = -photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+        in.up = photo_axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) - photo_axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        in.roll = (phys >> SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER & 1) - (int)(phys >> SDL_GAMEPAD_BUTTON_LEFT_SHOULDER & 1);
+        in.zoom = (phys >> SDL_GAMEPAD_BUTTON_DPAD_UP & 1) - (int)(phys >> SDL_GAMEPAD_BUTTON_DPAD_DOWN & 1);
+        uint32_t fresh = phys & ~photo_btn, nav = uit_ov_face_nav(fresh, ov.confirm_game);
+        photo_btn = phys;
+        if (fresh & 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK) photo_fast = !photo_fast;
+        if (nav & OVNAV_CONFIRM) photo_shoot();
+        if (nav & OVNAV_RESET) uit_photo_home();
+        if (nav & OVNAV_Y) ov.photo = ov.photo == 1 ? 2 : 1;
+        if ((nav & OVNAV_BACK) || (ov.photo_combo && (phys & ov.photo_combo) == ov.photo_combo && (fresh & ov.photo_combo))) uit_photo_leave();
+        if (phys || in.side || in.ahead || in.turn || in.tilt || in.up) if (!ov.photo_pad) ov.photo_pad = 1, ov.dirty = 1;
+    }
+    photo_in = in;
+}
+static void photo_tick(void) {   // each window loop
+    const char *why = uit_photo_note();
+    if (why) photo_say(why);
+    int on = uit_photo_active();
+    if (on != photo_was) {   // nothing held goes from one side to the other
+        photo_was = on;
+        ov.photo = on;
+        ov.suppress |= last_phys;
+        runtime_input_clear();
+        uit_md_clear();
+    }
+    if (!on) return;
+    UitPhotoIn in = photo_in;
+    const bool *k = SDL_GetKeyboardState(NULL);
+    #define K(x) (k[SDL_SCANCODE_##x] ? 1.0 : 0.0)
+    in.side = uph_clamp(in.side + K(D) - K(A), -1, 1), in.ahead = uph_clamp(in.ahead + K(W) - K(S), -1, 1);
+    in.up = uph_clamp(in.up + K(SPACE) - fmax(K(LCTRL), K(C)), -1, 1), in.roll = uph_clamp(in.roll + K(E) - K(Q), -1, 1);
+    in.turn = uph_clamp(in.turn + K(RIGHT) - K(LEFT), -1, 1), in.tilt = uph_clamp(in.tilt + K(UP) - K(DOWN), -1, 1);
+    in.fast = photo_fast || k[SDL_SCANCODE_LSHIFT];
+    #undef K
+    uit_photo_input(&in);
+}
+static int photo_mouse(const SDL_Event *e) {
+    if (e->type == SDL_EVENT_MOUSE_MOTION && e->motion.which != SDL_TOUCH_MOUSEID) {
+        double k = UIT_MD_DEG_PER_COUNT * uit_mouse_sens() * M_PI / 180;
+        uit_photo_look(e->motion.xrel * k, -e->motion.yrel * k * (uit_mouse_invert() ? -1 : 1));
+        if (ov.photo_pad && (fabsf(e->motion.xrel) + fabsf(e->motion.yrel) > 2)) ov.photo_pad = 0, ov.dirty = 1;
+    } else if (e->type == SDL_EVENT_MOUSE_WHEEL) uit_photo_wheel(e->wheel.y);
+    else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT) photo_shoot();
+    return 1;
+}
+int uit_overlay_photo(void) { return enabled && uit_photo_active(); }
+
 static int hk_dlss_run(void) { return dlss_upscaler() == UPSCALER_DLSS; }
 
 // ---------------------------------------------------------------- [UIT 0175] the Amiibo tab
@@ -773,10 +927,12 @@ void uit_overlay_init(SDL_Window *w, void (*fullscreen)(void), void (*mark)(void
     enabled = 1;
     kb_init();   // [UIT 0177]
     uit_shot_init();   // [UIT 0346] (the controller combo works with the menu off too)
+    // [UIT 0585] photo mode's key and buttons: photo_init, once ov is set up
     if (e && !strcmp(e, "0")) {
         menu_off = 1;
         uit_ov_init(&ov, &kHooks, 0, 1000);
         ov.shot_combo = uit_shot_pad();
+        photo_init();
         fprintf(stderr, "[overlay] off (TOTK_OVERLAY=0): only the game's keyboard dialog\n");
         return;
     }
@@ -819,6 +975,8 @@ void uit_overlay_init(SDL_Window *w, void (*fullscreen)(void), void (*mark)(void
     uit_ov_init(&ov, &kHooks, combo, hold);
     uit_ov_set_padspec(&ov, padspec, combo, combo2);   // [UIT 0455]
     ov.shot_combo = uit_shot_pad();   // [UIT 0346]
+    photo_init();   // [UIT 0585]
+    if (photo_key && photo_key == hotkey) fprintf(stderr, "[photo] its key is the overlay key too (%s): it opens the overlay\n", hotkey_name);
     if (uit_shot_key() && uit_shot_key() == (int)hotkey)
         fprintf(stderr, "[overlay] the screenshot key is the overlay key too (%s): it opens the overlay\n", hotkey_name);
     // [UIT 0270] Game > Controller > Confirm button (menus): game = the right face button confirms in the overlay too
@@ -866,6 +1024,11 @@ static void capture_key(const SDL_KeyboardEvent *k) {
 int uit_overlay_key(const SDL_KeyboardEvent *k) {
     if (!enabled) return 0;
     if (ov.kb.active) return kb_key(k);   // [UIT 0177]
+    if (uit_photo_active()) return photo_keydown(k);   // [UIT 0585]
+    if (photo_key && k->scancode == photo_key && !ov.open && (menu_off || photo_key != hotkey)) {
+        if (k->down && !k->repeat) photo_toggle("key");
+        return 1;
+    }
     if (menu_off) return 0;
     if (k->scancode == hotkey) {   // also while capturing: closing ends the capture with nothing changed
         if (k->down && !k->repeat) set_open(!ov.open);
@@ -905,6 +1068,7 @@ int uit_overlay_key(const SDL_KeyboardEvent *k) {
 }
 
 int uit_overlay_mouse(const SDL_Event *e) {
+    if (enabled && uit_photo_active() && !ov.kb.active) return photo_mouse(e);   // [UIT 0585]
     if (!enabled || (!ov.open && !ov.kb.active)) return 0;
     float d = SDL_GetWindowPixelDensity(win);
     if (d <= 0) d = 1;
@@ -938,6 +1102,7 @@ int uit_overlay_mouse(const SDL_Event *e) {
 
 // [UIT 0346] the screenshot combo went down (uit_ov_pad / uit_ov_shot_pad)
 static void shot_fired(void) {
+    if (ov.photo_fire) { ov.photo_fire = 0; if (!uit_photo_active()) photo_toggle("controller"); }   // [UIT 0585]
     if (!ov.shot_fire) return;
     ov.shot_fire = 0;
     uit_shot_take("controller");
@@ -981,12 +1146,12 @@ static int xinput_guide(void) { return 0; }
 #endif
 
 uint32_t uit_overlay_pad(SDL_Gamepad *pad) {
-    if (!enabled || (menu_off && !ov.kb.active && !ov.shot_combo)) return 0;
+    if (!enabled || (menu_off && !ov.kb.active && !ov.shot_combo && !ov.photo_combo && !uit_photo_active())) return 0;
     uint32_t phys = 0, nav = 0;
     if (pad) {
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 30; b++)
             if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b)) phys |= 1u << b;
-        if (!(phys & 1u << SDL_GAMEPAD_BUTTON_GUIDE) && (ov.pcap || ((ov.combo | ov.combo2 | ov.sv[0] | ov.sv[1] | ov.shot_combo) & 1u << SDL_GAMEPAD_BUTTON_GUIDE))) {
+        if (!(phys & 1u << SDL_GAMEPAD_BUTTON_GUIDE) && (ov.pcap || ((ov.combo | ov.combo2 | ov.sv[0] | ov.sv[1] | ov.shot_combo | ov.photo_combo) & 1u << SDL_GAMEPAD_BUTTON_GUIDE))) {
             SDL_GamepadType ty = SDL_GetGamepadType(pad);   // [UIT 0455]
             if ((ty == SDL_GAMEPAD_TYPE_XBOX360 || ty == SDL_GAMEPAD_TYPE_XBOXONE) && xinput_guide()) phys |= 1u << SDL_GAMEPAD_BUTTON_GUIDE;
         }
@@ -1011,9 +1176,23 @@ uint32_t uit_overlay_pad(SDL_Gamepad *pad) {
         }
     }
     last_phys = phys;
+    if (pad && !ov.pad_present) switch (SDL_GetGamepadType(pad)) {   // [UIT 0585] whose buttons photo mode shows
+        case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: ov.pad_family = UIT_PADFAM_PS; break;
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: ov.pad_family = UIT_PADFAM_NINTENDO; break;
+        case SDL_GAMEPAD_TYPE_XBOX360: case SDL_GAMEPAD_TYPE_XBOXONE: ov.pad_family = UIT_PADFAM_XBOX; break;
+        default: break;
+        }
+    if (uit_photo_active() && !ov.kb.active) {   // [UIT 0585] the controller is the camera's
+        if (ov.shot_combo) uit_ov_shot_pad(&ov, phys);
+        if (ov.shot_fire) shot_fired();
+        ov.photo_prev = phys, ov.photo_down = ov.photo_combo && (phys & ov.photo_combo) == ov.photo_combo, ov.photo_fire = 0;
+        photo_pad(pad, phys);
+        return 0xFFFFFFFFu;
+    }
     if (menu_off && !ov.kb.active) {   // [UIT 0346] only the screenshot combo
         ov.suppress &= phys;
         uint32_t m = uit_ov_shot_pad(&ov, phys);
+        m |= uit_ov_photo_pad(&ov, phys);   // [UIT 0585]
         shot_fired();
         return m;
     }
@@ -1041,8 +1220,8 @@ uint32_t uit_overlay_pad(SDL_Gamepad *pad) {
 }
 
 int uit_overlay_open(void) { return enabled && (ov.open || ov.kb.active); }
-int uit_overlay_busy(void) { return enabled && (ov.open || ov.kb.active || ov.cstate == OVC_HOLD); }
-int uit_overlay_wait_ms(int idle_ms) { return uit_overlay_busy() ? 16 : idle_ms; }
+int uit_overlay_busy(void) { return enabled && (uit_photo_active() || ov.open || ov.kb.active || ov.cstate == OVC_HOLD); }
+int uit_overlay_wait_ms(int idle_ms) { return enabled && uit_photo_active() ? 6 : uit_overlay_busy() ? 16 : idle_ms; }
 
 // ---------------------------------------------------------------- drawing
 /* [UIT 0486] Under the FPS counter, as totk-pc-recomp's overlay: the milliseconds per frame the game was held up by a
@@ -1108,13 +1287,15 @@ void uit_overlay_frame(void) {
     uit_bench_poll(now);   // [UIT 0302] (Shift+F8 works with the menu off too: the result is in the log)
     uit_shot_poll(now);    // [UIT 0346] the same
     if (!enabled) return;
+    photo_tick();   // [UIT 0585]
     // [UIT 0177] the keyboard dialog: a request from the game's thread, an answer once it is done
     if (atomic_load_explicit(&kb_posted, memory_order_relaxed)) kb_take(now);
     if (ov.kb.active && ov.kb.done) kb_answer(ov.kb.ok);
-    if (menu_off && !ov.kb.active) { if (kb_drawn) hide(); return; }
+    if (menu_off && !ov.kb.active && !uit_photo_active() && now >= photo_msg_until) { if (kb_drawn || atomic_load_explicit(&g_uit_ov_visible, memory_order_relaxed)) hide(); return; }
     ov.bench_on = uit_bench_running();
     const char *bench2 = NULL, *bench = uit_bench_text(now, &bench2);
     if (!bench) bench = uit_shot_text(now, &bench2);   // [UIT 0346] the screenshot's toast, in the same box
+    if (!bench && now < photo_msg_until) bench = photo_msg;   // [UIT 0585]
     graph_update(now);
     if (am_have_last) runtime_nfp_tick();   // [UIT 0175] the reader's timers (removal, the wait running out) once used
     am_pick_poll();
@@ -1136,7 +1317,7 @@ void uit_overlay_frame(void) {
         seen_trial = ov.trial;
     }
     if (ov.show_fps) fps_update(now);
-    if (!ov.open && !ov.kb.active && !ov.show_fps && !ov.show_graph && !bench && uit_ov_combo_progress(&ov, now) <= 0) {
+    if (!ov.open && !ov.kb.active && !ov.show_fps && !ov.show_graph && !bench && ov.photo != 1 && uit_ov_combo_progress(&ov, now) <= 0) {
         hide();
         return;
     }
@@ -1192,6 +1373,7 @@ void uit_overlay_frame(void) {
 
 void uit_overlay_shutdown(void) {
     if (!enabled) return;
+    uit_photo_leave();   // [UIT 0585]
     kb_abort();   // [UIT 0177]
     if (!menu_off) uit_ov_flush(&ov, SDL_GetTicks());
     atomic_store(&g_uit_ov_visible, 0);

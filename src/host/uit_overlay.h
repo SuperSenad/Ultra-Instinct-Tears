@@ -48,6 +48,7 @@ enum {
     OV_PROF, OV_PROF_SAVE, OV_PROF_LOAD,   // [UIT 0493] settings profiles: three saved sets of the live settings
     OV_MARK, OV_CAPTURE, OV_BENCHLEN, OV_BENCH,
     OV_SHOT, OV_SHOTKEY, OV_SHOTPAD,   // [UIT 0346] screenshots
+    OV_PHOTO, OV_PHOTOKEY, OV_PHOTOPAD,   // [UIT 0585] photo mode
     OV_KEYS,
     OV_RESTART, OV_QUIT,   // [UIT 0292] the Game tab's last rows ([UIT 0386]; each asks first)
     OV_COUNT
@@ -207,6 +208,9 @@ typedef struct {
     uint32_t shot_combo;
     int shot_down, shot_fire;
     uint32_t shot_prev;               // the buttons at the last call
+    // [UIT 0585] photo mode: its combo works like the screenshot's; photo: 0 off, 1 on with its buttons shown, 2 without
+    uint32_t photo_combo, photo_prev;
+    int photo_down, photo_fire, photo, photo_pad;   // photo_pad: a controller was used last (which buttons are shown)
     // [UIT 0174] the Controls tab: sel[UIT_OV_TAB_CONTROLS] is the row, bcol the column (UIT_BIND_PAD / UIT_BIND_KEY)
     UitBinds binds;                   // what the game uses now (uit_ov_set_binds; changes go out through binds_set)
     int have_binds;                   // 0: no bindings given (the tab says so and changes nothing)
@@ -256,6 +260,7 @@ uint32_t uit_ov_pad(UitOv *o, uint32_t phys, uint32_t nav, uint64_t now_ms);
 // [UIT 0346] only the screenshot combo (uit_ov_pad does this too): for the glue when the overlay is turned off.
 // Returns the buttons the game must not see.
 uint32_t uit_ov_shot_pad(UitOv *o, uint32_t phys);
+uint32_t uit_ov_photo_pad(UitOv *o, uint32_t phys);   // [UIT 0585] the same for photo mode's combo
 // [UIT 0271] a second combo (0 = none): either one held alone for hold_ms opens / closes the overlay
 void uit_ov_set_combo2(UitOv *o, uint32_t combo2);
 // [UIT 0455] The overlay's controller buttons as started: spec is what the cfg said ("" / "-": the default), c1 / c2 the

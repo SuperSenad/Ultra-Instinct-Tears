@@ -13,6 +13,7 @@ int uit_md_available(void);              // the lift has the camera hooks (main_
 int uit_md_direct(void);                 // direct chosen and available
 // The pointer may be shown: the game's camera has been stopped (a menu, the map, a pause, loading) for a moment
 int uit_md_menu(uint64_t now_ns);
+int uit_md_blocked(void);                // [UIT 0585] a menu or a scene has the camera now
 
 // The controller read (overrides_input.c): whether the right stick takes the mouse this frame (the stick style, an
 // older lift, or a camera the hooks do not reach), the counts for it, the buttons held and whether a wheel or strip

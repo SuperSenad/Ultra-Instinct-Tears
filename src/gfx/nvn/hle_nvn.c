@@ -3633,6 +3633,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         else if (++cp_n >= 300) { double vkb_gpu_ms_recent(void); uit_cp_report(o->presents, cp_n, now - cp_t0, vkb_gpu_ms_recent()); cp_t0 = now; cp_n = 0; }
     }
     if (runtime_frame_step_update) runtime_frame_step_update(now_ns());
+    { extern void uit_photo_present(uint64_t) __attribute__((weak_import)); if (uit_photo_present) uit_photo_present(now_ns()); }   // [UIT 0585]
     if (movie_host_tick) movie_host_tick();
     game_work_tick(o->presents);
     static uint64_t prev_in, prev_out, prev_pass, prev_draw;

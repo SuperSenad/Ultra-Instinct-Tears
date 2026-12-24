@@ -1510,6 +1510,16 @@ static void test_preview(const char *fontdir, const char *outdir) {
         raster(img, W, H, &a, q, n);
         write_ppm((mini::string(outdir) + "/overlay_" + names[t] + ".ppm").c_str(), img, W, H);
     }
+    for (int k = 0; k < 2; k++) {   // [UIT 0585] photo mode's buttons
+        for (int i = 0; i < W * H * 3; i++) img[i] = 0.45f;
+        UitOv o;
+        uit_ov_init(&o, &kHooks, L3 | R3, 1000);
+        o.photo = 1, o.photo_pad = k, o.pad_family = UIT_PADFAM_XBOX;
+        UitOvFrame f = {(float)W, (float)H, 10000, 59.9, "F1", "L3 + R3"};
+        int n = uit_ov_build(&o, &a, &f, q, 8192);
+        raster(img, W, H, &a, q, n);
+        write_ppm((mini::string(outdir) + (k ? "/photo_pad.ppm" : "/photo_keys.ppm")).c_str(), img, W, H);
+    }
     free(img);
     uit_ov_atlas_free(&a);
     printf("previews: %s/overlay_*.ppm\n", outdir);
@@ -1820,6 +1830,46 @@ static void test_shot_combo(void) {
     printf("screenshot combo: once per press, the completing button hidden, not while open, single button\n");
 }
 
+
+// [UIT 0585] photo mode: its combo as the screenshot's, its buttons drawn (never wider than the window, hidden with photo = 2)
+static void test_photo_overlay(const char *fontdir) {
+    const uint32_t UP = 1u << 11, L = 1u << 7;
+    UitOv o;
+    uit_ov_init(&o, &kHooks, L3 | R3, 1000);
+    o.photo_combo = L | UP, o.shot_combo = 1u << 30 | 1u << 4;
+    uint64_t t = 1000;
+    uint32_t m = uit_ov_pad(&o, L, 0, t += 16);
+    CHECK(!o.photo_fire && !(m & L));
+    m = uit_ov_pad(&o, L | UP, 0, t += 16);
+    CHECK(o.photo_fire && !o.shot_fire && (m & UP));
+    o.photo_fire = 0;
+    m = uit_ov_pad(&o, L | UP, 0, t += 16);
+    CHECK(!o.photo_fire && (m & UP));
+    uit_ov_pad(&o, 0, 0, t += 16);
+    uit_ov_set_open(&o, 1, 0);
+    uit_ov_pad(&o, L | UP, 0, t += 16);
+    CHECK(!o.photo_fire);                     // the menu is open: its own row opens it
+    uit_ov_set_open(&o, 0, 0);
+    mini::string r = read_file((mini::string(fontdir) + "/Inter-Regular.ttf").c_str()), b = read_file((mini::string(fontdir) + "/Inter-SemiBold.ttf").c_str());
+    static UitOvQuad q[4096];
+    for (int w : {640, 1280, 1920, 3840}) {
+        UitOvAtlas a;
+        CHECK(uit_ov_atlas_build(&a, (const unsigned char *)r.data(), (const unsigned char *)b.data(), uit_ov_scale((float)w, w * 0.5625f)));
+        UitOvFrame f = {(float)w, w * 0.5625f, 90000, 59.9, "F1", "L3 + R3"};
+        for (int k = 0; k < 2; k++) {
+            o.photo = 0, o.photo_pad = k;
+            int none = uit_ov_build(&o, &a, &f, q, 4096);
+            o.photo = 2;
+            CHECK(uit_ov_build(&o, &a, &f, q, 4096) == none);
+            o.photo = 1;
+            int n = uit_ov_build(&o, &a, &f, q, 4096);
+            CHECK(n > none + 10);
+            for (int i = none; i < n; i++) CHECK(q[i].x0 >= 0 && q[i].x1 <= f.w && q[i].y1 <= f.h);
+        }
+        uit_ov_atlas_free(&a);
+    }
+    printf("photo mode: its combo, and its buttons at four window sizes\n");
+}
 
 // [UIT 0455] the buttons that open the overlay, changed from the overlay: the list, a trial before it sticks, the old
 // buttons working until then, "Choose the buttons yourself", saving, and no way to lose the overlay
@@ -2224,6 +2274,7 @@ int main(int argc, char **argv) {
     test_draw(argv[2]);
     test_amiibo_tab(argv[2]);
     test_kb(argv[2]);
+    test_photo_overlay(argv[2]);
     if (argc > 3) test_preview(argv[2], argv[3]);
     test_quit(argv[2], argc > 3 ? argv[3] : NULL);
     test_shot_combo();

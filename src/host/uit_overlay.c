@@ -23,6 +23,11 @@
 #define SHOT_PAD_CHOICES                                                                                                 \
     "-:None|lefttrigger+back:ZL + Minus|righttrigger+back:ZR + Minus|leftshoulder+back:L + Minus|back+start:Minus + Plus|" \
     "leftstick+rightstick:L3 + R3 (both stick clicks)|guide:Guide / PS / Home button|touchpad:Touchpad press (PlayStation)"
+// [UIT 0585] photo mode's: pairs the game does nothing special with
+#define PHOTO_PAD_CHOICES                                                                                                \
+    "-:None|leftstick+dpup:L3 + D-pad up|leftstick+dpdown:L3 + D-pad down|rightstick+dpup:R3 + D-pad up|rightstick+dpdown:R3 + D-pad down|" \
+    "lefttrigger+back:ZL + Minus|righttrigger+back:ZR + Minus|leftshoulder+back:L + Minus|back+start:Minus + Plus|"      \
+    "leftstick+rightstick:L3 + R3 (both stick clicks)|guide:Guide / PS / Home button|touchpad:Touchpad press (PlayStation)"
 // [UIT 0455] the launcher's Overlay controller combo choices (values as in settings.ini; the labels are shorter)
 #define OPEN_PAD_CHOICES                                                                                                 \
     "-:L3 + R3 (both stick clicks)|guide:Guide / PS / Home button|leftstick+rightstick,guide:L3 + R3 or Guide button|" \
@@ -200,6 +205,16 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "Buttons that save a screenshot together; the game does not see the last one pressed.",
      "TOTK_SCREENSHOT_PAD", "-", B(NULL, NULL), SHOT_PAD_CHOICES, 0, 0, 0, NULL, NULL, NULL,
      "Game > Screenshots > Screenshot controller combo"},
+    // [UIT 0585] photo mode (uit_photo.c)
+    {OV_PHOTO, UIT_OV_TAB_OVERLAY, UIT_OVS_ACTION, "Photo mode", "Freezes the game and lets you fly the camera around.",
+     NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
+    {OV_PHOTOKEY, UIT_OV_TAB_OVERLAY, UIT_OVS_CHOICE, "Photo mode key", "The key that opens and closes photo mode.",
+     "TOTK_PHOTO_KEY", "-", B(NULL, NULL),
+     "-:F2|F1:F1|F3:F3|F4:F4|F5:F5|F6:F6|F12:F12|Insert:Insert|Home:Home|End:End|PageUp:Page Up|PageDown:Page Down|Pause:Pause|0:None",
+     0, 0, 0, NULL, NULL, NULL, "Game > Photo mode > Photo mode key"},
+    {OV_PHOTOPAD, UIT_OV_TAB_OVERLAY, UIT_OVS_CHOICE, "Photo mode buttons", "Press them together to open or close photo mode.",
+     "TOTK_PHOTO_PAD", "-", B(NULL, NULL), PHOTO_PAD_CHOICES, 0, 0, 0, NULL, NULL, NULL,
+     "Game > Photo mode > Photo mode buttons"},
     {OV_KEYS, UIT_OV_TAB_OVERLAY, UIT_OVS_INFO, "Keys", NULL,
      NULL, NULL, B(NULL, NULL), NULL, 0, 0, 0, NULL, NULL, NULL, NULL},
     // [UIT 0292] both ask first (Cancel focused), then end the game the way closing its window does; [UIT 0386] the Game
@@ -232,6 +247,7 @@ const UitOvPlace kUitOvOrder[OV_COUNT] = {
     {OV_RESTART, "Game"}, {OV_QUIT, "Game"},
     {OV_CHEAT_DUR, "Cheats"}, {OV_CHEAT_STAMINA, "Cheats"}, {OV_CHEAT_ARROWS, "Cheats"}, {OV_CHEAT_AMIIBO, "Cheats"},
     {OV_OPENPAD, "This menu"}, {OV_OPENPAD_PICK, "This menu"}, {OV_SAVE, "This menu"},
+    {OV_PHOTO, "Photo mode"}, {OV_PHOTOKEY, "Photo mode"}, {OV_PHOTOPAD, "Photo mode"},
     {OV_SHOWFPS, "While you play"}, {OV_FTGRAPH, "While you play"},
     {OV_PROF, "Settings profiles"}, {OV_PROF_SAVE, "Settings profiles"}, {OV_PROF_LOAD, "Settings profiles"},
     {OV_SHOT, "Screenshots"}, {OV_SHOTKEY, "Screenshots"}, {OV_SHOTPAD, "Screenshots"},
@@ -741,7 +757,7 @@ int uit_ov_tick(UitOv *o, uint64_t now) {
 
 static void changed(UitOv *o, int id) {
     o->dirty = 1;
-    if (id == OV_SAVE || id == OV_MARK || id == OV_CAPTURE || id == OV_BENCH || id == OV_SHOT || id == OV_KEYS || id == OV_DLSS ||
+    if (id == OV_SAVE || id == OV_MARK || id == OV_CAPTURE || id == OV_BENCH || id == OV_SHOT || id == OV_PHOTO || id == OV_KEYS || id == OV_DLSS ||
         id == OV_RESTART || id == OV_QUIT || id == OV_OPENPAD_PICK || id == OV_PROF || id == OV_PROF_SAVE || id == OV_PROF_LOAD) {
         if (id == OV_DLSS) status(o, 0, "DLSS on / off lasts for this session (the launcher picks the upscaler)%s", NULL);
         return;
@@ -1152,7 +1168,8 @@ static void step(UitOv *o, int id, int dir, int fast) {
         }
         if (dir == 0 && o->h && o->h->action) {
             o->h->action(id);
-            if (id == OV_SHOT) status(o, 0, "%s", "Screenshot: the next frame, without this menu, goes to Pictures\\Ultra Instinct Tears");
+            if (id == OV_PHOTO) { }   // the menu closed, or the note says why not
+            else if (id == OV_SHOT) status(o, 0, "%s", "Screenshot: the next frame, without this menu, goes to Pictures\\Ultra Instinct Tears");
             else if (id == OV_CAPTURE) status(o, 0, "%s: the next frame goes to diag\\frame-capture-*.txt (the log names it)", s->name);
             else if (id == OV_BENCH)   // the glue has started / stopped it (bench_on)
                 status(o, 0, "%s", o->bench_on ? "Benchmark running: close the overlay and play (Shift+F8 stops it)"
@@ -1920,12 +1937,27 @@ uint32_t uit_ov_shot_pad(UitOv *o, uint32_t phys) {
     return o->suppress;
 }
 
+uint32_t uit_ov_photo_pad(UitOv *o, uint32_t phys) {
+    uint32_t c = o->photo_combo, prev = o->photo_prev;
+    o->photo_prev = phys;
+    if (!c) return o->suppress;
+    int full = (phys & c) == c;
+    if (full && !o->photo_down && !o->open && !o->kb.active && !o->cap) {
+        o->photo_fire = 1;
+        uint32_t fresh = phys & ~prev & c;
+        o->suppress |= fresh ? fresh : c;
+    }
+    o->photo_down = full;
+    return o->suppress;
+}
+
 uint32_t uit_ov_pad(UitOv *o, uint32_t phys, uint32_t nav, uint64_t now) {
     o->now = now;
     trial_check(o, now);   // [UIT 0455]
     o->phys_now = phys;
     o->suppress &= phys;   // a hidden button shows again once it has been let go
     if (o->shot_combo) uit_ov_shot_pad(o, phys);
+    if (o->photo_combo) uit_ov_photo_pad(o, phys);   // [UIT 0585]
     if (o->kb.active) return kb_pad(o, nav, now);   // [UIT 0177] the keyboard dialog: no combo, the game sees nothing
     // [UIT 0455] during a trial the saved buttons keep working beside the new ones
     uint32_t cl[4] = {o->combo, o->combo2, o->trial ? o->sv[0] : 0, o->trial ? o->sv[1] : 0};
@@ -2239,7 +2271,7 @@ static void control(UitOv *o, Dl *d, int id, float x0, float x1, float cy, int o
         if (on_row) rect(d, x, y, x + w, y + h, C_TEAL_SOFT, 8 * sc);
         outline(d, x, y, x + w, y + h, on_row ? C_TEAL : P_LINE, 8 * sc, 1.5f * sc);
         text_c(d, UIT_OVF_SEMI, x + w * 0.5f, cy - bh * 0.5f, on_row ? C_TEXT : C_BODY,
-               id == OV_SHOT ? "Take" : id == OV_CAPTURE ? "Capture" : id == OV_BENCH ? (o->bench_on ? "Stop" : "Start") :
+               id == OV_PHOTO ? "Open" : id == OV_SHOT ? "Take" : id == OV_CAPTURE ? "Capture" : id == OV_BENCH ? (o->bench_on ? "Stop" : "Start") :
                id == OV_PROF_SAVE ? "Save" : id == OV_PROF_LOAD ? "Load" :
                id == OV_RESTART ? "Restart\xe2\x80\xa6" : id == OV_QUIT ? "Quit\xe2\x80\xa6" :
                id == OV_OPENPAD_PICK ? (o->pcap ? "Waiting\xe2\x80\xa6" : "Choose\xe2\x80\xa6") : "Mark", 0);
@@ -2646,6 +2678,51 @@ static void ask_draw(UitOv *o, Dl *d, float px0, float py0, float px1, float py1
     text(d, UIT_OVF_SMALL, x0 + pad, y, C_FAINT, hint, pw - 2 * pad);
 }
 
+// [UIT 0585] photo mode's buttons along the bottom: each as it looks on the controller in hand (or its key), and one word
+static float cap_draw(Dl *d, float x, float cy, const char *t, int draw) {
+    float s = d->s, h = 26 * s, w = uit_ov_text_width(d->a, UIT_OVF_SMALL, t) + 14 * s;
+    if (w < h) w = h;
+    if (draw) {
+        rect(d, x, cy - h * 0.5f, x + w, cy + h * 0.5f, P_RAISED, 6 * s);
+        outline(d, x, cy - h * 0.5f, x + w, cy + h * 0.5f, C_FAINT, 6 * s, 1);
+        text_c(d, UIT_OVF_SMALL, x + w * 0.5f, cy - text_h(d, UIT_OVF_SMALL) * 0.5f, C_TEXT, t, 0);
+    }
+    return w;
+}
+static void photo_strip(UitOv *o, Dl *d, const UitOvFrame *f) {
+    float s = d->s;
+    static const char *const kLB[4] = {"LB", "LB", "L1", "L"}, *const kRB[4] = {"RB", "RB", "R1", "R"},
+                      *const kLT[4] = {"LT", "LT", "L2", "ZL"}, *const kRT[4] = {"RT", "RT", "R2", "ZR"};
+    int fam = o->pad_family >= 0 && o->pad_family < 4 ? o->pad_family : 0;
+    struct { const char *a, *b, *word; } it[10];
+    int n = 0;
+#define IT(x, y, w) it[n].a = x, it[n].b = y, it[n++].word = w
+    if (o->photo_pad) {
+        IT("L", NULL, "Move"), IT("R", NULL, "Camera"), IT(kLT[fam], kRT[fam], "Down / up"), IT(kLB[fam], kRB[fam], "Tilt");
+        IT("\xe2\x86\x91", "\xe2\x86\x93", "Zoom"), IT("L3", NULL, "Faster"), IT(uit_ov_face_label(fam, o->confirm_game ? 1 : 0), NULL, "Photo");
+        IT(uit_ov_face_label(fam, 2), NULL, "Reset"), IT(uit_ov_face_label(fam, 3), NULL, "Hide"), IT(uit_ov_face_label(fam, o->confirm_game ? 0 : 1), NULL, "Exit");
+    } else {
+        IT("W A S D", NULL, "Move"), IT("Mouse", NULL, "Camera"), IT("Ctrl", "Space", "Down / up"), IT("Q", "E", "Tilt"), IT("Wheel", NULL, "Zoom");
+        IT("Shift", NULL, "Faster"), IT("Enter", NULL, "Photo"), IT("R", NULL, "Reset"), IT("H", NULL, "Hide"), IT("Esc", NULL, "Exit");
+    }
+#undef IT
+    for (;;) {   // a narrow window: the last but the exit go first
+        float w = 0;
+        for (int i = 0; i < n; i++)
+            w += cap_draw(d, 0, 0, it[i].a, 0) + (it[i].b ? 4 * s + cap_draw(d, 0, 0, it[i].b, 0) : 0) + 7 * s + uit_ov_text_width(d->a, UIT_OVF_SMALL, it[i].word) + (i + 1 < n ? 20 * s : 0);
+        if (w + 60 * s > f->w && n > 3) { it[n - 2] = it[n - 1]; n--; continue; }
+        float x = (f->w - w) * 0.5f, cy = f->h - 46 * s;
+        rect(d, x - 18 * s, cy - 24 * s, x + w + 18 * s, cy + 24 * s, C_SCRIM, 24 * s);
+        for (int i = 0; i < n; i++) {
+            x += cap_draw(d, x, cy, it[i].a, 1);
+            if (it[i].b) x += 4 * s, x += cap_draw(d, x, cy, it[i].b, 1);
+            x += 7 * s;
+            x += text(d, UIT_OVF_SMALL, x, cy - text_h(d, UIT_OVF_SMALL) * 0.5f, C_BODY, it[i].word, 0) + 20 * s;
+        }
+        return;
+    }
+}
+
 int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *q, int cap) {
     o->now = f->now_ms;
     o->dirty = 0;
@@ -2656,7 +2733,11 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     o->fh = f->h;
     o->s = s;
     if (o->kb.active) { kb_draw(o, d, f); return d->n; }   // [UIT 0177] only the dialog
-    if (!o->open) { hud(o, d, f); return d->n; }
+    if (!o->open) {
+        hud(o, d, f);
+        if (o->photo == 1) photo_strip(o, d, f);   // [UIT 0585]
+        return d->n;
+    }
     rows_for_tab(o);
     // the panel: as tall as the longest tab, so switching tabs does not move it
     int most = 0;

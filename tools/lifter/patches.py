@@ -482,6 +482,37 @@ def _mouse(gen, addr):
 MOUSE = [(MAIN + off, _mouse) for off, _, _ in _MOUSE_HOOKS] + [(MAIN + off, _mouse) for off, _ in _MOUSE_LOADS]
 
 
+# ---------------------------------------------------------------- photo mode's camera (src/host/uit_photo.c)
+# [UIT 0585] main+0x628460 makes the matrix the picture is drawn with from a camera's place, target and up. At main+0x6287a4
+# (fcvt s17, d1) all three are in registers (d1 d2 d0, d3 d4 d5, s7 s16 s6) and every path has joined: uit_photo_camera(c)
+# runs before it and, in photo mode only, puts its own there. The other words are the first ones of the functions photo mode
+# calls (a pause asked for by name / given back) and of the code that shows where the list of screens is; they are only
+# checked. Any other word: nothing is hooked (main_photo_patch = 0, and the setting says so).
+_PHOTO_SITE = (0x6287a4, 0x1e624031)
+_PHOTO_CHECKS = ((0x9a8a7c, 0xb00189a8), (0x9a8a84, 0xf941c500), (0x10a9184, 0x900151a8), (0x10a918c, 0xf941c500),
+                 (0xebc198, 0x90015528), (0xebc1a0, 0xf940ad08), (0xebc1c0, 0xf9401680), (0xebc1d0, 0xb9400a88), (0xebc1f0, 0x3905c109))
+_photo_state = []
+
+
+def photo_ok(gen):
+    if not _photo_state:
+        bad = [off for off, w in (_PHOTO_SITE,) + _PHOTO_CHECKS if not gen.lo <= MAIN + off < gen.hi or gen.word(MAIN + off) != w]
+        _photo_state.append(not bad)
+        if bad:
+            print(f'WARNING: optional patch photo at {MAIN + bad[0]:#x}: not the 1.4.3 word: skipped (no photo mode)',
+                  file=sys.stderr, flush=True)
+    return _photo_state[0]
+
+
+def _photo(gen, addr):
+    APPLIED.add(addr)
+    orig = _orig(gen, addr)
+    return f'{{ extern void uit_photo_camera(struct Cpu *); uit_photo_camera(c); }} {orig}' if photo_ok(gen) else orig
+
+
+PHOTO = [(MAIN + _PHOTO_SITE[0], _photo)]
+
+
 # ---------------------------------------------------------------- cheats (src/host/cheats.c, overlay / launcher Cheats)
 # [UIT 0175] Instruction words from the TotK 1.4.3 (build ID 277178B7DBA1B6D4) entries of TKMM's Cheats.json (MIT,
 # credits @Arch9SK7 / MyNXCheats); only the addresses and words are taken. Each site checks the shipped word; any
@@ -574,6 +605,7 @@ def table_flags(lo, hi):
     fov = int(bool(_fov_state and _fov_state[0] and all(a in APPLIED for a, _ in FOV)))   # [UIT 0482]
     cj = int(bool(_camjit_state and _camjit_state[0] and all(a in APPLIED for a, _ in CAMJIT)))   # [UIT 0491]
     md = int(bool(_mouse_state and _mouse_state[0] and all(a in APPLIED for a, _ in MOUSE)))   # [UIT 0510]
+    ph = int(bool(_photo_state and _photo_state[0] and PHOTO[0][0] in APPLIED))   # [UIT 0585]
     import scan   # [UIT 0070] the sites tools/lifter/scan.py found in this main (0 = not found: unavailable)
     dur = int(bool(_dur_state and _dur_state[0] and all(MAIN + o in APPLIED for o, _ in _DUR_WORDS)))
     ami = int(bool(_amiibo_state and _amiibo_state[0] and MAIN + 0x1f87e08 in APPLIED))
@@ -590,6 +622,7 @@ def table_flags(lo, hi):
             f'const int main_fov_patch = {fov};\n'
             f'const int main_camjit_patch = {cj};\n'
             f'const int main_mouse_direct_patch = {md};\n'   # [UIT 0510]
+            f'const int main_photo_patch = {ph};\n'   # [UIT 0585]
             f'const int main_cheat_durability_patch = {dur};\n'   # [UIT 0175]
             f'const int main_cheat_amiibo_patch = {ami};\n'
             f'const int main_cheat_stamina_patch = {sta};\n'   # [UIT 0344]
@@ -605,7 +638,8 @@ PATCHES = {
     **dict(FOV),
     **dict(CAMJIT),
     **dict(MOUSE),
+    **dict(PHOTO),
     **dict(CHEATS),
 }
-OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + FOV + CAMJIT + MOUSE + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
-assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(FOV) + len(CAMJIT) + len(MOUSE) + len(CHEATS), 'a patch site is listed twice'
+OPTIONAL = {a for a, _ in OUTPUT_RES + ASPECT + FOV + CAMJIT + MOUSE + PHOTO + CHEATS}   # gen.py: not emitted -> a warning, not a stopped lift
+assert len(PATCHES) == 1 + len(FRAME_RATE) + len(RENDER_RES) + len(OUTPUT_RES) + len(ASPECT) + len(FOV) + len(CAMJIT) + len(MOUSE) + len(PHOTO) + len(CHEATS), 'a patch site is listed twice'

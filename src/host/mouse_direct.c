@@ -149,6 +149,8 @@ int uit_md_menu(uint64_t now) {
     return atomic_load_explicit(&blocked, memory_order_relaxed) && since && now > since && now - since >= MENU_NS;
 }
 
+int uit_md_blocked(void) { return atomic_load_explicit(&blocked, memory_order_relaxed); }
+
 static void note(const char *what) {   // a few lines in the log as play reaches each path
     static atomic_int lines;
     if (atomic_fetch_add(&lines, 1) < 12) fprintf(stderr, "[totk] [UIT 0510] mouse: %s\n", what);

@@ -21,10 +21,16 @@ int uit_fov_parse(const char *e) {
 }
 static int patched(void) { return &main_fov_patch && main_fov_patch; }
 
+static volatile float photo_zoom = 1.0f;   /* [UIT 0585] */
 void uit_fov_set(int pct) {
     if (pct < UIT_FOV_MIN || pct > UIT_FOV_MAX) pct = 100;
-    totk_fov_factor = pct / 100.0f;
     fov_pct = pct;
+    totk_fov_factor = pct / 100.0f * photo_zoom;
+}
+void uit_fov_photo(float zoom) {
+    int pct = uit_fov_get();
+    photo_zoom = zoom > 0.05f && zoom < 4.0f ? zoom : 1.0f;
+    totk_fov_factor = pct / 100.0f * photo_zoom;
 }
 int uit_fov_get(void) {
     if (fov_pct < 0) {
@@ -39,4 +45,4 @@ int uit_fov_get(void) {
     return fov_pct;
 }
 int uit_fov_available(void) { return patched(); }
-int totk_fov_on(void) { return patched() && uit_fov_get() != 100; }
+int totk_fov_on(void) { return patched() && (uit_fov_get() != 100 || photo_zoom != 1.0f); }

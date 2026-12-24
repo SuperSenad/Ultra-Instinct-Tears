@@ -169,9 +169,10 @@ static void mouse_release_all(void) {
     for (int b = 1; b <= 5; b++) mouse_button(b, 0);
 }
 static void mouse_capture_sync(void) {   // captured while on and the overlay is closed (SDL lets go while unfocused)
-    int want = m_on && window && !uit_overlay_open();
+    int photo = uit_overlay_photo();   // [UIT 0585] the mouse is its camera's, also with the mouse camera off
+    int want = window && ((m_on && !uit_overlay_open()) || photo);
     // [UIT 0510] the game's menus: the pointer is free while the camera has stopped (buttons still reach the game)
-    int menu = want && m_menu_ptr && uit_md_menu(runtime_now_ns());
+    int menu = want && !photo && m_menu_ptr && uit_md_menu(runtime_now_ns());
     if (menu != m_menu_free) {
         m_menu_free = menu;
         if (menu) fprintf(stderr, "[totk] [UIT 0510] mouse: the game's camera stopped (a menu): the pointer is shown\n");
