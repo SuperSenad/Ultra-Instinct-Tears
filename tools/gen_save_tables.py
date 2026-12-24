@@ -6,6 +6,24 @@ import json, sys
 
 d = json.load(open(sys.argv[1], encoding='utf-8'))
 names = d['names']
+# [UIT 0581] items the editor's table has no name for, as the game calls them
+names.update({
+    'Obj_SubstituteCloth_57': 'Sage of Wind Fabric',
+    'Obj_SubstituteCloth_58': 'Sage of Lightning Fabric',
+    'Obj_SubstituteCloth_59': 'Sage of Water Fabric',
+    'Obj_SubstituteCloth_60': 'Sage of Fire Fabric',
+    'Obj_SubstituteCloth_61': 'Sage of Spirit Fabric',
+    'Item_StableHostelAccommodationCoupon_A': 'Sleepover Ticket',
+    'Obj_TreasureMap_00': 'Old Map',
+    'Obj_PictureBook': 'Hyrule Compendium',
+    'Obj_SheikSensor': 'Sensor',
+    'Obj_SheikSensorLv2': 'Sensor +',
+    'Obj_WarpDLC': 'Travel Medallion',
+    'Obj_AutoBuilderDraft_00': 'Schema Stone',
+    'Obj_AutoBuilderDraftAssassin_00': 'Yiga Schematic',
+    'MinusRupee_00': 'Poe',
+    'Obj_AmiiboItem': 'amiibo',
+})
 
 
 def cs(s):
@@ -74,6 +92,7 @@ for k in ('defaultDur', 'fuseDur', 'pristine'):
             used.add(d[k][a])
 w('struct TName { const char *id, *name; };')
 w('static const TName kNames[] = {')
+used |= {'Item_StableHostelAccommodationCoupon_A', 'Obj_TreasureMap_00', 'Obj_AutoBuilderDraft_00', 'Obj_AutoBuilderDraftAssassin_00'}   # in saves, in no list
 for i in sorted(used):
     w('    {%s, %s},' % (cs(i), cs(nm(i))))
 w('};')

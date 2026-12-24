@@ -21,6 +21,7 @@ import version  # noqa: E402
 
 SOURCES = ['launcher/main.cpp', 'launcher/model.cpp', 'launcher/notes.cpp', 'launcher/platform.cpp', 'launcher/save_backup.cpp', 'launcher/saveedit.cpp', 'launcher/single_instance.cpp', 'launcher/ui.cpp', 'launcher/modfs_cxx.cpp',
            'launcher/unzip.cpp', 'launcher/sha256.cpp', 'launcher/install_os.cpp',   # [UIT 0433] the installer
+           'launcher/gamepics.cpp', 'src/gfx/tex/astc.c',   # [UIT 0581] the game's item pictures (needs zstd, as the game does)
            'third_party/imgui/imgui.cpp', 'third_party/imgui/imgui_draw.cpp', 'third_party/imgui/imgui_tables.cpp',
            'third_party/imgui/imgui_widgets.cpp', 'third_party/imgui/backends/imgui_impl_sdl3.cpp',
            'third_party/imgui/backends/imgui_impl_sdlrenderer3.cpp']
@@ -32,12 +33,13 @@ EMBED = [('kSettingsIni', 'launcher/settings.ini'), ('kInterRegular', 'third_par
 CXXFLAGS = ['-std=c++17', '-O2', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics',
             '-DIMGUI_DISABLE_DEMO_WINDOWS', '-DIMGUI_DISABLE_DEBUG_TOOLS', '-Ithird_party/imgui', '-Ilauncher',
             '-Ibuild/launcher']
+CFLAGS = ['-x', 'c', '-std=gnu11', '-O2']   # the game's own C files
 NO_CXX_LIB = ['-nostdlib++']
 # the static SDL3 also needs iconv; its CM_* (device) calls resolve from libsetupapi.a (the builder package has no
 # libcfgmgr32.a, and MinGW's setupapi import library carries them too). The GUI subsystem is a linker flag, not
 # -mwindows: clang's -mwindows also adds -lcomdlg32, which the builder package does not have either.
 WIN_LIBS = ['-static', '-Wl,--subsystem,windows', '-lSDL3', '-liconv', '-luser32', '-lgdi32', '-limm32', '-lole32', '-loleaut32',
-            '-lversion', '-luuid', '-ladvapi32', '-lsetupapi', '-lshell32', '-lwinmm', '-ldinput8', '-lbcrypt']
+            '-lversion', '-luuid', '-ladvapi32', '-lsetupapi', '-lshell32', '-lwinmm', '-ldinput8', '-lbcrypt', '-lzstd']
 
 
 def write_if_changed(path, data):
@@ -119,7 +121,7 @@ def main():
     print(f'Ultra Instinct Tears Launcher {v} ({a.target})', flush=True)
 
     deps = [ROOT / p for p in ('launcher/mini.h', 'launcher/model.h', 'launcher/notes.h', 'launcher/platform.h', 'launcher/ui.h', 'launcher/installer.inc',
-                               'launcher/unzip.h', 'launcher/saveedit.h', 'launcher/save_tables.inc', 'launcher/saves_ui.inc', 'launcher/sha256.h', 'launcher/install_os.h', 'launcher/newest.h', 'build/launcher/launcher_data.h',
+                               'launcher/unzip.h', 'launcher/saveedit.h', 'launcher/save_tables.inc', 'launcher/saves_ui.inc', 'launcher/gamepics.h', 'launcher/sha256.h', 'launcher/install_os.h', 'launcher/newest.h', 'build/launcher/launcher_data.h',
                                'build/launcher/version.h', 'third_party/imgui/imgui.h', 'third_party/imgui/imconfig.h',
                                'third_party/imgui/imgui_internal.h')]
     newest_dep = max(p.stat().st_mtime for p in deps)
@@ -133,7 +135,7 @@ def main():
         s = ROOT / src
         if fresh and obj.is_file() and obj.stat().st_mtime >= max(s.stat().st_mtime, newest_dep if src.startswith('launcher') else 0):
             return obj, 0, ''
-        p = subprocess.run(cxx + flags + ['-c', src, '-o', str(obj)], cwd=ROOT, env=env, capture_output=True, text=True,
+        p = subprocess.run(cxx + (CFLAGS if src.endswith('.c') else flags) + ['-c', src, '-o', str(obj)], cwd=ROOT, env=env, capture_output=True, text=True,
                            stdin=subprocess.DEVNULL)
         return obj, p.returncode, p.stdout + p.stderr
 
@@ -177,7 +179,7 @@ def main():
     else:
         link = cxx + NO_CXX_LIB + ['-o', str(out)] + objs
         link += [str(pathlib.Path(a.sdl) / 'lib/libSDL3.a')] if a.sdl else ['-lSDL3']
-        link += ['-lpthread', '-lm', '-ldl']
+        link += ['-lzstd', '-lpthread', '-lm', '-ldl']
     r = subprocess.run(link, cwd=ROOT, env=env)
     if r.returncode:
         sys.exit('linking the launcher failed')

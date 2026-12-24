@@ -3,17 +3,26 @@
     // opened; nothing is written until "Save changes", which first copies the save to backups\save-editor and checks that
     // the file on disk is still the one that was opened. Refused while the game runs (this launcher's game, or any
     // UltraInstinctTears.exe). The file format work is in saveedit.cpp; this is only the page. Included inside struct App.
+    // [UIT 0581] An open save has a strip of sections (LT / RT), items are boxes with the game's own pictures (gamepics.cpp,
+    // read from the player's game files), dyes are swatches, and one button saves from every page (Menu, F5, Ctrl+S).
     struct SvRow {
-        enum K { Slot, Num, Choice, Toggle, Link, Action, Pick } k = Link;
+        enum K { Slot, Num, Choice, Toggle, Link, Action, Pick, Grid } k = Link;
         mini::string key, name, sub, value, detail;
         long long cur = 0;                  // Toggle: 0 / 1
         bool on = true, changed = false, accent = false, danger = false;
         mini::function<void(int, int)> step;   // direction, key repeat count (Num, Choice, Toggle)
         mini::function<void()> accept;
+        // [UIT 0581] a picture (and a small one: what is fused on it); Grid: a row of boxes, svcells[first .. first + count)
+        mini::string pic, pic2;
+        int first = 0, count = 0;
+        int swatch = -1;                    // a dye: which one of the list (0: not dyed)
+        bool plus = false;                  // the "add" box
     };
     enum SvPage { SP_Slots, SP_Main, SP_Cat, SP_Item, SP_Pick, SP_Backups };
     struct SvState {
         SvPage page = SP_Slots;
+        int sec = 0;                        // [UIT 0581] SP_Main: 0 player, 1 abilities, 2 this save
+        int col = 0, cols = 5;              // the box of a Grid row that has the focus, and how many fit in a row
         bool scanned = false, journal = false;
         mini::vector<save::SlotInfo> slots;
         int slot = -1;
@@ -34,7 +43,8 @@
         mini::string note;
         int note_kind = 0;                  // 0 none, 1 plain, 2 warning
     } sv;
-    mini::vector<SvRow> svrows;
+    mini::vector<SvRow> svrows, svcells;
+    GamePics pics;
 
     static constexpr const char *kGameExe = "UltraInstinctTears.exe";
 
@@ -61,9 +71,12 @@
         if (tab != TAB_SAVES) return kTabBlurb[tab];
         switch (sv.page) {
         case SP_Slots: return "Change rupees, hearts, stamina, abilities and items in your saves. Close the game first. A backup is made before anything is written.";
-        case SP_Main: return sv_slot_name() + (sv_slot() && !sv_slot()->when.empty() ? " (" + sv_slot()->when + ")" : mini::string()) + ". Your changes are kept here until you choose Save changes.";
-        case SP_Cat: return sv_slot_name() + "  >  " + save::cat_title(sv.cat);
-        case SP_Item: return sv_slot_name() + "  >  " + save::cat_title(sv.cat) + "  >  " + sv_entry_title();
+        case SP_Main: return sv_slot() && !sv_slot()->when.empty() ? "Saved " + sv_slot()->when : mini::string("Nothing is written until you save.");
+        case SP_Cat: {
+            const save::Pouch &p = sv.pouch[sv.cat];
+            return mini::string(save::cat_title(sv.cat)) + (p.cap ? ": " + num(p.items.size()) + " of " + num(p.cap) + " places used" : mini::string());
+        }
+        case SP_Item: return mini::string(save::cat_title(sv.cat)) + "  >  " + sv_entry_title();
         case SP_Pick: return sv.pick == 2 ? "Pick what is fused. Type to search the list." : sv.pick == 3 ? "Pick an ingredient. Type to search the list." : "Type to search the list, then pick one.";
         case SP_Backups: return "Backups made by this editor before each save. Restoring one puts that save back (the current one is backed up first).";
         }
@@ -95,6 +108,153 @@
         svrows.push_back(mini::move(r));
         items.push_back({Item::Sv, (int)svrows.size() - 1, "", "sv", h});
     }
+    // [UIT 0581] boxes: sv_cell adds one, sv_cells_end puts them in rows. h: the height of a row, cols: 0 = as many as fit
+    void sv_cell(SvRow c) {
+        if (searching() && (c.plus || !sv_match(c.name + " " + c.sub + " " + c.value))) return;
+        svcells.push_back(mini::move(c));
+    }
+    void sv_cells_end(size_t from, float h, int cols = 0) {
+        if (!cols) cols = sv.cols;
+        for (size_t i = from; i < svcells.size(); i += cols) {
+            SvRow r;
+            r.k = SvRow::Grid, r.first = (int)i, r.count = (int)mini::min(svcells.size() - i, (size_t)cols);
+            svrows.push_back(mini::move(r));
+            items.push_back({Item::Sv, (int)svrows.size() - 1, "", "sv", h});
+        }
+    }
+    // the row with the focus, or the box of it that has the focus
+    SvRow *sv_row(int i) {
+        if (i < 0 || i >= (int)svrows.size()) return nullptr;
+        SvRow &r = svrows[i];
+        if (r.k != SvRow::Grid) return &r;
+        int c = r.first + mini::clamp(sv.col, 0, r.count - 1);
+        return c >= 0 && c < (int)svcells.size() ? &svcells[c] : nullptr;
+    }
+    // The name of an item's picture: the item's own, without the endings of copies that look the same.
+    static mini::string sv_pic(const char *id) {
+        mini::string p = id;
+        for (const char *e : {"_NoBurned", "_TemporaryOwnedByNpc", "_OwnedByNpc", "_Event"}) {
+            size_t n = strlen(e);
+            if (p.size() > n && !strcmp(p.c_str() + p.size() - n, e)) { p.resize(p.size() - n); break; }
+        }
+        return p;
+    }
+    // an armor piece in one of the dyes ("" / "None": as it comes)
+    static mini::string sv_dyed(const char *id, const char *dye) { return dye && *dye && strcmp(dye, "None") ? mini::string(id) + "_" + dye : mini::string(id); }
+    static const char *sv_dye_of(const save::Entry &e) {
+        save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
+        uint32_t h = (uint32_t)e.v[save::field_index(save::C_ARMOR, "dyeColor")].i;
+        for (int i = 0; i < ol.n; i++) if (save::hash(ol.o[i].value) == h) return ol.o[i].value;
+        return "None";
+    }
+    mini::string sv_entry_pic(save::Cat c, const save::Entry &e) const {
+        const char *id = e.v[0].s.c_str();
+        if (c == save::C_HORSE) return "";
+        if (!strcmp(id, "Obj_Battery_Get")) {   // the battery has one for each size
+            char b[40];
+            SDL_snprintf(b, sizeof b, "Obj_Battery_Get_Capacity%02d", mini::clamp((int)(sv.stats.battery / 1000), 3, 48));
+            return b;
+        }
+        return c == save::C_ARMOR && save::armor_dyeable(id) ? sv_dyed(id, sv_dye_of(e)) : sv_pic(id);
+    }
+
+    // ---- [UIT 0581] the sections of an open save
+    struct SvSec { const char *name; int main, cat; };
+    static const SvSec *sv_secs(int *n) {
+        static const SvSec t[] = {{"Player", 0, -1}, {"Abilities", 1, -1}, {"Weapons", -1, save::C_WEAPON}, {"Bows", -1, save::C_BOW}, {"Shields", -1, save::C_SHIELD},
+                                  {"Armor", -1, save::C_ARMOR}, {"Arrows", -1, save::C_ARROW}, {"Materials", -1, save::C_MATERIAL}, {"Food", -1, save::C_FOOD},
+                                  {"Devices", -1, save::C_DEVICE}, {"Key items", -1, save::C_KEY}, {"Horses", -1, save::C_HORSE}, {"This save", 2, -1}};
+        *n = (int)(sizeof t / sizeof *t);
+        return t;
+    }
+    bool sv_is_open() const { return tab == TAB_SAVES && sv.page != SP_Slots && sv.slot >= 0; }
+    int sv_sec() const {
+        int n;
+        const SvSec *t = sv_secs(&n);
+        for (int i = 0; i < n; i++)
+            if (sv.page == SP_Main ? t[i].main == sv.sec : sv.page == SP_Backups ? t[i].main == 2 : t[i].cat == (int)sv.cat) return i;
+        return 0;
+    }
+    void sv_go(int i, const mini::string &want = "") {
+        int n;
+        const SvSec *t = sv_secs(&n);
+        i = (i % n + n) % n;
+        if (t[i].main >= 0) { sv.sec = t[i].main; sv_page(SP_Main, want); }
+        else { sv.cat = (save::Cat)t[i].cat; sv_page(SP_Cat, want); }
+    }
+    void sv_save_now() {
+        if (!sv.dirty) { flash("Nothing to save yet"); return; }
+        sv_save();
+    }
+
+    // [UIT 0581] the pieces of one armor set share the number of their first level: Armor_001_Head, Armor_001_Upper ...
+    static mini::string sv_set(const char *id) {
+        const char *b = save::armor_base(id);
+        mini::string s = b && *b ? b : id;
+        size_t u = s.find('_');
+        size_t v = u == mini::string::npos ? u : s.find('_', u + 1);
+        return v == mini::string::npos ? s : s.substr(0, v);
+    }
+    int sv_set_count(const char *id) const {   // the pieces of this set in the list that can be dyed
+        int n = 0;
+        mini::string s = sv_set(id);
+        for (const save::Entry &e : sv.pouch[save::C_ARMOR].items) n += save::armor_dyeable(e.v[0].s.c_str()) && sv_set(e.v[0].s.c_str()) == s;
+        return n;
+    }
+    void sv_dye_set() {   // the dye of the swatch with the focus, else the one this piece has, on the whole set
+        save::Entry *e = sv_ent();
+        if (sv.page != SP_Item || sv.cat != save::C_ARMOR || !e || !save::armor_dyeable(e->v[0].s.c_str())) return;
+        mini::string id = e->v[0].s;
+        save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
+        const char *dye = sv_dye_of(*e);
+        const SvRow *f = items.empty() || items[focus[tab]].kind != Item::Sv ? nullptr : sv_row(items[focus[tab]].idx);
+        if (f && f->swatch >= 0 && f->swatch < ol.n) dye = ol.o[f->swatch].value;
+        const char *label = dye;
+        for (int i = 0; i < ol.n; i++) if (!strcmp(ol.o[i].value, dye)) label = ol.o[i].label;
+        mini::string set = sv_set(id.c_str());
+        int n = 0, ch = 0;
+        for (save::Entry &x : sv.pouch[save::C_ARMOR].items) {
+            const char *xid = x.v[0].s.c_str();
+            if (!save::armor_dyeable(xid) || sv_set(xid) != set) continue;
+            n++;
+            save::Val &v = x.v[save::field_index(save::C_ARMOR, "dyeColor")];
+            if ((uint32_t)v.i == save::hash(dye)) continue;
+            v.i = save::hash(dye);
+            save::normalize(save::C_ARMOR, x, "dyeColor");
+            ch++;
+        }
+        flash(!ch ? mini::string("The whole set already has this color") : (n == 1 ? mini::string("This piece is the only one of its set here: ") : plural(n, "piece", "pieces") + " of this set: ") + label);
+        if (ch) sv_edited(save::C_ARMOR);
+    }
+    bool sv_can_add() const { return sv.page == SP_Cat && sv.cat != save::C_HORSE && sv.pouch_ok[sv.cat] && !sv.pouch[sv.cat].full(); }
+    // The buttons of an open save, before the usual ones (App::handle). True: done.
+    bool sv_key(const Action &a) {
+        if (!sv_is_open()) return false;
+        switch (a.a) {
+        case A_PagePrev: case A_PageNext:
+            if (sv.page == SP_Pick) return false;   // a long list: page through it
+            sv_go(sv_sec() + (a.a == A_PageNext ? 1 : -1));
+            return true;
+        case A_Play: sv_save_now(); return true;
+        case A_Grab:
+            if (sv_can_add()) { sv.pick = 1; sv_page(SP_Pick); }
+            else if (sv.page == SP_Cat && sv.pouch_ok[sv.cat] && sv.cat != save::C_HORSE) flash("This list is full. Remove an item first");
+            return true;
+        case A_Reset: sv_dye_set(); return true;
+        default: return false;
+        }
+    }
+    void sv_page_rows(int dir) {   // the long lists: three rows of boxes at a time
+        for (int k = 0; k < 3; k++) move_focus(dir, false);
+    }
+    // Leaving the launcher with changes that are not written: asked once.
+    bool sv_ask_quit() {
+        if (!sv.dirty || sv.slot < 0) return false;
+        confirm("Quit without saving?", "The changes you made to this save (" + sv_slot_name() + ") are not saved yet.", "Quit", true, [this] { quit = true; });
+        modal.cancel = "Keep editing";
+        return true;
+    }
+
     void sv_heading(const char *t) { if (!searching()) items.push_back({Item::Heading, -1, t, "sv", 46}); }
     void sv_note(int kind, const mini::string &t) { sv.note = t, sv.note_kind = kind; items.push_back({Item::Note, 5 + (kind == 2), "", "sv", 56}); }
 
@@ -185,7 +345,7 @@
     // ---- state changes
     void sv_page(SvPage p, const mini::string &want = "") {
         sv.page = p;
-        sv.want_key = want;
+        sv.want_key = want, sv.col = 0;
         if (p == SP_Slots) sv.scanned = false;
         query[TAB_SAVES].clear();
         set_sfield(false);
@@ -217,12 +377,17 @@
         mini::string bytes, why;
         if (!save::read_file(s.progress, &bytes)) { message("This save cannot be opened", "The file could not be read."); return; }
         if (!sv.file.load(bytes, &why)) { message("This save cannot be edited", why); return; }
+        if (sv.slot != k) sv.sec = 0;
         sv.orig = bytes, sv.slot = k, sv.dirty = false;
         save::read_stats(sv.file, &sv.stats);
         sv.stats0 = sv.stats;
         for (int c = 0; c < save::C_COUNT; c++) {
             sv.pouch_dirty[c] = false;
             sv.pouch_ok[c] = sv.file.read_pouch((save::Cat)c, &sv.pouch[c], &sv.pouch_why[c]);
+        }
+        {   // [UIT 0581]
+            mini::string r = romfs_path();
+            pics.start(r.empty() ? join(dir, "data/romfs") : r);
         }
         sv_page(SP_Main);
     }
@@ -288,12 +453,12 @@
         switch (sv.page) {
         case SP_Slots: return false;
         case SP_Main: sv_close(); return true;
-        case SP_Cat: sv_page(SP_Main, "cat:" + mini::to_string((int)sv.cat)); return true;
+        case SP_Cat: sv_close(); return true;   // [UIT 0581] a section, like the player page
         case SP_Item: sv_page(SP_Cat, "entry:" + mini::to_string(sv.entry)); return true;
         case SP_Pick:
             if (sv.pick == 1) sv_page(SP_Cat, "add"); else sv_page(SP_Item, sv.pick == 3 ? "recipe:" + mini::to_string(sv.recipe) : sv.pick == 2 ? mini::string("fuse") : mini::string("id"));
             return true;
-        case SP_Backups: sv_page(SP_Main, "backups"); return true;
+        case SP_Backups: sv.sec = 2; sv_page(SP_Main, "backups"); return true;
         }
         return false;
     }
@@ -301,12 +466,22 @@
     // ---- building the pages
     mini::string sv_focus_key() const {
         if (tab != TAB_SAVES || items.empty() || focus[tab] >= (int)items.size() || items[focus[tab]].kind != Item::Sv) return "";
-        int i = items[focus[tab]].idx;
-        return i < (int)svrows.size() ? svrows[i].key : mini::string();
+        const SvRow *r = const_cast<App *>(this)->sv_row(items[focus[tab]].idx);
+        return r ? r->key : mini::string();
+    }
+
+    bool sv_focus(const mini::string &key) {   // the row or box with this key
+        for (int k = 0; k < (int)items.size(); k++) {
+            if (items[k].kind != Item::Sv) continue;
+            const SvRow &r = svrows[items[k].idx];
+            if (r.k != SvRow::Grid) { if (r.key == key) { focus[tab] = k; return true; } continue; }
+            for (int c = 0; c < r.count; c++) if (svcells[r.first + c].key == key) { focus[tab] = k, sv.col = c; return true; }
+        }
+        return false;
     }
 
     void sv_build_items() {
-        svrows.clear();
+        svrows.clear(), svcells.clear();
         sv.note.clear(), sv.note_kind = 0;
         smatch = 0;
         for (int t = 0; t < TAB_COUNT; t++) sother[t] = 0;
@@ -320,14 +495,13 @@
         case SP_Backups: sv_build_backups(); break;
         }
         int rows = 0;
-        for (const Item &it : items) rows += it.kind == Item::Sv;
+        for (const Item &it : items) rows += it.kind == Item::Sv ? svrows[it.idx].k == SvRow::Grid ? svrows[it.idx].count : 1 : 0;
         if (searching()) {
             smatch = rows;
             if (!rows) items.push_back({Item::Note, 7, "", "sv", 84});
         }
         if (!sv.want_key.empty()) {
-            for (int k = 0; k < (int)items.size(); k++)
-                if (items[k].kind == Item::Sv && svrows[items[k].idx].key == sv.want_key) { focus[tab] = k; break; }
+            sv_focus(sv.want_key);
             sv.want_key.clear();
         }
     }
@@ -360,16 +534,9 @@
     void sv_build_main() {
         const save::SlotInfo *si = sv_slot();
         if (!si) return;
-        if (sv.dirty) sv_note(2, "You have changes that are not saved yet. Choose Save changes to write them.");
-        sv_heading("This save");
-        sv_action("save", "Save changes", sv.dirty ? "Backs up first" : "Nothing to save", "Writes your changes to this save. The save as it is now is copied to the backups folder first, and the result is checked before it replaces the file.",
-                  [this] { sv_save(); }, sv.dirty, true);
-        sv_action("discard", "Discard changes", "", "Throws away what you changed and reads the save again.", [this] { sv_discard(); }, sv.dirty);
-        sv_action("backups", "Restore an earlier backup", "", "Lists the backups made before each save and puts one back.",
-                  [this] { sv.backups = save::list_backups(*sv_slot(), sv_backup_dir()); if (sv.backups.empty()) flash("No backups for this slot yet"); else sv_page(SP_Backups); });
-        sv_action("close", "Back to the save slots", "", "Closes this save. If you have unsaved changes it asks first.", [this] { sv_close(); });
-
+        // [UIT 0581] one section at a time; a search looks through all three
         const save::Stats &st = sv.stats;
+        if (sv.sec == 0 || searching()) {
         sv_heading("Player");
         long long rup = st.rupees;
         sv_num("rupees", "Rupees", "How many rupees Link carries.", "", rup, 0, 999999, 1, [this](long long v) { sv.stats.rupees = (uint32_t)v; sv_edited(); }, "", 1, true, st.rupees != sv.stats0.rupees);
@@ -397,6 +564,8 @@
             r.detail = "Shown for reference only.";
             sv_add(mini::move(r));
         }
+        }
+        if (sv.sec == 1 || searching()) {
         sv_heading("Abilities");
         for (int a = 0; a < save::ability_count(); a++) {
             char key[24];
@@ -406,17 +575,15 @@
                       "Turns this ability on or off in the save. It is shown in the game's ability wheel the next time the save loads.", have,
                       [this, a](bool on) { if (sv.file.set_ability(a, on)) sv_edited(); });
         }
-        sv_heading("Items");
-        for (int c = 0; c < save::C_COUNT; c++) {
-            save::Cat cat = (save::Cat)c;
-            char key[24];
-            SDL_snprintf(key, sizeof key, "cat:%d", c);
-            const save::Pouch &p = sv.pouch[c];
-            mini::string sub = sv.pouch_ok[c] ? (p.cap ? num(p.items.size()) + " of " + num(p.cap) + " places used" : mini::string("Empty")) : sv.pouch_why[c];
-            sv_link(key, save::cat_title(cat), sub, sv.pouch_ok[c] ? "Open" : "Unavailable",
-                    c == save::C_HORSE ? "Look at your horses and change their name, mane, saddle, reins, bond and stats. Horses cannot be added or removed here."
-                                       : "Open the list, change an item or add and remove them.",
-                    [this, cat] { sv.cat = cat; sv_page(SP_Cat); }, false, sv.pouch_ok[c]);
+        }
+        if (sv.sec == 2 || searching()) {
+        sv_heading("This save");
+        sv_action("save", "Save changes", sv.dirty ? "Backs up first" : "Nothing to save", "Writes your changes to this save. The save as it is now is copied to the backups folder first, and the result is checked before it replaces the file.",
+                  [this] { sv_save(); }, sv.dirty, true);
+        sv_action("discard", "Discard changes", "", "Throws away what you changed and reads the save again.", [this] { sv_discard(); }, sv.dirty);
+        sv_action("backups", "Restore an earlier backup", "", "Lists the backups made before each save and puts one back.",
+                  [this] { sv.backups = save::list_backups(*sv_slot(), sv_backup_dir()); if (sv.backups.empty()) flash("No backups for this slot yet"); else sv_page(SP_Backups); });
+        sv_action("close", "Back to the save slots", "", "Closes this save. If you have unsaved changes it asks first.", [this] { sv_close(); });
         }
     }
 
@@ -456,19 +623,43 @@
         save::Cat c = sv.cat;
         const save::Pouch &p = sv.pouch[c];
         if (!sv.pouch_ok[c]) { sv_note(2, sv.pouch_why[c]); return; }
-        if (c != save::C_HORSE) {
-            bool full = p.full();
-            sv_action("add", "Add an item", full ? "Full" : "", full ? "This list is full. Remove an item first." : "Pick a new item to put in this list.",
-                      [this] { sv.pick = 1; sv_page(SP_Pick); }, !full, true);
+        if (c == save::C_HORSE) {   // the game has no pictures of horses
+            sv_heading(save::cat_title(c));
+            if (p.items.empty() && !searching()) sv_note(1, "Nothing in this list.");
+            for (int i = 0; i < (int)p.items.size(); i++) {
+                char key[24];
+                SDL_snprintf(key, sizeof key, "entry:%d", i);
+                sv_link(key, save::item_label(p.items[i], c), sv_summary(c, p.items[i]), "Edit", "Change the name, mane, saddle, reins, bond and stats of this horse. Horses cannot be added or removed here.",
+                        [this, i] { sv.entry = i; sv_page(SP_Item); });
+            }
+            return;
         }
-        sv_heading(save::cat_title(c));
-        if (p.items.empty() && !searching()) sv_note(1, "Nothing in this list.");
+        // [UIT 0581] boxes, like the game's own inventory
+        size_t from = svcells.size();
         for (int i = 0; i < (int)p.items.size(); i++) {
+            const save::Entry &e = p.items[i];
             char key[24];
             SDL_snprintf(key, sizeof key, "entry:%d", i);
-            sv_link(key, save::item_label(p.items[i], c), sv_summary(c, p.items[i]), "Edit", "Open this item to change it.", [this, i] { sv.entry = i; sv_page(SP_Item); });
+            SvRow r;
+            r.k = SvRow::Pick, r.key = key, r.name = save::item_label(e, c), r.sub = sv_summary(c, e), r.pic = sv_entry_pic(c, e);
+            if (sv_equip(c)) {
+                r.value = num(sv_vals(c, e, "durability").i);
+                if (c != save::C_BOW) r.pic2 = sv_pic(sv_vals(c, e, "fuseId").s.c_str());
+            } else if (sv_qty(c) && (c != save::C_KEY || save::key_countable(e.v[0].s.c_str()))) r.value = "\xC3\x97" + num(sv_vals(c, e, "quantity").i);
+            r.detail = c == save::C_ARMOR ? "Open it to dye, upgrade or change it." : "Open it to change it.";
+            r.accept = [this, i] { sv.entry = i; sv_page(SP_Item, sv.cat == save::C_ARMOR ? "dye" : ""); };
+            sv_cell(mini::move(r));
         }
+        if (!p.full()) {
+            SvRow r;
+            r.k = SvRow::Action, r.key = "add", r.name = "Add an item", r.plus = true, r.accent = true;
+            r.detail = "Pick a new item to put in this list.";
+            r.accept = [this] { sv.pick = 1; sv_page(SP_Pick); };
+            sv_cell(mini::move(r));
+        } else if (!searching()) sv_note(1, "This list is full. Remove an item to add another one.");
+        sv_cells_end(from, 162);
     }
+    static const save::Val &sv_vals(save::Cat c, const save::Entry &e, const char *prop) { return e.v[save::field_index(c, prop)]; }
 
     void sv_setv(const char *prop, long long v) {
         save::Entry *e = sv_ent();
@@ -503,14 +694,47 @@
         sv_edited(sv.cat);
     }
 
+    void sv_rowpic(const mini::string &pic) {   // a picture on the row just added
+        if (!svrows.empty() && !items.empty() && items.back().kind == Item::Sv && svrows[items.back().idx].k != SvRow::Grid) svrows[items.back().idx].pic = pic;
+    }
+    // [UIT 0581] the dyes of the game as swatches; the panel shows this piece in the one with the focus
+    void sv_build_dyes(const char *id, const save::Entry &e) {
+        sv_heading("Dye");
+        if (!save::armor_dyeable(id)) {
+            SvRow r;
+            r.k = SvRow::Link, r.key = "dye", r.name = "Cannot be dyed", r.sub = "The game has no dyed version of this piece.", r.on = false;
+            sv_add(mini::move(r));
+            return;
+        }
+        save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
+        const char *cur = sv_dye_of(e);
+        size_t from = svcells.size();
+        for (int i = 0; i < ol.n; i++) {
+            SvRow r;
+            char key[24];
+            SDL_snprintf(key, sizeof key, "dye:%d", i);
+            r.k = SvRow::Pick, r.key = key, r.name = ol.o[i].label, r.swatch = i, r.accent = !strcmp(ol.o[i].value, cur);
+            r.pic = sv_dyed(id, ol.o[i].value);
+            const char *v = ol.o[i].value;
+            r.accept = [this, v] { sv_set_enum("dyeColor", v); };
+            if (sv.want_key == "dye" && r.accent) sv.want_key = key;   // opened: on the dye it has
+            sv_cell(mini::move(r));
+        }
+        sv_cells_end(from, 86, 8);
+        int n = sv_set_count(id);
+        sv_action("dyeset", "Dye whole set", n > 1 ? plural(n, "piece", "pieces") : mini::string("Only this piece is here"),
+                  "Gives every piece of this set that you carry the dye this piece has.", [this] { sv_dye_set(); }, n > 1);
+    }
+
     void sv_build_item() {
         save::Cat c = sv.cat;
         save::Entry *e = sv_ent();
         if (!e) return;
         const char *id = e->v[0].s.c_str();
+        if (c == save::C_ARMOR) sv_build_dyes(id, *e);
         sv_heading("Item");
         if (c != save::C_HORSE)
-            sv_link("id", "Item", "Pick a different item.", save::item_name(id), "Replaces this item with another one from the list. Its values are kept where they still fit.", [this] { sv.pick = 0; sv_page(SP_Pick); }, true);
+            sv_link("id", "Item", "Pick a different item.", save::item_name(id), "Replaces this item with another one from the list. Its values are kept where they still fit.", [this] { sv.pick = 0; sv_page(SP_Pick); }, true), sv_rowpic(sv_entry_pic(c, *e));
         if (sv_equip(c)) {
             sv_num("durability", "Durability", "How much it can still take.", "", sv_val(*e, "durability").i, 1, save::max_durability(*e), 1, [this](long long v) { sv_setv("durability", v); });
             sv_enum_row("modifier", "modifier", "Bonus", "What this one does extra.", "Weapons, bows and shields can carry a bonus such as extra attack, durability or a longer reach.");
@@ -519,7 +743,7 @@
             if (c != save::C_BOW) {
                 mini::string fid = sv_val(*e, "fuseId").s;
                 sv_link("fuse", "Fused with", "What is fused on it.", fid.empty() ? mini::string("Nothing") : mini::string(save::item_name(fid.c_str())), "Pick what is fused on this item, or nothing.",
-                        [this] { sv.pick = 2; sv_page(SP_Pick); }, true);
+                        [this] { sv.pick = 2; sv_page(SP_Pick); }, true), sv_rowpic(sv_pic(fid.c_str()));
                 if (!fid.empty()) {
                     long long fmx = save::fuse_durability(fid.c_str());
                     long long cur = sv_val(*e, "fuseDurability").i;
@@ -531,7 +755,6 @@
             sv_action("infinite", "Make it unbreakable", "", "Gives it the highest durability bonus, so it practically never breaks.", [this] { if (save::set_infinite(*sv_ent())) sv_edited(sv.cat); }, save::can_infinite(*e));
             sv_action("pristine", "Make it new again", "", "Turns a worn-out version back into the original weapon.", [this] { if (save::restore_pristine(*sv_ent())) sv_edited(sv.cat); }, save::can_pristine(*e));
         } else if (c == save::C_ARMOR) {
-            if (save::armor_dyeable(id)) sv_enum_row("dye", "dyeColor", "Dye", "The colour of this armor.", "Dyed armor changes colour in the game.");
             const char *up = save::armor_upgrade(id);
             sv_action("upgrade", "Upgrade one level", up ? mini::string(save::item_name(up)) : mini::string("Fully upgraded"),
                       "Turns this armor into its next upgrade level, like a visit to a Great Fairy.", [this, up] { if (up) { sv_change_id(up); } }, up != nullptr);
@@ -552,7 +775,7 @@
                     SDL_snprintf(prop, sizeof prop, "recipe%d", k);
                     SDL_snprintf(key, sizeof key, "recipe:%d", k);
                     mini::string ing = sv_val(*e, prop).s;
-                    sv_link(key, "Ingredient " + num(k + 1), "What this dish was cooked from.", ing.empty() ? mini::string("None") : mini::string(save::item_name(ing.c_str())), "Pick an ingredient, or none.", [this, k] { sv.pick = 3, sv.recipe = k; sv_page(SP_Pick); }, true);
+                    sv_link(key, "Ingredient " + num(k + 1), "What this dish was cooked from.", ing.empty() ? mini::string("None") : mini::string(save::item_name(ing.c_str())), "Pick an ingredient, or none.", [this, k] { sv.pick = 3, sv.recipe = k; sv_page(SP_Pick); }, true), sv_rowpic(sv_pic(ing.c_str()));
                 }
             } else if (countable) {
                 sv_num("quantity", "Amount", "How many are carried.", "", sv_val(*e, "quantity").i, 1, save::max_quantity(id), 1, [this](long long v) { sv_setv("quantity", v); });
@@ -564,7 +787,7 @@
         } else if (c == save::C_HORSE) {
             SvRow r;
             r.k = SvRow::Link, r.key = "hname", r.name = "Name", r.sub = "Up to 9 letters.", r.value = sv_val(*e, "name").s.empty() ? mini::string("Unnamed") : sv_val(*e, "name").s;
-            r.detail = "Press Enter to rename this horse.";
+            r.detail = "Choose this to give the horse another name.";
             r.accept = [this] {
                 save::Entry *h = sv_ent();
                 if (!h) return;
@@ -651,23 +874,26 @@
             if (sv.pick == 0 && e) cur = e->v[0].s;
         }
         sv_heading(sv.pick == 1 ? "Add which item?" : sv.pick == 2 ? "Fuse with" : sv.pick == 3 ? "Ingredient" : "Change to");
-        int shown = 0;
+        size_t from = svcells.size();
         for (const auto &it : list) {
             if (searching() && !sv_match(it.second + " " + it.first)) continue;
             SvRow r;
             r.k = SvRow::Pick, r.key = "pick:" + it.first, r.name = it.second;
             bool isc = it.first == cur && sv.pick != 1;
-            r.value = isc ? "Current" : "Choose";
             r.accent = isc;
-            r.detail = "Press Enter to choose this.";
+            size_t kind_end = sv.pick == 2 ? it.second.find(": ") : mini::string::npos;   // "Material: Ruby" fits a box better as "Ruby"
+            if (kind_end != mini::string::npos) r.sub = it.second.substr(0, kind_end), r.name = it.second.substr(kind_end + 2);
+            if (isc) r.sub = "This is the current one.";
+            r.pic = sv_pic(it.first.c_str());
+            r.detail = it.first.empty() ? "" : sv.pick == 1 ? "Adds this to the list." : "Puts this in its place.";
+            if (isc && sv.want_key.empty()) sv.want_key = r.key;
             mini::string id = it.first;
             int kind = sv.pick, rec = sv.recipe;
             r.accept = [this, id, kind, rec] { sv_picked(kind, rec, id); };
-            svrows.push_back(mini::move(r));
-            items.push_back({Item::Sv, (int)svrows.size() - 1, "", "sv", 56});
-            if (++shown >= 1500) break;
+            svcells.push_back(mini::move(r));   // (matched above, also by the item's own id)
+            if (svcells.size() - from >= 1500) break;
         }
-        (void)shown;
+        sv_cells_end(from, 162);
     }
 
     void sv_picked(int kind, int rec, const mini::string &id) {
@@ -725,24 +951,196 @@
     void sv_step(const Item &it, int dir, int repeat) {
         if (it.idx < 0 || it.idx >= (int)svrows.size()) return;
         SvRow &r = svrows[it.idx];
+        if (r.k == SvRow::Grid) {   // [UIT 0581] left / right: the next box, and on into the row above or below
+            int c = mini::clamp(sv.col, 0, r.count - 1) + dir, f = focus[tab] + dir;
+            if (c >= 0 && c < r.count) { sv.col = c; return; }
+            if (f < 0 || f >= (int)items.size() || items[f].kind != Item::Sv || svrows[items[f].idx].k != SvRow::Grid) return;
+            focus[tab] = f, follow = true;
+            sv.col = dir > 0 ? 0 : svrows[items[f].idx].count - 1;
+            return;
+        }
         if (r.on && r.step) { auto f = r.step; f(dir, repeat); }
     }
     void sv_accept(int i) {
-        if (i < 0 || i >= (int)svrows.size()) return;
-        SvRow &r = svrows[i];
-        if (r.on && r.accept) { auto f = r.accept; f(); }
+        SvRow *r = sv_row(i);
+        if (r && r->on && r->accept) { auto f = r->accept; f(); }
     }
-    void sv_hints(mini::vector<Hint> &h, const Item &it) {
-        const SvRow *r = it.idx >= 0 && it.idx < (int)svrows.size() ? &svrows[it.idx] : nullptr;
+    void sv_hints(mini::vector<Hint> &h, const Item *it) {
+        const SvRow *r = it && it->kind == Item::Sv ? sv_row(it->idx) : nullptr;
+        bool open = sv_is_open();
         if (r && r->on && (r->k == SvRow::Num || r->k == SvRow::Choice)) h.push_back({G_Change, "Change", A_Right});
-        if (r && r->on) h.push_back({G_Accept, r->k == SvRow::Num ? "Type" : r->k == SvRow::Choice ? "Next" : r->k == SvRow::Toggle ? "Toggle" : r->k == SvRow::Action ? "Do it" : r->k == SvRow::Pick && sv.page == SP_Pick ? "Choose" : "Open", A_Accept});
-        h.push_back({G_Back, searching() ? "To search" : sv.page == SP_Slots ? "Back" : sv.page == SP_Main ? "Close save" : "Back", A_Back});
+        if (r && r->on && r->accept)
+            h.push_back({G_Accept, r->swatch >= 0 ? "Dye" : r->k == SvRow::Num ? "Type" : r->k == SvRow::Choice ? "Next" : r->k == SvRow::Toggle ? "Toggle" : r->plus ? "Add"
+                                   : r->k == SvRow::Action ? "Do it" : r->k == SvRow::Pick && sv.page == SP_Pick ? "Choose" : "Open", A_Accept});
+        if (sv.page == SP_Item && sv.cat == save::C_ARMOR && sv_ent() && save::armor_dyeable(sv_ent()->v[0].s.c_str())) h.push_back({G_Reset, "Dye whole set", A_Reset});
+        if (open && sv_can_add()) h.push_back({G_Grab, "Add item", A_Grab});
+        h.push_back({G_Back, searching() ? "To search" : sv.page == SP_Main || sv.page == SP_Cat ? "Close save" : "Back", A_Back});
+        if (open) h.push_back({G_Page, sv.page == SP_Pick ? "Page" : "Section", A_PageNext});
+        h.push_back({G_Search, "Search", A_Search});
+        h.push_back({G_Play, open ? "Save changes" : "Play", A_Play});
     }
 
     // ---- drawing
+    // [UIT 0581] An item's picture in a square. While it loads: nothing yet. No game files, or none for this item: its first letter.
+    void sv_picture(const mini::string &pic, const mini::string &name, ImVec2 a, float size, float fade = 1) {
+        GamePics::State st = GamePics::Off;
+        double since = 0;
+        SDL_Texture *t = pic.empty() ? nullptr : pics.get(ren, pic, &st, now, &since);
+        if (t) {
+            float in = snap ? 1.0f : (float)mini::clamp((now - since) / 0.15, 0.0, 1.0);
+            d.dl->AddImage((ImTextureID)(intptr_t)t, a, {a.x + size, a.y + size}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, (int)(255 * in * fade)));
+            return;
+        }
+        if (!pic.empty() && st == GamePics::Loading) return;
+        mini::string l = name.substr(0, 1);
+        float fs = d.fs(size / d.s * 0.42f);
+        ImVec2 ts = d.measure(d.semi, fs, l);
+        d.text(d.semi, fs, {a.x + (size - ts.x) / 2, a.y + (size - ts.y) / 2}, alpha(pal::faint, 0.55f * fade), l);
+    }
+    static ImU32 sv_dye_color(const char *v) {   // about the color the game's dye pots have (for the swatches only)
+        static const struct { const char *n; ImU32 c; } t[] = {
+            {"Blue", IM_COL32(38, 82, 178, 255)}, {"Red", IM_COL32(186, 40, 38, 255)}, {"Yellow", IM_COL32(230, 188, 38, 255)}, {"White", IM_COL32(236, 234, 226, 255)},
+            {"Black", IM_COL32(38, 38, 42, 255)}, {"Purple", IM_COL32(112, 58, 150, 255)}, {"Green", IM_COL32(58, 130, 62, 255)}, {"LightBlue", IM_COL32(112, 188, 222, 255)},
+            {"Navy", IM_COL32(32, 42, 92, 255)}, {"Orange", IM_COL32(224, 116, 34, 255)}, {"Pink", IM_COL32(232, 130, 168, 255)}, {"Crimson", IM_COL32(126, 22, 48, 255)},
+            {"LightYellow", IM_COL32(240, 226, 138, 255)}, {"Brown", IM_COL32(112, 72, 42, 255)}, {"Gray", IM_COL32(132, 134, 136, 255)}};
+        for (auto &x : t) if (!strcmp(x.n, v)) return x.c;
+        return 0;
+    }
+    void sv_cell_rect(const SvRow &r, int c, float rx0, float rx1, float y0, float y1, ImVec2 *a, ImVec2 *b) const {
+        int cols = r.count && svcells[r.first].swatch >= 0 ? 8 : sv.cols;
+        float gap = d.px(8), w = (rx1 - rx0 + gap) / cols - gap;
+        *a = {rx0 + c * (w + gap), y0}, *b = {a->x + w, y1 - gap};
+    }
+    ImVec4 sv_focus_rect(const Item &it, float rx0, float rx1, float y0, float y1) const {   // what the highlight moves to
+        if (it.kind == Item::Sv && it.idx >= 0 && it.idx < (int)svrows.size() && svrows[it.idx].k == SvRow::Grid) {
+            ImVec2 a, b;
+            const SvRow &r = svrows[it.idx];
+            sv_cell_rect(r, mini::clamp(sv.col, 0, r.count - 1), rx0, rx1, y0, y1, &a, &b);
+            return {a.x, a.y, b.x - a.x, b.y - a.y};
+        }
+        return {rx0, y0, rx1 - rx0, y1 - y0};
+    }
+    void sv_draw_grid(const SvRow &row, int k, bool foc, bool live, float rx0, float rx1, float y0, float y1, float ly0, float ly1) {
+        save::OptList dyes = save::options(save::C_ARMOR, "dyeColor");
+        for (int c = 0; c < row.count; c++) {
+            const SvRow &r = svcells[row.first + c];
+            ImVec2 a, b;
+            sv_cell_rect(row, c, rx0, rx1, y0, y1, &a, &b);
+            bool f = foc && c == mini::clamp(sv.col, 0, row.count - 1);
+            if (live) {
+                hit({a.x, mini::max(a.y, ly0)}, {b.x, mini::min(b.y, ly1)}, k, [this, k, c] { focus[tab] = k, sv.col = c; sv_accept(items[k].idx); });
+                hits.back().col = c;
+            }
+            float cx = (a.x + b.x) / 2;
+            ImVec2 fa = {frect.x, frect.y}, fb = {frect.x + frect.z, frect.y + frect.w};
+            if (r.swatch >= 0) {   // a dye
+                if (f) d.rect(fa, fb, pal::focus, d.px(8)), d.outline(fa, fb, pal::teal, d.px(8), d.px(1.5f));
+                ImVec2 o = {cx, a.y + d.px(29)};
+                float rr = d.px(18);
+                ImU32 col = r.swatch < dyes.n ? sv_dye_color(dyes.o[r.swatch].value) : 0;
+                if (col) d.dl->AddCircleFilled(o, rr, col, 40), d.dl->AddCircle(o, rr, alpha(pal::text, 0.22f), 40, d.px(1));
+                else {   // as it comes: an empty ring with a stroke through it
+                    d.dl->AddCircle(o, rr, pal::dim, 40, d.px(1.5f));
+                    d.dl->AddLine({o.x - rr * 0.68f, o.y + rr * 0.68f}, {o.x + rr * 0.68f, o.y - rr * 0.68f}, pal::dim, d.px(1.5f));
+                }
+                if (r.accent) d.dl->AddCircle(o, rr + d.px(4), pal::teal, 40, d.px(2));
+                float fs = d.fs(12.5f);
+                ImVec2 ts = d.measure(d.reg, fs, r.name);
+                float w = mini::min(ts.x, b.x - a.x - d.px(6));
+                d.text_fit(d.reg, fs, {cx - w / 2, b.y - d.px(6) - ts.y}, f || r.accent ? pal::text : pal::dim, r.name, w + 1);
+                continue;
+            }
+            d.rect(a, b, pal::panel, d.px(9));
+            if (f) d.rect(fa, fb, pal::focus, d.px(9)), d.outline(fa, fb, pal::teal, d.px(9), d.px(2));
+            else d.outline(a, b, r.accent && !r.plus ? alpha(pal::teal, 0.7f) : pal::line, d.px(9), d.px(1));
+            float ps = d.px(92), px0 = cx - ps / 2, py0 = a.y + d.px(8);
+            if (r.plus) {
+                float l = d.px(15), t = d.px(1.5f), py = py0 + ps / 2;
+                d.rect({cx - l, py - t}, {cx + l, py + t}, pal::teal), d.rect({cx - t, py - l}, {cx + t, py + l}, pal::teal);
+            } else sv_picture(r.pic, r.name, {px0, py0}, ps);
+            if (!r.pic2.empty()) sv_picture(r.pic2, "", {b.x - d.px(46), a.y + d.px(4)}, d.px(42));
+            if (!r.value.empty()) {   // how many / how much it can still take
+                float fs = d.fs(13);
+                ImVec2 ts = d.measure(d.semi, fs, r.value);
+                ImVec2 ba = {b.x - ts.x - d.px(18), py0 + ps - ts.y - d.px(2)}, bb = {b.x - d.px(6), py0 + ps + d.px(2)};
+                d.rect(ba, bb, alpha(pal::bg, 0.82f), d.px(6));
+                d.text(d.semi, fs, {ba.x + d.px(6), ba.y + d.px(2)}, pal::text, r.value);
+            }
+            // the name: two lines
+            float fs = d.fs(13.5f), nw = b.x - a.x - d.px(16), ny = py0 + ps + d.px(8);
+            float lh = d.measure(d.semi, fs, "Ag").y;
+            ImU32 nc = r.plus ? pal::teal : f ? pal::text : pal::body;
+            auto line = [&](const mini::string &t, float ly) {
+                float w = mini::min(d.measure(d.semi, fs, t).x, nw);
+                d.text_fit(d.semi, fs, {cx - w / 2, ly}, nc, t, w + 1);
+            };
+            size_t cut = mini::string::npos;
+            if (d.measure(d.semi, fs, r.name).x > nw)
+                for (size_t i = r.name.size(); i-- > 1 && cut == mini::string::npos;)
+                    if (r.name[i] == ' ' && d.measure(d.semi, fs, r.name.substr(0, i)).x <= nw) cut = i;
+            if (cut == mini::string::npos) line(r.name, ny + lh / 2);
+            else line(r.name.substr(0, cut), ny), line(r.name.substr(cut + 1), ny + lh);
+        }
+    }
+    // [UIT 0581] above an open save: its sections, and the button that writes it
+    float sv_strip(float x0, float x1, float y, bool live) {
+        int n, cur = sv_sec();
+        const SvSec *t = sv_secs(&n);
+        float h = d.px(40), fs = d.fs(15), cy = y + h / 2;
+        bool lit = sv.page != SP_Pick;
+        // LT before the first section and RT after the last one, as LB / RB around the tabs
+        bool pad_dev = dev == Device::Gamepad;
+        const char *kn[2] = {pad_dev ? "LT" : "PgUp", pad_dev ? "RT" : "PgDn"};
+        auto key_w = [&](int k) { return mini::max(d.measure(d.semi, d.fs(12.5f), kn[k]).x + d.px(14), d.px(24)); };
+        auto key = [&](int k, float kx) {
+            float w = key_w(k);
+            ImVec2 a = {kx, cy - d.px(13)}, b = {kx + w, cy + d.px(11)};
+            d.rect(a, b, pal::raised, d.px(5));
+            d.outline(a, b, alpha(pal::faint, 0.9f), d.px(5));
+            ImVec2 ts = d.measure(d.semi, d.fs(12.5f), kn[k]);
+            d.text(d.semi, d.fs(12.5f), {kx + (w - ts.x) / 2, (a.y + b.y - ts.y) / 2}, pal::body, kn[k]);
+            if (live) hit(a, b, -1, [this, k] { sv_go(sv_sec() + (k ? 1 : -1)); });
+        };
+        float gw = key_w(0) + key_w(1) + d.px(12), tw = 0;
+        for (int i = 0; i < n; i++) tw += d.measure(d.semi, fs, t[i].name).x;
+        float pad = mini::min(d.px(15), (x1 - x0 - gw - tw) / (n * 2)), x = x0;
+        if (lit) key(0, x);
+        x += key_w(0) + d.px(4);
+        d.rect({x0 - d.px(16), y + h - 1}, {x1, y + h}, pal::line);
+        for (int i = 0; i < n; i++) {
+            float w = d.measure(d.semi, fs, t[i].name).x;
+            ImVec2 a = {x, y}, b = {x + w + pad * 2, y + h};
+            bool ok = t[i].cat < 0 || sv.pouch_ok[t[i].cat], hov = live && hovered(a, b);
+            if (hov && i != cur) d.rect(a, {b.x, b.y - d.px(4)}, mix(pal::bg, pal::focus, 0.6f), d.px(7));
+            d.text(d.semi, fs, {x + pad, cy - d.measure(d.semi, fs, "Ag").y / 2}, i == cur ? pal::text : alpha(hov ? pal::body : pal::dim, ok ? 1.0f : 0.5f), t[i].name);
+            if (i == cur) d.rect({x + pad, b.y - d.px(3)}, {b.x - pad, b.y}, pal::teal, d.px(1));
+            if (live) hit(a, b, -1, [this, i] { sv_go(i); });
+            x = b.x;
+        }
+        if (lit) key(1, x + d.px(4));
+        return y + h;
+    }
+    void sv_save_button(float x1, float cy, bool live) {
+        float fs = d.fs(16), h = d.px(42), gw = glyph(G_Play, 0, 0, false);
+        mini::string t = "Save changes";
+        ImVec2 ts = d.measure(d.semi, fs, t);
+        ImVec2 a = {x1 - ts.x - gw - d.px(46), cy - h / 2}, b = {x1, cy + h / 2};
+        bool hov = live && hovered(a, b);
+        if (sv.dirty) d.rect(a, b, hov ? mix(pal::teal, pal::text, 0.2f) : pal::teal, d.px(8));
+        else d.outline(a, b, pal::line, d.px(8), d.px(1.25f));
+        d.text(d.semi, fs, {a.x + d.px(16), cy - ts.y / 2}, sv.dirty ? pal::ink : pal::faint, t);
+        glyph(G_Play, b.x - d.px(14) - gw, cy);
+        if (live) hit(a, b, -1, [this] { sv_save_now(); });
+        mini::string m = sv.dirty ? "Unsaved changes" : "No changes yet";
+        ImVec2 ms = d.measure(d.reg, d.fs(14.5f), m);
+        float mx0 = a.x - d.px(16) - ms.x;
+        d.text(d.reg, d.fs(14.5f), {mx0, cy - ms.y / 2}, sv.dirty ? pal::gold : pal::faint, m);
+        if (sv.dirty) d.dl->AddCircleFilled({mx0 - d.px(12), cy}, d.px(4), pal::gold, 16);
+    }
     void sv_draw(Item &it, int k, bool foc, bool live, float lx0, float rx0, float rx1, float cx0, float cx1, float y0, float y1, float ly0, float ly1) {
         if (it.idx < 0 || it.idx >= (int)svrows.size()) return;
         SvRow &r = svrows[it.idx];
+        if (r.k == SvRow::Grid) { sv_draw_grid(r, k, foc, live, rx0, rx1, y0, y1, ly0, ly1); return; }
         ImVec2 a = {rx0, y0}, b = {rx1, y1};
         bool hov = live && hovered(a, b) && my >= ly0 && my < ly1;
         float fade = r.on ? 1.0f : 0.5f;
@@ -801,6 +1199,7 @@
             right = cx1 - chev - vw - d.px(16);
         } else right = cx1;
         // name and what it is
+        if (!r.pic.empty()) { float ps = y1 - y0 - d.px(16); sv_picture(r.pic, r.value, {tx, y0 + d.px(8)}, ps, fade); tx += ps + d.px(12); }
         float maxw = right - tx - d.px(8);
         float ny, sy;
         bool two = !r.sub.empty() && r.k != SvRow::Action;
@@ -813,24 +1212,56 @@
     }
 
     void sv_detail(const SvRow &r, float x, float y, float w, float y1) {
-        mini::string up = sv_crumb();
-        d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, up, d.px(1.5f));
+        d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, sv_crumb(), d.px(1.5f));
         y += d.px(28);
-        y += d.text(d.semi, d.fs(27), {x, y}, pal::text, r.name, w) + d.px(10);
+        // [UIT 0581] the picture: the item of this box, or the item that is open (in the dye with the focus)
+        const save::Entry *e = sv.page == SP_Item ? sv_ent() : nullptr;
+        bool item = e && sv.cat != save::C_HORSE;
+        bool other = item && !r.pic.empty() && r.swatch < 0 && r.key != "id";   // a row with a picture of its own (fused, ingredient)
+        mini::string pic = item && r.swatch < 0 && !other ? sv_entry_pic(sv.cat, *e) : r.pic;
+        mini::string title = item && !other ? sv_entry_title() : r.name;
+        bool box = sv.page == SP_Pick || sv.page == SP_Cat || item;
+        if (box && sv.cat != save::C_HORSE && !r.plus && (!pic.empty() || item)) {
+            float ph = mini::min(w, (y1 - y) * 0.52f), ps = mini::min(ph - d.px(16), d.px(300));
+            d.rect({x, y}, {x + w, y + ph}, pal::raised, d.px(10));
+            sv_picture(pic, other ? r.value : title, {x + (w - ps) / 2, y + (ph - ps) / 2}, ps);
+            y += ph + d.px(18);
+            if (other) title = r.value;
+        }
+        y += d.text(d.semi, d.fs(item || box ? 24 : 27), {x, y}, pal::text, title, w) + d.px(8);
+        if (r.swatch >= 0) {
+            d.text(d.semi, d.fs(17), {x, y}, pal::teal, r.swatch ? r.name + " dye" : mini::string("Not dyed"));
+            y += d.px(28);
+            mini::string t = r.accent ? "This is the dye it has now." : "Choose this to dye it.";
+            if (sv_set_count(e->v[0].s.c_str()) > 1) t += " Dye whole set gives it to every piece of the set you carry.";
+            d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, t, w);
+            return;
+        }
+        if (item) {   // the open item: the row that has the focus, below its name
+            if (sv.cat == save::C_ARMOR && r.key != "dye") { d.text(d.reg, d.fs(15), {x, y}, pal::dim, save::armor_dyeable(e->v[0].s.c_str()) ? sv_summary(sv.cat, *e) : mini::string("Cannot be dyed"), w); y += d.px(30); }
+            if (!other) {
+                d.text_fit(d.semi, d.fs(17), {x, y}, r.on ? pal::teal : pal::dim, r.name + (r.value.empty() || r.k == SvRow::Action || r.key == "id" ? mini::string() : ": " + r.value), w);
+                y += d.px(28);
+            }
+            mini::string t = r.sub + (r.sub.empty() || r.detail.empty() || r.k == SvRow::Action ? "" : " ") + r.detail;
+            if (r.k == SvRow::Action) t = r.detail;
+            d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, t, w);
+            return;
+        }
         float bx = x;
-        if (!r.value.empty() && r.k != SvRow::Action) {
+        if (!r.value.empty() && r.k != SvRow::Action && !box) {
             d.text(d.semi, d.fs(19), {x, y}, r.on ? pal::teal : pal::dim, r.value);
             y += d.px(34);
         }
-        bx = x;
         if (r.changed) badge_flow(bx, y, x, w, "Changed", pal::teal, pal::tealSoft);
         if (!r.on && r.k != SvRow::Slot && r.key != "playtime") badge_flow(bx, y, x, w, "Not available now", pal::dim, pal::raised);
         if (bx > x) y += d.px(40);
+        if (box) {
+            if (!r.sub.empty()) y += d.text(d.semi, d.fs(16), {x, y}, pal::teal, r.sub, w) + d.px(10);
+            d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, r.detail, w);
+            return;
+        }
         if (!r.sub.empty()) y = section(x, y, "WHAT IT IS", r.sub, w);
         if (!r.detail.empty()) y = section(x, y, "DETAILS", r.detail, w);
-        if (sv.page == SP_Main || sv.page == SP_Slots) {
-            if (sv.journal && sv.page == SP_Slots) y = section(x, y, "NOTE", "The game stopped in the middle of saving last time. Start the game once and let it finish before editing a save here.", w, pal::gold);
-        }
-        if (sv.dirty && sv.page != SP_Slots) y = section(x, y, "UNSAVED CHANGES", "Choose Save changes on the first page of this save to write them. A copy of the save as it is now is made first.", w, pal::gold);
-        (void)y1;
+        if (sv.journal && sv.page == SP_Slots) y = section(x, y, "NOTE", "The game stopped in the middle of saving last time. Start the game once and let it finish before editing a save here.", w, pal::gold);
     }

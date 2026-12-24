@@ -1,0 +1,277 @@
+// [UIT 0581] see gamepics.h. The formats: zstd frames, some with a dictionary from Pack/ZsDic.pack.zs (a SARC archive); BNTX, one
+// block-linear texture. Every offset read from a file is checked against its size: a damaged file is a picture that is not there.
+#include "gamepics.h"
+#include <string.h>
+#include <zstd.h>
+extern "C" {
+#include "../src/gfx/tex/astc.h"
+}
+
+namespace ut {
+
+static uint16_t r16(const unsigned char *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t r32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t r64(const unsigned char *p) { return r32(p) | (uint64_t)r32(p + 4) << 32; }
+static constexpr size_t kMaxFile = 64u << 20;
+
+bool GameFiles::open(const mini::string &r) {
+    close();
+    root = r;
+    if (root.empty()) return false;
+    size_t n = 0;
+    idx.p = (unsigned char *)SDL_LoadFile((root + "/runtime-index.bin").c_str(), &n);
+    idx.n = n;
+    if (idx.p) {
+        count = idx.n >= 24 && !memcmp(idx.p, "TOTKRFS1", 8) ? r64(idx.p + 8) : 0;
+        strs = count ? r64(idx.p + 16) : 0;
+        if (count && count <= (idx.n - 24) / 24 && strs <= idx.n && idx.p[idx.n - 1] == 0) bin = SDL_IOFromFile((root + "/romfs.bin").c_str(), "rb");
+        packed = bin != nullptr;
+        if (packed) return true;
+        idx.free();
+    }
+    SDL_PathInfo pi;
+    return SDL_GetPathInfo((root + "/Pack/ZsDic.pack.zs").c_str(), &pi) && pi.type == SDL_PATHTYPE_FILE;
+}
+
+void GameFiles::close() {
+    if (bin) SDL_CloseIO(bin);
+    bin = nullptr;
+    idx.free(), dic.free();
+    count = strs = 0, packed = dic_tried = false;
+}
+
+bool GameFiles::find(const char *path, uint64_t *off, uint64_t *size) const {
+    uint64_t lo = 0, hi = count;   // the paths are in byte order
+    while (lo < hi) {
+        uint64_t m = (lo + hi) / 2;
+        const unsigned char *e = idx.p + 24 + m * 24;
+        uint64_t at = strs + r32(e + 16);
+        if (at >= idx.n) return false;
+        int c = strcmp((const char *)idx.p + at, path);   // (the file ends in a 0: open())
+        if (!c) { *off = r64(e), *size = r64(e + 8); return true; }
+        if (c < 0) lo = m + 1; else hi = m;
+    }
+    return false;
+}
+
+bool GameFiles::read(const char *path, Bytes *out) {
+    out->free();
+    if (!packed) {
+        size_t n = 0;
+        out->p = (unsigned char *)SDL_LoadFile((root + "/" + path).c_str(), &n);
+        out->n = n;
+        return out->p != nullptr;
+    }
+    uint64_t off, size;
+    if (!find(path, &off, &size) || !size || size > kMaxFile) return false;
+    if (SDL_SeekIO(bin, (Sint64)off, SDL_IO_SEEK_SET) < 0) return false;
+    out->p = (unsigned char *)SDL_malloc((size_t)size);
+    if (!out->p) return false;
+    out->n = (size_t)size;
+    if (SDL_ReadIO(bin, out->p, out->n) != out->n) { out->free(); return false; }
+    return true;
+}
+
+// the file of a SARC archive whose data begins with a zstd dictionary of this id
+static bool sarc_dict(const Bytes &b, unsigned id, const unsigned char **p, size_t *n) {
+    if (b.n < 0x20 || memcmp(b.p, "SARC", 4)) return false;
+    size_t data = r32(b.p + 12), files = r16(b.p + 0x1a);
+    if (data > b.n || 0x20 + files * 16 > b.n) return false;
+    for (size_t i = 0; i < files; i++) {
+        const unsigned char *e = b.p + 0x20 + i * 16;
+        size_t s = r32(e + 8), t = r32(e + 12);
+        if (s > t || t > b.n - data) continue;
+        if (ZSTD_getDictID_fromDict(b.p + data + s, t - s) == id) { *p = b.p + data + s, *n = t - s; return true; }
+    }
+    return false;
+}
+
+bool GameFiles::unzs(const Bytes &in, Bytes *out) {
+    unsigned long long size = ZSTD_getFrameContentSize(in.p, in.n);
+    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN || !size || size > kMaxFile) return false;
+    unsigned id = ZSTD_getDictID_fromFrame(in.p, in.n);
+    const unsigned char *d = nullptr;
+    size_t dn = 0;
+    if (id && !sarc_dict(dic, id, &d, &dn)) return false;
+    ZSTD_DCtx *c = ZSTD_createDCtx();
+    out->p = (unsigned char *)SDL_malloc((size_t)size);
+    out->n = (size_t)size;
+    size_t got = c && out->p ? ZSTD_decompress_usingDict(c, out->p, out->n, in.p, in.n, d, dn) : 0;
+    ZSTD_freeDCtx(c);
+    if (ZSTD_isError(got) || got != out->n) { out->free(); return false; }
+    return true;
+}
+
+bool GameFiles::read_zs(const char *path, Bytes *out) {
+    Bytes z;
+    out->free();
+    if (!dic_tried) {   // the archive of dictionaries needs none itself
+        dic_tried = true;
+        Bytes p;
+        if (read("Pack/ZsDic.pack.zs", &p)) unzs(p, &dic);
+        p.free();
+    }
+    bool ok = read(path, &z) && unzs(z, out);
+    z.free();
+    return ok;
+}
+
+bool bntx_rgba(const unsigned char *b, size_t n, int *pw, int *ph, unsigned char **rgba) {
+    if (n < 0x40 || memcmp(b, "BNTX", 4)) return false;
+    size_t t = 0;
+    for (size_t i = 0; i + 0x2a0 < n && !t; i += 8) if (!memcmp(b + i, "BRTI", 4)) t = i;
+    if (!t) return false;
+    uint32_t fmt = r32(b + t + 0x1c), w = r32(b + t + 0x24), h = r32(b + t + 0x28), layout = r32(b + t + 0x34);
+    if ((fmt >> 8) != 0x2d || !w || !h || w > 2048 || h > 2048 || layout > 5) return false;   // ASTC 4x4
+    // the address of the first mip: a pointer to a list of offsets from the start of the file
+    uint64_t list = r64(b + t + 0x70);
+    if (list + 8 > n) return false;
+    uint64_t at = r64(b + list);
+    uint32_t bx = (w + 3) / 4, by = (h + 3) / 4, gx = (bx * 16 + 63) / 64;   // blocks, and GOBs (64 bytes x 8 rows) across
+    // a mip lower than half a block of GOBs uses a smaller one
+    uint32_t bh = 1u << layout;
+    while (bh > 1 && by <= bh * 4) bh /= 2;
+    uint32_t rows = (by + bh * 8 - 1) / (bh * 8);
+    uint64_t need = (uint64_t)rows * gx * bh * 512;
+    if (at >= n) return false;
+    unsigned char *lin = (unsigned char *)SDL_calloc(bx * by, 16), *px = (unsigned char *)SDL_malloc((size_t)w * h * 4);
+    bool ok = lin && px;
+    for (uint32_t y = 0; ok && y < by; y++)
+        for (uint32_t x = 0; x < bx; x++) {
+            uint32_t X = x * 16, gob = (y / (bh * 8)) * gx * bh + (X / 64) * bh + (y % (bh * 8)) / 8, yy = y % 8, xx = X % 64;
+            uint64_t o = (uint64_t)gob * 512 + ((xx % 64) / 32) * 256 + ((yy % 8) / 2) * 64 + ((xx % 32) / 16) * 32 + (yy % 2) * 16 + xx % 16;
+            if (o + 16 > need || at + o + 16 > n) { ok = false; break; }
+            memcpy(lin + ((size_t)y * bx + x) * 16, b + at + o, 16);
+        }
+    if (ok) astc_decode_ldr(lin, w, h, 4, 4, (fmt & 0xff) == 6, px);
+    SDL_free(lin);
+    if (!ok) { SDL_free(px); return false; }
+    *pw = (int)w, *ph = (int)h, *rgba = px;
+    return true;
+}
+
+// ---------------------------------------------------------------- the pictures
+
+int SDLCALL GamePics::worker(void *self) {
+    GamePics &g = *(GamePics *)self;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    GameFiles f;
+    bool have = f.open(g.root);
+    SDL_LockMutex(g.mu);
+    if (!have) g.off = true;
+    while (!g.quit) {
+        if (g.todo.empty()) { SDL_WaitCondition(g.cv, g.mu); continue; }
+        Pic *p = g.todo.back();   // the newest wish: what is on the screen now
+        g.todo.pop_back();
+        mini::string path = "UI/Tex/Icon/" + p->name + ".bntx.zs";
+        g.busy = 1;
+        SDL_UnlockMutex(g.mu);
+        Bytes b;
+        int w = 0, h = 0;
+        unsigned char *px = nullptr;
+        if (have && f.read_zs(path.c_str(), &b)) bntx_rgba(b.p, b.n, &w, &h, &px);
+        b.free();
+        SDL_LockMutex(g.mu);
+        g.busy = 0;
+        p->px = px, p->w = w, p->h = h;
+        if (!px) p->st = Missing;
+    }
+    SDL_UnlockMutex(g.mu);
+    return 0;
+}
+
+void GamePics::start(const mini::string &romfs) {
+    if (started) return;
+    started = true;
+    root = romfs;
+    if (root.empty()) { off = true; return; }
+    mu = SDL_CreateMutex(), cv = SDL_CreateCondition();
+    th = SDL_CreateThread(worker, "game pictures", this);
+    if (!th) off = true;
+}
+
+GamePics::Pic *GamePics::find(const mini::string &name) {
+    for (Pic *p : pics) if (p->name == name) return p;
+    return nullptr;
+}
+
+SDL_Texture *GamePics::get(SDL_Renderer *ren, const mini::string &name, State *st, double now, double *since) {
+    (void)ren;
+    State dummy;
+    if (!st) st = &dummy;
+    *st = Off;
+    if (!started || !th || name.empty()) return nullptr;
+    SDL_LockMutex(mu);
+    if (off) { SDL_UnlockMutex(mu); return nullptr; }
+    Pic *p = find(name);
+    if (!p) {
+        void *mem = SDL_malloc(sizeof(Pic));
+        if (!mem) { SDL_UnlockMutex(mu); return nullptr; }
+        p = new (mini_place{}, mem) Pic;
+        p->name = name;
+        pics.push_back(p);
+        todo.push_back(p);
+        SDL_SignalCondition(cv);
+    }
+    p->used = now;
+    *st = p->st;
+    if (since) *since = p->since;
+    SDL_Texture *t = p->tex;
+    SDL_UnlockMutex(mu);
+    return t;
+}
+
+void GamePics::frame(SDL_Renderer *ren, double now) {
+    if (!th) return;
+    SDL_LockMutex(mu);
+    int made = 0;
+    for (Pic *p : pics) {
+        if (!p->px || made >= 8) continue;
+        SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, p->w, p->h);
+        if (t) {
+            SDL_UpdateTexture(t, nullptr, p->px, p->w * 4);
+            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+        }
+        SDL_free(p->px);
+        p->px = nullptr, p->tex = t, p->st = t ? Ready : Missing, p->since = now;
+        made++;
+    }
+    if (pics.size() > 400) {   // 100 MB of pictures: those not shown for two seconds go (they are read again when needed)
+        size_t k = 0;
+        for (size_t i = 0; i < pics.size(); i++) {
+            Pic *p = pics[i];
+            if (p->tex && now - p->used > 2) { SDL_DestroyTexture(p->tex); p->~Pic(); SDL_free(p); }
+            else pics[k++] = p;
+        }
+        pics.resize(k);
+    }
+    SDL_UnlockMutex(mu);
+}
+
+bool GamePics::settled() {
+    if (!th) return true;
+    SDL_LockMutex(mu);
+    bool s = off || (todo.empty() && !busy);
+    for (Pic *p : pics) s = s && !p->px;
+    SDL_UnlockMutex(mu);
+    return s;
+}
+
+void GamePics::stop() {
+    if (th) {
+        SDL_LockMutex(mu);
+        quit = true;
+        SDL_SignalCondition(cv);
+        SDL_UnlockMutex(mu);
+        SDL_WaitThread(th, nullptr);
+        th = nullptr;
+    }
+    for (Pic *p : pics) { if (p->tex) SDL_DestroyTexture(p->tex); SDL_free(p->px); p->~Pic(); SDL_free(p); }
+    pics.clear(), todo.clear();
+    if (cv) SDL_DestroyCondition(cv);
+    if (mu) SDL_DestroyMutex(mu);
+    cv = nullptr, mu = nullptr;
+}
+
+}  // namespace ut

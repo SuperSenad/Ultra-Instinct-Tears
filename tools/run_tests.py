@@ -52,6 +52,7 @@ EXTRA = {
 DRIVEN = {
     'test_ap_stub.c': ['sh', 'tools/tests/run_ap_stub.sh'],
     'test_excl_preempt.c': ['sh', 'tools/tests/run_excl_preempt.sh'],
+    'test_gamepics.cpp': ['sh', 'tools/tests/run_gamepics.sh'],
 }
 # Need something this script cannot supply.
 SKIP = {
@@ -194,6 +195,8 @@ def run(path, base, timeout):
     if path.suffix == '.py':
         steps = [({}, [sys.executable, str(path)])]
     elif path.name in DRIVEN:
+        if path.name == 'test_gamepics.cpp' and not sdl3():
+            return done('skip', 'SDL3 not found (UIT_SDL3=<prefix>)')
         steps = [({}, DRIVEN[path.name])]
     else:
         try:

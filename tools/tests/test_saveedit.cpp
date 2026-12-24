@@ -80,7 +80,17 @@ static int write_sample(const char *dir) {
         snprintf(cmd, sizeof cmd, "mkdir -p '%s'", sub);
         if (system(cmd)) return 1;
         mini::string bytes = n == 2 ? mini::string(1000, 'x') : synth();
-        if (n == 1) { Save s; mini::string why; s.load(bytes, &why); s.set_u32("PlayerStatus.CurrentRupee", 48210); bytes = s.data; }
+        if (n == 1) { Save s; mini::string why; s.load(bytes, &why); s.set_u32("PlayerStatus.CurrentRupee", 48210);
+            for (int k = 0; k < C_HORSE; k++) {   // [UIT 0581] fuller lists: an armor set of three at two levels, others
+                Pouch p;
+                if (!s.read_pouch((Cat)k, &p, &why)) return 1;
+                IdList ids = cat_ids((Cat)k);
+                p.items.clear();
+                if (k == C_ARMOR) for (const char *id : {"Armor_001_Head", "Armor_002_Upper", "Armor_001_Lower", "Armor_1151_Head"}) p.items.push_back(make_entry((Cat)k, id));
+                for (int i = 0; i < ids.n && (int)p.items.size() < (k == C_ARROW ? 1 : k == C_BOW ? 20 : 13); i++) p.items.push_back(make_entry((Cat)k, ids.ids[i * 5 % ids.n]));
+                s.write_pouch(p);
+            }
+            bytes = s.data; }
         mini::string err;
         if (!write_file_atomic(mini::string(sub) + "/progress.sav", bytes, &err)) return 1;
         mini::string cap(0x1c8 + 16, 0);

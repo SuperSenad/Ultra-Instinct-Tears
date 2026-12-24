@@ -27,6 +27,7 @@
 #include "platform.h"
 #include "save_backup.h"
 #include "benchcmp.h"      // [UIT 0572] About > Compare benchmarks
+#include "gamepics.h"      // [UIT 0581] the pictures of the Saves tab
 #include "saveedit.h"      // [UIT 0475] the Saves tab
 #include "single_instance.h"
 #include "ui.h"
@@ -1559,6 +1560,7 @@ struct App {
                                          : "Still working. Close again to close the launcher anyway");
             return;
         }
+        if (cmds.empty() && modal.kind == Modal::None && sv_ask_quit()) return;   // [UIT 0581] closed again while it asks: closes
         quit = true;
     }
     // the window title and the taskbar button (SDL 3.4: the Windows taskbar progress) follow the busy dialog
@@ -2684,7 +2686,7 @@ struct App {
             open_path(md);
             break;
         }
-        case B_Quit: confirm("Quit the launcher?", "Your settings are already saved.", "Quit", false, [this] { quit = true; }); break;
+        case B_Quit: if (sv_ask_quit()) break; confirm("Quit the launcher?", "Your settings are already saved.", "Quit", false, [this] { quit = true; }); break;
         }
     }
 
@@ -2896,6 +2898,7 @@ struct App {
         if (sosk) { handle_search_osk(a); return; }
         if (sfield) { handle_search_field(a); return; }
         if (a.a == A_Search) { open_search(); return; }
+        if (sv_key(a)) return;   // [UIT 0581] sections, save, add, dye the set
         if (searching() && (a.a == A_Grab || a.a == A_ModUp || a.a == A_ModDown)) return;   // the load order moves in the full list only
         Item *it = items.empty() ? nullptr : &items[focus[tab]];
         if (grab >= 0 && tab == TAB_MODS) {   // moving a mod: up / down move it, A / B / Y drop it
@@ -2938,8 +2941,8 @@ struct App {
         case A_TabPrev: switch_tab(tab - 1); break;
         case A_TabNext: switch_tab(tab + 1); break;
         case A_JumpTab: switch_tab(a.n); break;
-        case A_PagePrev: page(-1); break;
-        case A_PageNext: page(1); break;
+        case A_PagePrev: if (tab == TAB_SAVES) sv_page_rows(-1); else page(-1); break;
+        case A_PageNext: if (tab == TAB_SAVES) sv_page_rows(1); else page(1); break;
         case A_Home: focus[tab] = 0; clamp_focus(); break;
         case A_End:
             focus[tab] = (int)items.size() - 1;
@@ -3068,6 +3071,7 @@ struct App {
         mini::function<void()> click;
         int slider = -1;                  // click/drag sets this setting from x
         float x0 = 0, x1 = 0;
+        int col = -1;                     // [UIT 0581] a box of the save editor: hover focuses it
     };
     mini::vector<Hit> hits;
     ImVec2 modal_box_a, modal_box_b;   // [UIT 0466] the dialog drawn in the last frame (checkfit)
@@ -3355,8 +3359,9 @@ struct App {
             if (mods.nmods > 1) h.push_back({G_Grab, "Move", A_Grab});
             h.push_back({G_Reset, "Uninstall", A_Reset});
             h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
-        } else if (it && it->kind == Item::Sv) {
-            sv_hints(h, *it);
+        } else if (tab == TAB_SAVES) {
+            sv_hints(h, it);
+            return h;
         } else if (it && it->kind == Item::Button && it->idx == B_ResetGroup) {
             h.push_back({G_Accept, "Reset", A_Accept});
             h.push_back({G_Back, "Close group", A_Back});
@@ -3386,7 +3391,7 @@ struct App {
         else if (now - toast_at < 3.0) msg = toast, col = pal::body, dot = true;
         else if (save_at >= 0) msg = "Saving\xE2\x80\xA6";
         else if (now - saved_at < 2.5) msg = "Saved to ultrainstincttears.cfg", dot = true;
-        else if (tab == TAB_SAVES) msg = sv.page == SP_Slots || sv.slot < 0 ? "Nothing is written to a save until you choose Save changes. A backup is made first" : sv.dirty ? "Changes not saved yet" : "Nothing changed yet", col = sv.page != SP_Slots && sv.slot >= 0 && sv.dirty ? pal::gold : pal::dim;   // [UIT 0475]
+        else if (tab == TAB_SAVES) msg = sv.page == SP_Slots || sv.slot < 0 ? "Nothing is written to a save until you choose Save changes. A backup is made first" : "A backup is made each time you save";   // [UIT 0475]
         else if (!(rb = rebuild_line()).empty()) msg = rb, col = pal::gold;   // [UIT 0389] click: About > Rebuild the game
         else if (update_avail && !running) msg = avail_line(), col = pal::gold;   // [UIT 0320] the one-line notice
         else msg = cfg.exists ? "Changes save automatically" : "No ultrainstincttears.cfg yet: the first change creates it";
@@ -3605,8 +3610,11 @@ struct App {
         bool live = modal.kind == Modal::None;
         // heading
         float y = top + d.px(34), ty = y;
-        ImVec2 tsz = d.measure(d.semi, d.fs(30), kTabNames[tab]);
-        y += d.text(d.semi, d.fs(30), {lx0, y}, pal::text, kTabNames[tab]) + d.px(4);
+        bool so = sv_is_open();   // [UIT 0581] an open save: its name, the save button and the strip of sections
+        mini::string title = so ? sv_slot_name() : mini::string(kTabNames[tab]);
+        if (so) y = ty = top + d.px(20);
+        ImVec2 tsz = d.measure(d.semi, d.fs(30), title);
+        y += d.text(d.semi, d.fs(30), {lx0, y}, pal::text, title) + d.px(4);
         // [UIT 0251] the search field, on the title's line at the right of the list. [UIT 0300] centred on the title
         // row, and its width (+ a gap) is kept free on the right of the title and of the description below it: the
         // description wraps in what is left (more lines on a narrow window; the list then starts lower)
@@ -3618,6 +3626,12 @@ struct App {
         else hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, tab_blurb(), hx1 - lx0);
         hy1 = mini::max(hy1, fy0 + fh);
         float ly0 = mini::max(top + d.px(122), mini::floor(hy1 + d.px(29))), ly1 = bottom - d.px(16);
+        float ptop = top + d.px(34);   // the panel on the right
+        if (so) {
+            sv_save_button(W - d.px(56), mini::floor(ty + tsz.y / 2), live);
+            ptop = sv_strip(lx0, W - d.px(56), hy1 + d.px(14), live) + d.px(18);
+            ly0 = ptop - d.px(4);
+        }
         float vh = ly1 - ly0;
 
         // positions
@@ -3650,7 +3664,7 @@ struct App {
         float rx0 = lx0 - d.px(16), rx1 = lx1;
         // focus highlight eases between rows
         if (!items.empty()) {
-            ImVec4 to = {rx0, ly0 + ys[f] - sc, rx1 - rx0, d.px(items[f].h)};
+            ImVec4 to = sv_focus_rect(items[f], rx0, rx1, ly0 + ys[f] - sc, ly0 + ys[f] - sc + d.px(items[f].h));
             if (!frect_valid || snap) frect = to, frect_valid = true;
             frect.x = ease(frect.x, to.x, 22), frect.y = ease(frect.y, to.y, 22);
             frect.z = ease(frect.z, to.z, 22), frect.w = ease(frect.w, to.w, 22);
@@ -3945,8 +3959,8 @@ struct App {
             float by = ly0 + (vh - th) * (sc / maxs);
             d.rect({bx, by}, {bx + d.px(3), by + th}, alpha(pal::faint, 0.6f), d.px(1.5f));
         }
-        if (sosk || (sfield && !searching()) || (searching() && !smatch)) search_panel(lx1 + d.px(40), top + d.px(34), W - d.px(56), bottom - d.px(24));
-        else detail(lx1 + d.px(40), top + d.px(34), W - d.px(56), bottom - d.px(24));
+        if (sosk || (sfield && !searching()) || (searching() && !smatch)) search_panel(lx1 + d.px(40), ptop, W - d.px(56), bottom - d.px(24));
+        else detail(lx1 + d.px(40), ptop, W - d.px(56), bottom - d.px(24));
     }
 
     // ---------------------------------------------------------------- [UIT 0251] search: drawing
@@ -4315,7 +4329,7 @@ struct App {
             return;
         }
         if (it.kind == Item::Mod) { mod_detail(it.idx, x, y, w, y1 - pad); return; }
-        if (it.kind == Item::Sv) { if (it.idx >= 0 && it.idx < (int)svrows.size()) sv_detail(svrows[it.idx], x, y, w, y1 - pad); return; }
+        if (it.kind == Item::Sv) { if (const SvRow *r = sv_row(it.idx)) sv_detail(*r, x, y, w, y1 - pad); return; }
         if (it.kind == Item::Button) { mods_button_detail(it, x, y, w, y1 - pad); return; }
         if (it.kind != Item::Row) return;
         int i = it.idx;
@@ -5111,6 +5125,9 @@ struct App {
         hits.clear();
         modal_btns.clear();
         if (inst.on) { inst_frame(W, H); return; }   // [UIT 0433]
+        pics.frame(ren, now);   // [UIT 0581]
+        int cols = mini::clamp((int)((W * 0.585f - d.px(48)) / d.s / 150), 4, 9);   // boxes in a row
+        if (cols != sv.cols) { sv.cols = cols; if (tab == TAB_SAVES) sv_refresh(); }
         d.rect({0, 0}, {W, H}, pal::bg);
         if (tab == TAB_PLAY) play_tab(W, H);
         else if (tab == TAB_ABOUT) about_tab(W, H);
@@ -5121,6 +5138,7 @@ struct App {
         if (mouse_moved && modal.kind == Modal::None && drag < 0) {
             for (int k = (int)hits.size() - 1; k >= 0; k--)
                 if (hovered(hits[k].a, hits[k].b)) {
+                    if (hits[k].col >= 0) sv.col = hits[k].col;
                     if (hits[k].item >= 0 && hits[k].item != focus[tab]) { focus[tab] = hits[k].item; follow = false; }
                     if (hits[k].item >= 0) break;
                 }
@@ -5138,6 +5156,7 @@ struct App {
                 slider_set(h, x);
                 return;
             }
+            if (h.col >= 0) sv.col = h.col;
             if (h.item >= 0 && modal.kind == Modal::None) focus[tab] = h.item, set_sfield(false);   // [UIT 0251]
             if (h.click) {
                 auto fn = h.click;     // the handler may rebuild hits
@@ -5200,8 +5219,9 @@ struct App {
         if (ctrl && k.key == SDLK_F && !k.repeat) { push(A_Search); return; }   // [UIT 0251]
         if (ctrl) {
             if (k.key == SDLK_L && !k.repeat) push(A_PlayLog);
-            if (k.key == SDLK_S) { save_at = 0; save_now(); flash("Saved"); }
-            if (k.key == SDLK_Q) quit = true;
+            if (k.key == SDLK_S && !k.repeat && sv_is_open()) { if (modal.kind == Modal::None) sv_save_now(); }   // [UIT 0581] the save that is open
+            else if (k.key == SDLK_S) { save_at = 0; save_now(); flash("Saved"); }
+            if (k.key == SDLK_Q && !sv_ask_quit()) quit = true;
             if (k.key == SDLK_UP) push(A_ModUp, rep);      // Mods tab: move the focused mod up / down the load order
             if (k.key == SDLK_DOWN) push(A_ModDown, rep);
             return;
@@ -5380,6 +5400,7 @@ struct App {
             mx = x, my = y, mouse_moved = true, dev = Device::Keyboard;
         } else if (c == "click") click(mx, my);
         else if (c == "wait") cmd_wait = n;
+        else if (c == "pics") { if (!pics.settled()) cmd_i--; }   // [UIT 0581] until the pictures asked for are there
         else if (c == "shot") shot_path = arg;
         // bindings: bind:KEY opens the dialog for setting KEY; presskey:J / presspad:south / presstrig:right send a press
         // (as from the keyboard / controller); padtype:xbox|ps|nintendo|generic names the controller
@@ -5500,9 +5521,8 @@ struct App {
             mini::string have = query[tab].empty() ? mini::string("-") : query[tab];
             SDL_Log("script: check query %s %s (have %s)", arg.c_str(), have == arg ? "ok" : "FAILED", have.c_str());
         } else if (c == "savefocus") {   // [UIT 0475] savefocus:KEY: focus that row of the Saves tab (slot:0, cat:2, rupees, save ...)
-            bool found = false;
-            for (int k = 0; k < (int)items.size() && !found; k++)
-                if (items[k].kind == Item::Sv && items[k].idx < (int)svrows.size() && svrows[items[k].idx].key == arg) focus[tab] = k, follow = true, found = true;
+            bool found = tab == TAB_SAVES && sv_focus(arg);
+            follow = true;
             SDL_Log("script: savefocus %s %s", arg.c_str(), found ? "ok" : "FAILED");
         } else if (c == "checksave") {   // checksave:page=N|slots=N|dirty=0|1|rupees=N|rows=N (rows on this page)
             size_t eq = arg.find('=');
@@ -5512,8 +5532,15 @@ struct App {
             else if (what == "slots") have = (long long)sv.slots.size();
             else if (what == "dirty") have = sv.dirty ? 1 : 0;
             else if (what == "rupees") have = sv.stats.rupees;
+            else if (what == "section") have = sv_sec();
+            else if (what == "cells") have = (long long)svcells.size();   // [UIT 0581] boxes on this page
             else if (what == "rows") have = (long long)svrows.size();
             SDL_Log("script: check save %s %s (have %lld)", arg.c_str(), have == want ? "ok" : "FAILED", have);
+        } else if (c == "checkdyed") {   // [UIT 0581] checkdyed:DYE=N: armor pieces with this dye
+            size_t eq = arg.find('=');
+            int have = 0, want = atoi(arg.c_str() + eq + 1);
+            for (const save::Entry &e : sv.pouch[save::C_ARMOR].items) have += arg.substr(0, eq) == sv_dye_of(e);
+            SDL_Log("script: check dyed %s %s (have %d)", arg.c_str(), have == want ? "ok" : "FAILED", have);
         } else if (c == "checktab") {
             SDL_Log("script: check tab %d %s (have %d)", n, tab == n ? "ok" : "FAILED", tab);
         } else if (c == "checkopen") {
@@ -5953,6 +5980,7 @@ static int app_main(int argc, char **argv) {
 
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
+    app.pics.stop();   // [UIT 0581]
     if (app.logo) SDL_DestroyTexture(app.logo);
     ImGui::DestroyContext();
     for (auto *p : pads) SDL_CloseGamepad(p);
