@@ -387,15 +387,19 @@ void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int cro
 }
 
 // One window frame: the newest game frame (out, may be NULL: the cycling colour) fitted with its aspect ratio.
+static uint64_t g_pt[2][4];   // [UIT 0579] where present_one's time goes, ns: waiting for its slot, for a screen image, handing over, the GPU; [1]: the generated picture's
 static int present_one(uint64_t n, unsigned slot, out_t *out) {
+    uint64_t *pt = g_pt[out && out->has_gen == 2], p0 = plat_now_ns(), p1, p2;
     if (atomic_exchange(&resized, 0) || !swapchain) {
         vk.vkWaitForFences(vkc.device, FRAMES, in_flight, VK_TRUE, UINT64_MAX);   // the present thread's own work only
         destroy_swapchain();
         if (!create_swapchain()) return 0;
     }
     vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
+    p1 = plat_now_ns(); pt[0] += p1 - p0;
     uint32_t idx;
     VkResult r = vk.vkAcquireNextImageKHR(vkc.device, swapchain, UINT64_MAX, image_ready[slot], VK_NULL_HANDLE, &idx);
+    p2 = plat_now_ns(); pt[1] += p2 - p1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { atomic_store(&resized, 1); return 0; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_check(r, "vkAcquireNextImageKHR"); return 0; }
     vk.vkResetFences(vkc.device, 1, &in_flight[slot]);
@@ -486,12 +490,14 @@ static int present_one(uint64_t n, unsigned slot, out_t *out) {
     r = s == VK_SUCCESS ? vk.vkQueuePresentKHR(vkc.pqueue, &pi) : s;
     vk_pqueue_unlock();
     vk_latency_present_end(lat_id);
+    p1 = plat_now_ns(); pt[2] += p1 - p2;
     if (!vk_check(s, "vkQueueSubmit2")) {
         if (shot) { vkp_shot_release(shot); uit_shot_failed("the frame was not submitted"); }
         return 0;
     }
     // the output image (and FSR's images, present_fsr.c) are free again after this -- also when the present failed
     if (out) vk.vkWaitForFences(vkc.device, 1, &in_flight[slot], VK_TRUE, UINT64_MAX);
+    pt[3] += plat_now_ns() - p1;
     if (shot) uit_shot_ready(shot);   // copied (the fence above): a thread of its own writes the PNG
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store(&resized, 1);
     else if (r != VK_SUCCESS) { vk_check(r, "vkQueuePresentKHR"); return 0; }
@@ -534,6 +540,11 @@ static unsigned present_generated(uint64_t n, unsigned slot, out_t *o) {
             1e9 * (double)(shown - n0) / (double)(now - t0), (unsigned long long)(lost - l0), (double)(now - t0) / 1e9,
             gpu_ms / (double)(shown - n0 ? shown - n0 : 1), pres_ms / (double)(shown - n0 ? shown - n0 : 1), pres_max);
         gpu_ms = pres_ms = pres_max = 0;
+        double k = 1e-6 / (double)(shown - n0 ? shown - n0 : 1);
+        LOG("[UIT 0579]   ms a picture (generated / the game's): its slot %.2f / %.2f, a screen image %.2f / %.2f, handing over %.2f / %.2f, the GPU's copy %.2f / %.2f",
+            (double)g_pt[1][0] * k, (double)g_pt[0][0] * k, (double)g_pt[1][1] * k, (double)g_pt[0][1] * k, (double)g_pt[1][2] * k, (double)g_pt[0][2] * k,
+            (double)g_pt[1][3] * k, (double)g_pt[0][3] * k);
+        memset(g_pt, 0, sizeof g_pt);
         t0 = now; n0 = shown; l0 = lost;
     }
     return (slot + 1) % FRAMES;
