@@ -365,7 +365,7 @@ Launcher **Game > Controller > Keyboard and mouse prompts** (Auto by default). L
    mouse: it changes to your key at once, the hints in the menus too. Touch the controller: back again.
 2. Change a key in the overlay (F1 > Controls): the prompt shows the new one.
 3. Look at the inventory, the map, a shop, the ability wheel and the faded letters around the Talk prompt.
-4. The mouse buttons are a mouse with that button filled; the left stick is W A S D, the right stick a mouse with arrows.
+4. The mouse buttons are a mouse with that button filled; the left stick is W A S D, the right stick the arrow keys.
 5. **Always** keeps the keys with a controller; **Off** is as before.
 
 ## W. The mouse turns the camera and aims the bow (1.1.0 test build 2, 0451, 0454)

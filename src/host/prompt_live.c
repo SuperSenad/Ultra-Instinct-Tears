@@ -139,18 +139,21 @@ static void key_label(const char *tok, const char **sg, char *text, size_t cap) 
 static double sign_size(const char *s) { return !strcmp(s, "space") ? 0.31 : !strcmp(s, "enter") || !strcmp(s, "tab") || !strcmp(s, "back") ? 0.27 : s[0] == 's' || s[0] == 'c' ? 0.26 : 0.22; }
 /* a key h high in the middle of (cx, cy): its face, and under a thin gap the edge towards the player */
 static int key(const Face *f, PShape *o, const char *tok, double cx, double cy, double h) {
-    double r = h * 0.185, rim = h * 0.075, gap = h * 0.05, x0 = cx - h / 2, x1 = cx + h / 2, y0 = cy - h / 2, y1 = cy + h / 2, k = r * 0.4477;
+    int flat = h < 300;   /* one of four in a small space: no edge, a larger letter */
+    double r = h * (flat ? 0.16 : 0.185), rim = flat ? 0 : h * 0.075, gap = flat ? 0 : h * 0.05, x0 = cx - h / 2, x1 = cx + h / 2, y0 = cy - h / 2, y1 = cy + h / 2, k = r * 0.4477;
     ps_round(o, x0, y0 + rim + gap, x1, y1, r, r, 0);
-    ps_move(o, x0, y0 + r), ps_curve(o, x0, y0 + k, x0 + k, y0, x0 + r, y0), ps_line(o, x1 - r, y0), ps_curve(o, x1 - k, y0, x1, y0 + k, x1, y0 + r);
-    ps_line(o, x1, y0 + r + rim), ps_curve(o, x1, y0 + k + rim, x1 - k, y0 + rim, x1 - r, y0 + rim), ps_line(o, x0 + r, y0 + rim);
-    ps_curve(o, x0 + k, y0 + rim, x0, y0 + k + rim, x0, y0 + r + rim);
+    if (!flat) {
+        ps_move(o, x0, y0 + r), ps_curve(o, x0, y0 + k, x0 + k, y0, x0 + r, y0), ps_line(o, x1 - r, y0), ps_curve(o, x1 - k, y0, x1, y0 + k, x1, y0 + r);
+        ps_line(o, x1, y0 + r + rim), ps_curve(o, x1, y0 + k + rim, x1 - k, y0 + rim, x1 - r, y0 + rim), ps_line(o, x0 + r, y0 + rim);
+        ps_curve(o, x0 + k, y0 + rim, x0, y0 + k + rim, x0, y0 + r + rim);
+    }
     const char *sg;
     char t[32];
     key_label(tok, &sg, t, sizeof t);
     double ty = (y0 + rim + gap + y1) / 2;
-    if (sg) { sign(o, sg, cx, ty, h * sign_size(sg), 1); return 1; }
+    if (sg) { sign(o, sg, cx, ty, h * sign_size(sg) * (flat ? 1.35 : 1), 1); return 1; }
     size_t n = strlen(t);
-    return word(f, o, t, cx, ty, h * (n == 1 ? 0.50 : n == 3 ? 0.36 : 0.33), h * (n == 1 ? 0.70 : 0.80), 1);
+    return word(f, o, t, cx, ty, h * (n == 1 ? flat ? 0.68 : h < 400 ? 0.56 : 0.50 : n == 3 ? 0.36 : 0.33), h * (n == 1 ? flat ? 0.78 : 0.70 : 0.84), 1);
 }
 /* a mouse, outlined like the unlit buttons of the game's d-pad, the button meant filled */
 static int mouse(const Face *f, PShape *o, const char *tok, double cx, double cy, double h) {
@@ -195,7 +198,7 @@ static int four(const Face *f, PShape *o, const char *const t[4], int dir, PBox 
         if (s > h) s = h;
         return one(f, o, t[dir & D_UP ? 0 : 1], cx - s / 2 - 12, cy, s) && one(f, o, t[dir & D_UP ? 2 : 3], cx + s / 2 + 12, cy, s);
     }
-    double g = 20, s = (w - 2 * g) / 3 < (h - g) / 2 ? (w - 2 * g) / 3 : (h - g) / 2, y = cy + s / 2 + g / 2, z = cy - s / 2 - g / 2;
+    double g = 26, s = (w - 2 * g) / 3 < (h - g) / 2 ? (w - 2 * g) / 3 : (h - g) / 2, y = cy + s / 2 + g / 2, z = cy - s / 2 - g / 2;
     return one(f, o, t[0], cx, y, s) && one(f, o, t[1], cx - s - g, z, s) && one(f, o, t[2], cx, z, s) && one(f, o, t[3], cx + s + g, z, s);
 }
 /* the keyboard's picture of prompt id within b */
@@ -215,16 +218,7 @@ static int art(const Face *f, PShape *o, int id, PBox b) {
     if (id >= ID_LETTER) return 0;
     int st = id - ID_STICK, dir = kStick[st].dir, left = kStick[st].stick == 'L';
     if (dir == D_PRESS) return key_token(left ? K_LSTICK : K_RSTICK, tok[0], sizeof tok[0]), one(f, o, tok[0], cx, cy, side);
-    if (left) return four(f, o, wasd, dir, b);
-    if (!mouse_camera()) return four(f, o, arrows, dir, b);
-    /* the mouse moved: arrows around it */
-    double mh = h * 0.60, a = h * 0.105, dx = w / 2 - a, dy = h / 2 - a * 0.8;
-    int ok = mouse(f, o, "", cx, cy, dir & (D_UP | D_DOWN) ? mh : h * 0.84);
-    if (dir & D_UP) sign(o, "up", cx, cy + dy, a, 0);
-    if (dir & D_DOWN) sign(o, "down", cx, cy - dy, a, 0);
-    if (dir & D_LEFT) sign(o, "left", cx - dx, cy, a, 0);
-    if (dir & D_RIGHT) sign(o, "right", cx + dx, cy, a, 0);
-    return ok;
+    return four(f, o, left ? wasd : arrows, dir, b);   /* the arrows are the right stick everywhere; the mouse only where it turns the camera */
 }
 /* the faded letters: no key around them. (cx, cy): the middle; k: how large the font is drawn */
 static int letter_art(const Face *f, PShape *o, int b, double cx, double cy, double maxw) {
