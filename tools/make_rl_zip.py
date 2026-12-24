@@ -6,7 +6,7 @@ usage: python3 tools/make_rl_zip.py --zip dist/UltraInstinctTears-src.zip --laun
 RecompLauncher never runs an installer (docs/DEVELOPERS.md "Releases that install cleanly": a portable zip, one folder on top is
 fine, the system and processor in the name, recomplauncher.json at the top next to the program). This is the source package
 (tools/make_source_zip.py) without its UltraInstinctTears/ folder on top, plus the Windows launcher as
-UltraInstinctTearsLauncher.exe: the one program RecompLauncher starts. Its setup step is that launcher with --prepare, which
+UltraInstinctTearsLauncher.exe: the one program RecompLauncher starts (and uit-meshcodec.exe, which it uses for the armor models). Its setup step is that launcher with --prepare, which
 builds the game on the player's PC from tools/ (recomplauncher.json: prepare). Nothing from the game is in it.
 Also writes <zip>.sha256 (the sha256sum format). The notes at the end of the run say what was checked."""
 import argparse
@@ -20,6 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 TOP = 'UltraInstinctTears/'
 LAUNCHER = 'UltraInstinctTearsLauncher.exe'
+HELPER = 'uit-meshcodec.exe'   # [UIT 0585] unpacks the armor models for the save editor; the launcher here is not built again, so it ships too
 MANIFEST = 'recomplauncher.json'
 
 
@@ -35,6 +36,9 @@ def make(src_zip, launcher, out_dir):
     src_zip, launcher, out_dir = pathlib.Path(src_zip), pathlib.Path(launcher), pathlib.Path(out_dir)
     if not launcher.is_file():
         sys.exit(f'make_rl_zip: {launcher} is not there: build the Windows launcher first (tools/build_launcher.py --target windows)')
+    helper = launcher.with_name(HELPER)   # tools/build_launcher.py puts it next to the launcher
+    if not helper.is_file():
+        sys.exit(f'make_rl_zip: {helper} is not there: tools/build_launcher.py did not build it (its output says why)')
     with zipfile.ZipFile(src_zip) as zin:
         version = version_of(zin)
         names = [i for i in zin.infolist() if i.filename.startswith(TOP) and i.filename != TOP]
@@ -48,12 +52,13 @@ def make(src_zip, launcher, out_dir):
             zi = zipfile.ZipInfo(MANIFEST, stamp)   # first: the file RecompLauncher looks for
             zi.compress_type, zi.external_attr = zipfile.ZIP_DEFLATED, 0o100644 << 16
             zout.writestr(zi, zin.read(TOP + MANIFEST))
-            zi = zipfile.ZipInfo(LAUNCHER, stamp)
-            zi.compress_type, zi.external_attr = zipfile.ZIP_DEFLATED, 0o100755 << 16
-            zout.writestr(zi, launcher.read_bytes())
+            for name, file in ((LAUNCHER, launcher), (HELPER, helper)):
+                zi = zipfile.ZipInfo(name, stamp)
+                zi.compress_type, zi.external_attr = zipfile.ZIP_DEFLATED, 0o100755 << 16
+                zout.writestr(zi, file.read_bytes())
             for info in names:
                 rel = info.filename[len(TOP):]
-                if rel in (MANIFEST, LAUNCHER):
+                if rel in (MANIFEST, LAUNCHER, HELPER):
                     continue
                 ni = zipfile.ZipInfo(rel, info.date_time)
                 # the source package is written with DOS attributes; a Unix unzip would make those folders unreadable
@@ -73,7 +78,7 @@ def make(src_zip, launcher, out_dir):
     # what RecompLauncher will read, checked as it is in the zip
     with zipfile.ZipFile(out) as z:
         top = [n for n in z.namelist() if '/' not in n.rstrip('/')]
-        for need in (MANIFEST, LAUNCHER, 'VERSION.txt'):
+        for need in (MANIFEST, LAUNCHER, HELPER, 'VERSION.txt'):
             if need not in top:
                 sys.exit(f'make_rl_zip: {need} is not at the top of {out.name}')
         import check_recomplauncher

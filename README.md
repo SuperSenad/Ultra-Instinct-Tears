@@ -155,7 +155,11 @@ They're **off by default**. When a cheat is off, the game runs its own code unto
 
 ### Save editor
 
-The launcher's **Saves** tab can open your save and change what's in it. It works on your own save files, so keep a backup before you try something big.
+The launcher's **Saves** tab can open your save and change what's in it. Weapons, armor, materials and the rest are shown as boxes with the game's own pictures.
+
+Armor can be dyed right there, one piece or the whole set, and you see it on Link in 3D before you save. Turn and zoom with the right stick or the mouse. The pictures and models are read from your own copy of the game.
+
+Your save is copied to `backups\save-editor` before every change, and you can put an older one back from the same tab.
 
 ### Screenshots
 
