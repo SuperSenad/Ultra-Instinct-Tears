@@ -7,7 +7,8 @@
 #include <stdint.h>
 typedef struct { uint64_t last_gen, last_n; double interval; } fg_pace;   // interval: ns a game frame, smoothed (0: not known)
 // The generated picture before the game's frame number n went out at now. Returns when frame n is due (now itself: at once).
-static inline uint64_t fg_pace_gen(fg_pace *p, uint64_t now, uint64_t n) {
+// [UIT 0579] waiting: the frame after it is ready already, so this one goes out after a quarter of a game frame, to catch up.
+static inline uint64_t fg_pace_gen(fg_pace *p, uint64_t now, uint64_t n, int waiting) {
     uint64_t frames = n > p->last_n ? n - p->last_n : 1;
     double dt = p->last_gen && now > p->last_gen ? (double)(now - p->last_gen) / (double)frames : 0;
     int gap = p->last_gen && now > p->last_gen && now - p->last_gen >= 100000000ull;
@@ -16,5 +17,20 @@ static inline uint64_t fg_pace_gen(fg_pace *p, uint64_t now, uint64_t n) {
     if (gap) { p->interval = 0; return now; }                     // loading, a menu: start again
     // a clearly different speed counts at once, small changes slowly
     p->interval = p->interval > 0 && dt < p->interval * 1.5 && dt > p->interval / 1.5 ? p->interval + (dt - p->interval) * 0.1 : dt;
-    return now + (uint64_t)(p->interval / 2);
+    return now + (uint64_t)(p->interval / (waiting ? 4 : 2));
+}
+// [UIT 0579] The finished frames that wait to be shown. Without frame generation only the newest counts, so nothing is shown later
+// than it could be. With it a frame that came while the pair before it was on its way out is kept, and shown next: at 60 FPS the
+// pair takes 8 of the 16.7 ms, so two frames finished close together happen several times a second, and the older one was lost
+// (seen in the game: 57 of 60 frames a second got their generated picture).
+typedef struct { int pending, gen; uint64_t seq; } fg_out;
+static inline int fg_next(const fg_out *o, int n) {   // which goes out next (-1: none): the oldest
+    int k = -1;
+    for (int i = 0; i < n; i++) if (o[i].pending && (k < 0 || o[i].seq < o[k].seq)) k = i;
+    return k;
+}
+static inline int fg_drop(const fg_out *o, int n) {   // which is given up now that another came (-1: none; ask again until none)
+    int c = 0, newest = -1, oldest = fg_next(o, n);
+    for (int i = 0; i < n; i++) if (o[i].pending) { c++; if (newest < 0 || o[i].seq > o[newest].seq) newest = i; }
+    return c > (newest >= 0 && o[newest].gen ? 2 : 1) ? oldest : -1;
 }

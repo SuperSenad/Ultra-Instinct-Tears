@@ -33,6 +33,7 @@
 #define LOG(...) uit_logline("[totk-vk] " __VA_ARGS__)
 #define FRAMES 2          // frames in flight
 #define MAX_IMAGES 8
+int vk_fg_on(void);   // vk_fg.cpp
 
 static SDL_Window *g_window;
 static VkSwapchainKHR swapchain;
@@ -170,6 +171,7 @@ static int create_swapchain(void) {
     atomic_store(&g_mode_now, (int)mode);
     uint32_t count = caps.minImageCount + 1;
     if (triple && count < 3) count = 3;               // three images: one shown, one queued, one being drawn
+    if (vk_fg_on() && mode == VK_PRESENT_MODE_MAILBOX_KHR && count < 4) count = 4;   // [UIT 0579] two pictures a frame
     if (dbl) count = caps.minImageCount > 2 ? caps.minImageCount : 2;   // as few as the display allows
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > MAX_IMAGES) count = MAX_IMAGES;
@@ -208,7 +210,8 @@ static VkClearColorValue frame_colour(uint64_t n) {
 }
 
 // ---- output images: written by the replay thread, shown by the present thread
-#define OUTS 3
+#define OUTS 4   // [UIT 0579] the fourth only with frame generation (outs_n)
+static int outs_n(void) { return vk_fg_on() ? OUTS : 3; }
 typedef struct {
     VkImage img; VkDeviceMemory mem; uint32_t w, h;
     int f16;                     // [UIT 0492] R16G16B16A16_SFLOAT (HDR10: the game's float frame), else B8G8R8A8_UNORM
@@ -295,12 +298,21 @@ static VkpShot *shot_record(VkCommandBuffer cb, VkImage img, int dx, int dy, int
 int vkp_active(void) { return swapchain != VK_NULL_HANDLE || g_window != NULL; }
 
 int vkp_out_acquire(uint32_t w, uint32_t h, VkImage *image) { return vkp_out_acquire_fmt(w, h, 0, image); }
+static uint64_t g_given_up;   // finished frames never shown (mu)
+static int pending_of(int drop) {   // [UIT 0579] fg_pace.h, with mu held
+    fg_out f[OUTS];
+    for (int i = 0; i < OUTS; i++) f[i] = (fg_out){g_out[i].state == 1, g_out[i].has_gen != 0, g_out[i].seq};
+    return drop ? fg_drop(f, OUTS) : fg_next(f, OUTS);
+}
+static int pending_drop(void) { return pending_of(1); }
+static int pending_next(void) { return pending_of(0); }
 int vkp_out_acquire_fmt(uint32_t w, uint32_t h, int f16, VkImage *image) {
     pthread_mutex_lock(&mu);
     int pick = -1;
-    for (int i = 0; i < OUTS && pick < 0; i++) if (g_out[i].state == 0) pick = i;
+    for (int i = 0; i < outs_n() && pick < 0; i++) if (g_out[i].state == 0) pick = i;
     if (pick < 0)   // none free: overwrite the oldest pending one (it was never shown; newer frames win)
         for (int i = 0; i < OUTS; i++) if (g_out[i].state == 1 && (pick < 0 || g_out[i].seq < g_out[pick].seq)) pick = i;
+    if (pick >= 0 && g_out[pick].state == 1) g_given_up++;
     if (pick >= 0) g_out[pick].state = 3;   // being written
     if (pick >= 0 && pick == g_last_out) g_last_out = -1;   // its picture is going: a repaint has none to show
     pthread_mutex_unlock(&mu);
@@ -368,8 +380,7 @@ void vkp_out_ready(int slot, VkSemaphore timeline, uint64_t value, const int cro
     out_t *o = &g_out[slot];
     o->timeline = timeline; o->value = value; o->seq = ++g_out_seq; o->state = 1; o->frame = frame;
     if (crop) memcpy(o->crop, crop, sizeof o->crop); else memset(o->crop, 0, sizeof o->crop);
-    for (int i = 0; i < OUTS; i++)   // older pending frames are never shown
-        if (i != slot && g_out[i].state == 1 && g_out[i].seq < o->seq) g_out[i].state = 0;
+    for (int d; (d = pending_drop()) >= 0;) { g_out[d].state = 0; g_given_up++; }   // older pending frames are never shown (one is, with a generated picture)
     frames_in++;
     pthread_cond_signal(&cv);
     pthread_mutex_unlock(&mu);
@@ -494,17 +505,36 @@ static _Atomic uint64_t g_gen_shown;
 uint64_t vkp_generated(void) { return atomic_load(&g_gen_shown); }
 static unsigned present_generated(uint64_t n, unsigned slot, out_t *o) {
     static fg_pace pace;
-    static uint64_t t0, n0;
+    static uint64_t t0, n0, l0;
     out_t between = *o;
     between.img = o->gen; between.frame = 0; between.has_gen = 2;   // (frame 0: not one of the game's, for the low latency markers)
+    // [UIT 0579] first the GPU finishes the frame. The frame comes here when its work was handed over, up to a whole frame before it
+    // is done: timed from then, the generated picture and the game's own could reach the screen together, and both held a
+    // screen image while they waited, which kept the next pair waiting for one (57 of 60 frames a second had their pair)
+    static double gpu_ms, pres_ms, pres_max;
+    uint64_t a0 = plat_now_ns();
+    if (o->timeline) {
+        VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &o->timeline, .pValues = &o->value};
+        vk.vkWaitSemaphores(vkc.device, &wi, 100000000ull);
+    }
+    uint64_t a1 = plat_now_ns();
     if (!present_one(n, slot, &between)) return slot;
-    uint64_t now = plat_now_ns(), due = fg_pace_gen(&pace, now, o->seq), shown = atomic_fetch_add(&g_gen_shown, 1) + 1;
+    uint64_t a2 = plat_now_ns();
+    gpu_ms += (double)(a1 - a0) / 1e6; pres_ms += (double)(a2 - a1) / 1e6;
+    if ((double)(a2 - a1) / 1e6 > pres_max) pres_max = (double)(a2 - a1) / 1e6;
+    pthread_mutex_lock(&mu);
+    int waiting = pending_next() >= 0;   // [UIT 0579]
+    uint64_t lost = g_given_up;
+    pthread_mutex_unlock(&mu);
+    uint64_t now = plat_now_ns(), due = fg_pace_gen(&pace, now, o->seq, waiting), shown = atomic_fetch_add(&g_gen_shown, 1) + 1;
     if (due > now) plat_sleep_until_ns(due);
-    if (!t0) { t0 = now; n0 = shown; }
+    if (!t0) { t0 = now; n0 = shown; l0 = lost; }
     else if (now - t0 >= 10000000000ull) {
-        LOG("[UIT 0574] frame generation: %.1f pictures a second shown, %.1f of them drawn by the game", 2e9 * (double)(shown - n0) / (double)(now - t0),
-            1e9 * (double)(shown - n0) / (double)(now - t0));
-        t0 = now; n0 = shown;
+        LOG("[UIT 0574] frame generation: %.1f pictures a second shown, %.1f of them drawn by the game; %llu frames in %.0f s finished too close together to be shown; waits a frame: the GPU %.2f ms, the screen %.2f ms (longest %.1f)", 2e9 * (double)(shown - n0) / (double)(now - t0),
+            1e9 * (double)(shown - n0) / (double)(now - t0), (unsigned long long)(lost - l0), (double)(now - t0) / 1e9,
+            gpu_ms / (double)(shown - n0 ? shown - n0 : 1), pres_ms / (double)(shown - n0 ? shown - n0 : 1), pres_max);
+        gpu_ms = pres_ms = pres_max = 0;
+        t0 = now; n0 = shown; l0 = lost;
     }
     return (slot + 1) % FRAMES;
 }
@@ -516,12 +546,12 @@ static void *present_thread(void *unused) {
     unsigned slot = 0;
     for (;;) {
         pthread_mutex_lock(&mu);
-        while (frames_in == shown && repaints == repainted) pthread_cond_wait(&cv, &mu);
+        while (frames_in == shown && repaints == repainted && pending_next() < 0) pthread_cond_wait(&cv, &mu);
         int fresh = frames_in != shown;
-        shown = frames_in;   // frames that came while the last one was shown are skipped: only the newest counts
+        shown = frames_in;   // frames that came while the last one was shown are skipped: only the newest counts (vkp_out_ready)
         repainted = repaints;
-        int pick = -1;
-        for (int i = 0; i < OUTS; i++) if (g_out[i].state == 1 && (pick < 0 || g_out[i].seq > g_out[pick].seq)) pick = i;
+        int pick = pending_next();   // [UIT 0579]
+        if (pick >= 0) fresh = 1;
         if (pick < 0 && !fresh && g_last_out >= 0 && g_out[g_last_out].state == 0) pick = g_last_out;   // a repaint
         if (pick >= 0) { g_out[pick].state = 2; g_last_out = pick; }
         pthread_mutex_unlock(&mu);
