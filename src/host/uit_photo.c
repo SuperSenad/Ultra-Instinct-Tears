@@ -16,6 +16,7 @@
 // Ways out: leaving, the camera no longer running (loading, a menu that opened after all) and the window closing.
 #include "uit_photo.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -53,6 +54,8 @@ typedef struct { uint64_t object; UitV3 at, to; int n; } Seen;
 static Seen seen[8];
 static int nseen;
 static uint64_t mine;                    // the object the picture is taken with
+static uint64_t mine_too[7];             // others at the same place (the game keeps two for the player): they go where it goes
+static int ntoo;
 
 static uint64_t rd64(uint64_t a) { uint64_t v; memcpy(&v, (const void *)(uintptr_t)a, 8); return v; }
 static uint32_t rd32(uint64_t a) { uint32_t v; memcpy(&v, (const void *)(uintptr_t)a, 4); return v; }
@@ -120,14 +123,17 @@ static void end_now(void) {   // state is LEAVING and this thread took it
 }
 static void fail(const char *why) { atomic_store(&note, why); }
 
-// The one the player sees: they all have usable numbers; the most often updated, then the first
+// Menus have a camera of their own that is always there and never moves: at 0, 0, 10, looking at 0, 0, 0.
+static int menu_camera(const Seen *s) { return fabs(s->at.x) < 0.01 && fabs(s->at.y) < 0.01 && fabs(s->at.z - 10) < 0.01; }
+static int same_place(const UitV3 *a, const UitV3 *b) { return fabs(a->x - b->x) < 0.5 && fabs(a->y - b->y) < 0.5 && fabs(a->z - b->z) < 0.5; }
+// The one the player sees: not the menus', with usable numbers; the most often updated, then the first
 static int pick(void) {
     int b = -1;
     for (int i = 0; i < nseen; i++) {
         float fov = rdf(seen[i].object + 0x13c);
         fprintf(stderr, "[photo] camera %d: %#llx, %d updates, at %.1f %.1f %.1f, view %.3f, shape %.3f\n", i, (unsigned long long)seen[i].object, seen[i].n,
                 seen[i].at.x, seen[i].at.y, seen[i].at.z, fov, rdf(seen[i].object + 0x140));
-        if (!(fov > 0.05f && fov < 3.0f)) continue;
+        if (!(fov > 0.05f && fov < 3.0f) || menu_camera(&seen[i])) continue;
         if (b < 0 || seen[i].n > seen[b].n) b = i;
     }
     return b;
@@ -148,7 +154,10 @@ void uit_photo_camera(Cpu *c) {
         if (i < nseen) seen[i].at = at, seen[i].to = to, seen[i].n++;
         if (now - atomic_load(&asked_at) > 60 * NS_MS && !mine) {   // a few frames looked at
             int b = pick();
-            if (b >= 0 && uph_start(&cam, seen[b].at, seen[b].to)) mine = seen[b].object, first = cam, step_at = now, start = 1;
+            if (b >= 0 && uph_start(&cam, seen[b].at, seen[b].to)) {
+                mine = seen[b].object, first = cam, step_at = now, start = 1, ntoo = 0;
+                for (int k = 0; k < nseen; k++) if (k != b && ntoo < 7 && same_place(&seen[k].at, &seen[b].at)) mine_too[ntoo++] = seen[k].object;
+            }
         }
         pthread_mutex_unlock(&lock);
         if (!start) return;
@@ -162,15 +171,19 @@ void uit_photo_camera(Cpu *c) {
         st = ON;
     }
     if (st != ON) return;
-    if (object != mine) return;
+    int main_one = object == mine, ours = main_one;
     pthread_mutex_lock(&lock);
-    UitPhotoIn in = held;
-    in.look_yaw = look_yaw, in.look_pitch = look_pitch, look_yaw = look_pitch = 0;
-    double dt = (double)(now - step_at) * 1e-9;
-    step_at = now;
-    if (go_home) go_home = 0, uph_reset(&cam, &first);
-    cam.zoom = uph_clamp(cam.zoom * exp(-wheel * 0.08), UIT_PHOTO_ZOOM_MIN, UIT_PHOTO_ZOOM_MAX), wheel = 0;
-    uph_step(&cam, &in, dt);
+    for (int i = 0; i < ntoo; i++) ours |= object == mine_too[i];
+    if (!ours) { pthread_mutex_unlock(&lock); return; }
+    if (main_one) {
+        UitPhotoIn in = held;
+        in.look_yaw = look_yaw, in.look_pitch = look_pitch, look_yaw = look_pitch = 0;
+        double dt = (double)(now - step_at) * 1e-9;
+        step_at = now;
+        if (go_home) go_home = 0, uph_reset(&cam, &first);
+        cam.zoom = uph_clamp(cam.zoom * exp(-wheel * 0.08), UIT_PHOTO_ZOOM_MIN, UIT_PHOTO_ZOOM_MAX), wheel = 0;
+        uph_step(&cam, &in, dt);
+    }
     UitPhotoCam k = cam;
     pthread_mutex_unlock(&lock);
     UitV3 f = uph_forward(&k), u = uph_up(&k);
@@ -207,7 +220,7 @@ const char *uit_photo_enter(void) {
     uint64_t now = runtime_now_ns(), t = atomic_load(&camera_at);
     if (!t || now - t > QUIET_NS || uit_md_blocked()) return "Photo mode works while you play, not in menus or scenes.";
     pthread_mutex_lock(&lock);
-    nseen = 0, mine = 0, look_yaw = look_pitch = wheel = 0, go_home = 0;
+    nseen = 0, mine = 0, ntoo = 0, look_yaw = look_pitch = wheel = 0, go_home = 0;
     memset(&held, 0, sizeof held);
     pthread_mutex_unlock(&lock);
     atomic_store(&note, NULL);

@@ -35,11 +35,13 @@ static void camera(int i, double x) {   // the game's own camera, looking north 
     set_s(&cpu, 7, 0), set_s(&cpu, 16, 1), set_s(&cpu, 6, 0);
     uit_photo_camera(&cpu);
 }
-static void frame(void) { t_now += 16 * NS_MS; camera(0, 5); camera(0, 5); camera(1, 900); uit_photo_present(t_now); }
+// the camera of the menus, updated more often than any: found in the real game, where it was taken for the player's
+static void menus(void) { cpu.x[19] = CAMERA(3); set_d(&cpu, 1, 0), set_d(&cpu, 2, 0), set_d(&cpu, 0, 10), set_d(&cpu, 3, 0), set_d(&cpu, 4, 0), set_d(&cpu, 5, 0); uit_photo_camera(&cpu); }
+static void frame(void) { t_now += 16 * NS_MS; menus(), menus(), menus(); camera(0, 5); camera(0, 5); camera(2, 5); camera(1, 900); uit_photo_present(t_now); }
 static float freg(int k) { float f; memcpy(&f, &cpu.v[k], 4); return f; }
 int main(void) {
     if (mmap((void *)(uintptr_t)MAIN_BASE, 0x6000000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED) { puts("test_photo_mode: skipped (no memory there)"); return 0; }
-    for (int i = 0; i < 2; i++) putf(CAMERA(i) + 0x13c, 0.9f), putf(CAMERA(i) + 0x140, 1.7778f);
+    for (int i = 0; i < 4; i++) putf(CAMERA(i) + 0x13c, 0.9f), putf(CAMERA(i) + 0x140, 1.7778f);
     CHECK(uit_photo_enter() != NULL && !uit_photo_active());   // nothing has run yet
     frame();
     CHECK(uit_photo_enter() == NULL && uit_photo_active());
@@ -63,6 +65,7 @@ int main(void) {
     uit_photo_input(&in);
     for (int i = 0; i < 60; i++) frame();
     camera(0, 5); CHECK(dreg(&cpu, 0) < 16 && zoom < 0.6f && fabs(dreg(&cpu, 1) - 5) < 1e-6);
+    { double z = dreg(&cpu, 0); camera(2, 5); CHECK(dreg(&cpu, 0) == z); menus(); CHECK(dreg(&cpu, 0) == 10); }   // the player's other camera goes along, the menus' stays
     *vis(1) = 1; frame(); CHECK(!*vis(1));   // the game shows a screen meanwhile: hidden, and it comes back later
     in = (UitPhotoIn){0}; uit_photo_input(&in); uit_photo_home(); frame();
     camera(0, 5); CHECK(fabs(dreg(&cpu, 0) - 20) < 1e-6);
@@ -83,7 +86,7 @@ int main(void) {
     for (int i = 0; i < 200; i++) t_now += 16 * NS_MS, uit_photo_present(t_now);
     CHECK(!uit_photo_active() && pauses == 0 && *vis(0) == 1 && *vis(2) == 0 && uit_photo_note());
     // broken numbers are never taken
-    frame(); CHECK(!uit_photo_enter()); putf(CAMERA(0) + 0x13c, 0), putf(CAMERA(1) + 0x13c, 9);
+    frame(); CHECK(!uit_photo_enter()); putf(CAMERA(0) + 0x13c, 0), putf(CAMERA(1) + 0x13c, 9), putf(CAMERA(2) + 0x13c, 0);
     for (int i = 0; i < 9; i++) frame();
     CHECK(pauses == 0); uit_photo_leave(); frame(); CHECK(!uit_photo_active());
     printf("photo mode: %d checks, %d failed\n", n, bad);

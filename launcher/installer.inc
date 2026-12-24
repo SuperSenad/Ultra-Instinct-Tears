@@ -325,6 +325,13 @@
         inst.folder_ok = 1;
         inst.folder_note = inst.free >= 0 ? gb(inst.free) + " free. The game needs about " + gb(kInstNeed) + "." : "The game needs about " + gb(kInstNeed) + ".";
     }
+    // [UIT 0586] an installed version later than this installer's: 1.3.2-4-g... is after 1.3.2
+    bool inst_older(const mini::string &installed) const {
+        int a[4] = {}, b[4] = {};
+        sscanf(inst.version.c_str(), "%d.%d.%d-%d", a, a + 1, a + 2, a + 3), sscanf(installed.c_str(), "%d.%d.%d-%d", b, b + 1, b + 2, b + 3);
+        for (int i = 0; i < 4; i++) if (a[i] != b[i]) return a[i] < b[i];
+        return false;
+    }
     bool inst_same_version(const mini::string &commit) const { return !commit.empty() && commit == inst.commit; }
 
     // ---------------------------------------------------------------- page 3: the game files (checked in a thread)
@@ -1735,13 +1742,14 @@
             if (!inst.remembered.empty()) {
                 mini::string v, c;
                 inst_parse_version(read_shared(join(inst.remembered, "VERSION.txt")), &v, &c);
-                bool same = inst_same_version(c);
+                bool same = inst_same_version(c), older = !same && inst_older(v);
                 head("Welcome back", "Ultra Instinct Tears is already installed in " + inst.remembered + (v.empty() ? mini::string() : " (version " + v + ")") + ". " +
                      (same ? "This installer has the same version. It can repair it, keeping your saves and settings."
+                           : older ? "This installer has an older version, " + inst.version + ". Installing it goes back to that one, keeping your saves and settings."
                            : "This installer has version " + inst.version + ". It can update it, keeping your saves and settings."));
                 inst_buttons(x + cw, by, {{"Install somewhere else", 0, [this] { inst.remembered.clear(); inst.folder.clear(); inst_go(IP_Folder); }, false, true},
                                           {"Open the launcher", 0, [this] { inst_use_remembered(true); }, false, true},
-                                          {same ? "Repair" : "Update", 1, [this] { inst_use_remembered(false); }, true, true}});
+                                          {same ? "Repair" : older ? "Go back" : "Update", 1, [this] { inst_use_remembered(false); }, true, true}});
                 break;
             }
             head("Welcome", "This sets up Ultra Instinct Tears, a PC version of The Legend of Zelda: Tears of the Kingdom (version 1.4.3) that's "

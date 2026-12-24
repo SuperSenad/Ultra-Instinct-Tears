@@ -2734,7 +2734,10 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     o->s = s;
     if (o->kb.active) { kb_draw(o, d, f); return d->n; }   // [UIT 0177] only the dialog
     if (!o->open) {
+        int fps = o->show_fps, graph = o->show_graph;
+        if (o->photo == 2) o->show_fps = o->show_graph = 0;   // [UIT 0585] Hide: nothing but the picture
         hud(o, d, f);
+        o->show_fps = fps, o->show_graph = graph;
         if (o->photo == 1) photo_strip(o, d, f);   // [UIT 0585]
         return d->n;
     }
