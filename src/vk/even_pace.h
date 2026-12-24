@@ -10,6 +10,7 @@
 typedef struct {
     uint64_t ready, due, seq;    // the last frame: finished, sent, its number
     double period, keep;         // ns: a frame, smoothed; how long one is kept
+    double step, skip;           // ns between two frames that get here, smoothed; how many are left out before one, smoothed
     // for the log
     double sum_keep; uint64_t n, late;
 } even_pace;
@@ -21,11 +22,17 @@ static inline uint64_t even_pace_due(even_pace *p, uint64_t now, uint64_t seq) {
     p->ready = now; p->seq = seq;
     if (start) {   // the first one, after loading or a menu, or at a clearly different rate: from here
         p->period = dt > 0 && dt <= 1e8 ? dt / (double)frames : 0;
+        p->step = p->period * (double)frames; p->skip = 0;
         if (p->keep < EVEN_MIN_NS) p->keep = EVEN_MIN_NS;
         return p->due = now;
     }
     p->period += (dt / (double)frames - p->period) * 0.04;
-    double due = (double)p->due + p->period * (double)frames, early = due - (double)now, most = p->period * 0.45;
+    p->step += (dt - p->step) * 0.04;
+    p->skip += ((double)(frames > 4 ? 4 : frames) - 1 - p->skip) * 0.04;
+    // One frame left out now and then: its time stays free. The game faster than the screen (165 FPS at 120 Hz) leaves one out all
+    // the time: then every frame that gets here takes an equal turn, instead of 6 ms, 12 ms, 6 ms.
+    double turn = p->skip > 0.08 ? p->step : p->period * (double)frames;
+    double due = (double)p->due + turn, early = due - (double)now, most = p->period * 0.45;
     if (most > EVEN_MAX_NS) most = EVEN_MAX_NS;
     // late: keep the next ones longer, at once; otherwise a little less every frame (half in about 6 seconds)
     if (early < 0) p->keep += -early * 0.5; else p->keep *= 0.999;

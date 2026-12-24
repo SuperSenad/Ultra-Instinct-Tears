@@ -39,6 +39,19 @@ int main(void) {
     printf("60 FPS, even: %.1f%% uneven, kept %.2f ms, %.2f FPS\n", off * 100, keep, rate);
     CHECK(off < 0.001 && keep < 1.5 && fabs(rate - 60) < 0.1);
     for (int fps = 60; fps <= 240; fps += 20) { even_pace q = {0}; off = run(&q, &t, 3000, 1000.0 / fps, 100.0 / fps, 0, 0, &keep, &rate, &raw); CHECK(off < 0.02 && fabs(rate / fps - 1) < 0.01); }
+    // the game faster than the screen: 120 of 165 (140, 240) frames a second get here, evenly: they stay even
+    for (int game = 140; game <= 240; game += 25) {
+        even_pace q = {0}; uint64_t t0 = t, last = 0; int bad = 0;
+        for (int i = 0; i < 3000; i++) {
+            t += (uint64_t)((8.333 + 0.6 * (rnd() - 0.5)) * 1e6);
+            uint64_t d = even_pace_due(&q, t, (uint64_t)((double)(t - t0) / 1e9 * game));
+            CHECK(d >= t && d < t + 8000000);
+            if (i > 200) bad += d - last > 10400000 || d - last < 6250000;
+            last = d;
+        }
+        printf("%d FPS on a 120 Hz screen: %.1f%% uneven\n", game, bad / 28.0);
+        CHECK(bad < 28);
+    }
     // a hitch, a pause, frames that were given up: from there on at once again, never far behind
     t += 60000000; CHECK(even_pace_due(&p, t, 100000) == t);
     t += 3000000000ull; CHECK(even_pace_due(&p, t, 100001) == t);
