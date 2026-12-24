@@ -61,7 +61,7 @@ The original game runs at 30 FPS. UIT gives you options to target **30 or 60 FPS
 
 A lot of the work has gone into the CPU side of the game: improving translated game code, spreading work across more threads, improving thread placement on hybrid Intel CPUs, and reducing overhead when submitting frames. There are also options for stutter and CPU behavior, so you can compare settings on your own system instead of being stuck with one set of tweaks.
 
-If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**. If you don't want to go through the steps, the same page can use a ready-made recording from my PC instead.
+If you want to take it further, the launcher includes **Profile-Guided Optimization (PGO)**. It rebuilds the game code using a profile collected while you play, allowing the compiler to optimize around the way the game actually runs. You can find it under **About > Faster game code (PGO)**.
 
 On an NVIDIA card, **Graphics > More display settings > Skip the Windows desktop (NVIDIA)** can send the fullscreen picture straight to your screen instead of through the Windows desktop. On our test PC (RTX 3080 Ti, 4K) that was about 8% more frames in Lookout Landing.
 

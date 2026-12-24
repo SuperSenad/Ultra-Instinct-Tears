@@ -193,7 +193,8 @@ CASES = [
     ("pgo normal", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Profiling version built;ok;check:TOTK_FPS=60", None),
     ("pgo normal close", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     # [UIT 0466] three long buttons (step 3 waiting): they wrap to stay inside the dialog
-    ("pgo shared", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;alt;waittask;title:Fast version built;bodyhas:ready-made;ok", None),   # [UIT 0571]
+    # (the ready-made recording is not offered yet: launcher/main.cpp kReadyMadeRecording)
+    #("pgo shared", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;alt;waittask;title:Fast version built;bodyhas:ready-made;ok", None),   # [UIT 0571]
     ("pgo buttons fit", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);wait:2;checkfit;cancel;title:", None),
     ("pgo profiling", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);ok;waittask;title:Fast version built;ok", None),
     ("pgo profiling none", True, USER_CFG, "press:pgo;waittask;title:Faster game code (PGO);alt;waittask;title:Back on the normal build;ok", None),

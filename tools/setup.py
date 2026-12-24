@@ -120,6 +120,7 @@ PGO_PACKAGES = (
      'be6386e7d28fdea73fdc03f5627183f06486052e1d51e01f2a411f6d0870233c',
      ('clang64/bin/llvm-profdata.exe',)),
 )
+SHARED_ONLINE = False   # the recording below is not on the project's page yet: the launcher and the guide do not offer it
 # [UIT 0571] The ready-made speed recording: which functions of the translated code ran how often while the project's owner
 # played (a merged LLVM profile: function names like f_80012345 and counts; no game code or data). The compiler uses it for
 # every function that is the same here and ignores the rest. Made with the pinned clang 23.1.3, which also reads it.
@@ -610,7 +611,7 @@ def pgo_guide(state, home=ROOT, commands=True):
              '2. Play the way you normally do: explore, have a fight, use Ultrahand, visit the sky, a cave and a town. '
              'Then close the game normally. You can play more than once; every session adds to the counts.',
              '3. Build the fast version from your play. Later updates keep using it.',
-             'Or skip the steps and use the ready-made recording, made on the developer\'s PC.',
+             *(['Or skip the steps and use the ready-made recording, made on the developer\'s PC.'] if SHARED_ONLINE else []),
              '']
     old = ''
     if stale and not cur:

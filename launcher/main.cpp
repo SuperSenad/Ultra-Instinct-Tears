@@ -1275,6 +1275,7 @@ struct App {
                    opt == "--pgo" ? "Step 3: building the fast version" : opt == "--pgo-shared" ? "Building the fast version" : "Step 1: building the profiling version",
                    "Getting ready...");
     }
+    static constexpr bool kReadyMadeRecording = false;   // [UIT 0571] shown once a recording is online (tools/setup.py SHARED_ONLINE)
     void pgo_guide_done(int code) {
         auto ls = split(read_text(task_out), '\n');
         mini::string state, body;
@@ -1299,7 +1300,7 @@ struct App {
             modal.ok = "Step 1: build the profiling version";
             modal.on_ok = [this] { pgo_build("--pgo-profile"); };
             if (raws > 0) { modal.alt = "Step 3: build the fast version"; modal.on_alt = [this] { pgo_build("--pgo"); }; }
-            else { modal.alt = "Use the ready-made one"; modal.on_alt = [this] { pgo_build("--pgo-shared"); }; }   // [UIT 0571]
+            else if (kReadyMadeRecording) { modal.alt = "Use the ready-made one"; modal.on_alt = [this] { pgo_build("--pgo-shared"); }; }   // [UIT 0571]
         } else if (state == "profiling") {
             if (raws > 0) { modal.ok = "Step 3: build the fast version"; modal.on_ok = [this] { pgo_build("--pgo"); }; }
             else modal.ok = "OK";
