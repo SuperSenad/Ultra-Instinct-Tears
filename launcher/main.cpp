@@ -5274,6 +5274,7 @@ struct App {
         if (!down) {
             if (dirn >= 0 && held == dirn) held = -1;
             if (b == SDL_GAMEPAD_BUTTON_LEFT_STICK) sv_l3(false);   // [UIT 0588]
+            if (b == SDL_GAMEPAD_BUTTON_WEST || b == SDL_GAMEPAD_BUTTON_NORTH) animheld = 0;
             return;
         }
         dev = Device::Gamepad;
@@ -5295,6 +5296,7 @@ struct App {
         bool edit_m = modal.kind == Modal::Edit;
         if (b == ok_button()) { push(A_Accept); return; }   // [UIT 0270] south or east, by Game > Controller > Confirm button (menus)
         if (b == back_button()) { push(A_Back); return; }
+        if (b == SDL_GAMEPAD_BUTTON_WEST || b == SDL_GAMEPAD_BUTTON_NORTH) anim_hold(b == SDL_GAMEPAD_BUTTON_NORTH ? 1 : -1);   // [UIT 0594]
         switch (b) {
         case SDL_GAMEPAD_BUTTON_WEST: push(A_Reset); break;
         case SDL_GAMEPAD_BUTTON_NORTH: push(edit_m || sosk ? A_Shift : A_Grab); break;
@@ -5325,6 +5327,7 @@ struct App {
     }
 
     void pad_repeat(mini::vector<SDL_Gamepad *> &pads) {
+        anim_held();
         // left stick as a d-pad
         int sd = -1;
         for (auto *p : pads) {
@@ -5545,7 +5548,7 @@ struct App {
                 run_actions();
             }
         } else if (c == "text") { for (char ch : arg) { char t[2] = {ch, 0}; text_input(t); } run_actions(); }
-        else if (c == "padbtn") {
+        else if (c == "padbtn" || c == "paddown" || c == "padup") {   // [UIT 0594] paddown / padup: held in between
             static const char *names[] = {"a", "b", "x", "y", "view", "start", "lb", "rb", "up", "down", "left", "right",
                                           "south", "east", "west", "north", "rs", "ls"};
             static const int btns[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
@@ -5557,7 +5560,7 @@ struct App {
             int b = -1;
             for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) if (arg == names[k]) b = btns[k];
             if (b < 0) SDL_Log("script: check padbtn %s FAILED (unknown button)", arg.c_str());
-            else { pad_button(b, true); pad_button(b, false); run_actions(); }
+            else { if (c != "padup") pad_button(b, true); if (c != "paddown") pad_button(b, false); run_actions(); }
         } else if (c == "checkrows") {
             mini::string have;
             for (auto &it : items) {
@@ -5987,7 +5990,7 @@ static int app_main(int argc, char **argv) {
                 break;
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (e.button.button == SDL_BUTTON_RIGHT) app.svlift = false;
-                if (e.button.button == SDL_BUTTON_LEFT) app.drag = -1, app.svturn = false, app.svmove = 0, app.xp.drag = false;
+                if (e.button.button == SDL_BUTTON_LEFT) app.drag = -1, app.svturn = false, app.xp.drag = false;
                 break;
             case SDL_EVENT_MOUSE_WHEEL:
                 if (app.sv_wheel(e.wheel.y)) break;   // [UIT 0582]

@@ -57,7 +57,8 @@
     ArmorView armor;                        // [UIT 0582] the armor as a model
     bool svturn = false;                    // the mouse holds it
     bool svlift = false;                    // [UIT 0588] held with the right button: up and down
-    int svmove = 0;                         // the up (1) or down (-1) button is held
+    int animheld = 0;                       // [UIT 0594] the button for the next (1) or previous (-1) animation is held
+    double animnext = 0;
     bool l3held = false, l3used = false;
     bool svrise = false;                    // [UIT 0590] the right stick: height and zoom, not the camera
     GameText texts;                         // [UIT 0586] names of places
@@ -349,6 +350,12 @@
     }
     bool anim_on() const { return sv.anim_t >= 0 && now - sv.anim_t < anim_length(sv.anim); }
     void anim_play() { if (anim_on()) sv.anim_t = -1; else if (anim_count()) sv.anim_t = now; }
+    void anim_hold(int by) { animheld = by, animnext = now + 0.4; }   // [UIT 0594] held: on through them
+    void anim_held() {   // once a frame
+        if (!animheld) return;
+        if (tab != TAB_EXTRA || xp.page != X_Museum || !sv_model_shown() || !anim_count()) { animheld = 0; return; }
+        if (now >= animnext) anim_pick(sv.anim + animheld), animnext = now + 0.14;
+    }
     void anim_pick(int i) { int n = anim_count(); if (n) sv.anim = (i % n + n) % n, sv.anim_t = now, sv_row_values(); }
     void sv_row_values() { if (tab == TAB_SAVES && sv.page == SP_Item) build_items(), clamp_focus(); }   // the rows say the same as the buttons
 
@@ -367,7 +374,6 @@
     // Draws the model in a box; false: there is none (then the picture is shown).
     bool sv_model(const mini::vector<Wear3> &w, ImVec2 a, ImVec2 b, Shown what = M_Armor) {
         if (what != svshown) svshown = what, sv.anim = 0, sv.anim_t = -1;
-        if (svmove) sv_lift(svmove * 0.9f * (float)dt / SDL_sqrtf(sv.view.zoom));
         bool bar = anim_count() > 0, still = what == M_Still || (what == M_Creature && !armor.moves());
         float m = d.px(8), low = d.px(bar ? 60 : 18);
         double played = snap ? sv.played : now - sv.anim_t;
@@ -395,13 +401,6 @@
             d.text(d.semi, fs, {tx, cy - ts.y / 2}, pal::body, l);
             if (live) hit(ba, bb, -1, [this] { sv_link_toggle(); });
         }
-        {   // [UIT 0588] higher, lower
-            float q = d.px(34), x = a.x + d.px(10), y = a.y + d.px(10);
-            round_button({x, y}, {x + q, y + q}, live, 3, [this] { svmove = 1, sv_lift(0.05f); });
-            round_button({x, y + q + d.px(6)}, {x + q, y + q * 2 + d.px(6)}, live, 1, [this] { svmove = -1, sv_lift(-0.05f); });
-            ImVec2 ts = d.measure(d.reg, d.fs(13), "Height");
-            d.text(d.reg, d.fs(13), {x + q + d.px(9), y + q + d.px(3) - ts.y / 2}, pad_dev && svrise != l3held ? pal::teal : pal::dim, "Height");
-        }
         float hf = d.fs(13), hy = b.y - d.px(18), gap = d.px(18), in = d.px(7), th2 = d.measure(d.reg, hf, "Ag").y / 2;
         if (bar) {   // the animations: back, its name, on, play
             float q = d.px(32), nw = mini::min(d.px(180), b.x - a.x - q * 3 - d.px(60)), all = q * 3 + nw + d.px(8), x = (a.x + b.x - all) / 2, y = hy - d.px(20) - q;
@@ -416,15 +415,19 @@
         // what moves it: icons and a word, along the bottom
         static const char *const both = "Height / zoom";
         bool rise = svrise != l3held;
-        struct { const char *w; int g; } h[3] = {{pad_dev && rise ? both : "Camera", 0}, {!pad_dev ? "Zoom" : rise ? "Camera" : both, 1}, {"Height", 2}};
+        struct { const char *w; int g; } h[4] = {{pad_dev && rise ? both : "Camera", 0}, {!pad_dev ? "Zoom" : rise ? "Camera" : both, 1}, {"Height", 2}};
         int nh = 2 + !pad_dev;
+        if (pad_dev && bar && tab == TAB_EXTRA) h[2] = {"Previous", 3}, h[3] = {"Next", 4}, nh = 4;   // [UIT 0594] the animations; an armor's page has a row for them
         float g = d.px(24), all = -gap;
-        for (int i = 0; i < nh; i++) all += g + in + d.measure(d.reg, hf, h[i].w).x + gap;
+        auto wide = [&](int i) { return h[i].g < 3 ? g : glyph(h[i].g == 3 ? G_Reset : G_Grab, 0, 0, false); };
+        for (int i = 0; i < nh; i++) all += wide(i) + in + d.measure(d.reg, hf, h[i].w).x + gap;
+        if (all > b.x - a.x - d.px(16)) gap = mini::max(d.px(6), gap - (all - (b.x - a.x - d.px(16))) / (float)(nh - 1)), all = mini::min(all, b.x - a.x - d.px(16));   // a small window
         float hx = (a.x + b.x - all) / 2;
         for (int i = 0; i < nh; i++) {
-            if (pad_dev) stick_glyph(hx, hy, i == 1, i == 1 ? "L" : "R"); else mouse_glyph(hx, hy, h[i].g);
-            d.text(d.reg, hf, {hx + g + in, hy - th2}, pal::dim, h[i].w);
-            hx += g + in + d.measure(d.reg, hf, h[i].w).x + gap;
+            if (h[i].g >= 3) glyph(h[i].g == 3 ? G_Reset : G_Grab, hx, hy);
+            else if (pad_dev) stick_glyph(hx, hy, i == 1, i == 1 ? "L" : "R"); else mouse_glyph(hx, hy, h[i].g);
+            d.text(d.reg, hf, {hx + wide(i) + in, hy - th2}, pal::dim, h[i].w);
+            hx += wide(i) + in + d.measure(d.reg, hf, h[i].w).x + gap;
         }
         return true;
     }

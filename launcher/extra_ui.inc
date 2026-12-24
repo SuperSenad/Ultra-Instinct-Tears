@@ -591,7 +591,7 @@
     void x_hints(mini::vector<Hint> &h, const SvRow *r) {
         if (r && r->on && (r->k == SvRow::Num || r->k == SvRow::Choice)) h.push_back({G_Change, "Change", A_Right});
         bool model = r && r->key.rfind("book:", 0) == 0;
-        if (model && anim_count()) h.push_back({G_Accept, anim_on() ? "Stop" : "Play animation", A_Accept}), h.push_back({G_Reset, "Previous", A_Reset}), h.push_back({G_Grab, "Next", A_Grab});
+        if (model && anim_count()) h.push_back({G_Accept, anim_on() ? "Stop" : "Play animation", A_Accept});   // [UIT 0594] Previous and Next are under the model
         else if (r && r->on && (r->k == SvRow::Toggle || r->k == SvRow::Action || r->key.rfind("build:", 0) == 0 || xchoose)) h.push_back({G_Accept, r->k == SvRow::Toggle ? "Toggle" : r->k == SvRow::Action ? "Select" : xchoose ? "Choose" : "Open", A_Accept});
         h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
         h.push_back({G_Page, "Section", A_PageNext});
