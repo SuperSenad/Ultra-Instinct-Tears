@@ -608,7 +608,9 @@ def tag_version(tag):
 def version_key(v):
     """[UIT 0280] A sortable key for a version, or None when it is not x.y.z...:
     1.0.0 (a release) > 1.0.0-rc1 / 1.0.0-fps / 1.0.0-dev (before it); 1.0.0-3-gabc1234 (git describe, 3 commits after
-    the tag) > 1.0.0; a trailing -dirty is ignored."""
+    the tag) > 1.0.0; a trailing -dirty is ignored. [UIT 0597] 1.0.0-1 (a small release after 1.0.0) > 1.0.0 too; its tag is
+    written v1.0.0-1-g<commit>, because updaters before 1.3.4-1 take a bare -1 for a pre-release. Commits after such a
+    tag (1.0.0-1-gabc1234-2-gdef5678) come after it."""
     m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(.*)$', (v or '').strip())
     if not m:
         return None
@@ -616,9 +618,9 @@ def version_key(v):
     rest = re.sub(r'-dirty$', '', m.group(4))
     if not rest:
         return base + (1, ())
-    post = re.fullmatch(r'-(\d+)-g[0-9a-f]+', rest)
+    post = re.fullmatch(r'-(\d+)(?:-g[0-9a-f]+(?:-(\d+)-g[0-9a-f]+)?)?', rest)
     if post:
-        return base + (2, (int(post.group(1)),))
+        return base + (2, (int(post.group(1)), int(post.group(2) or 0)))
     parts = tuple((0, int(p), '') if p.isdigit() else (1, 0, p) for p in re.split(r'[.-]', rest.lstrip('-+')) if p)
     return base + (0, parts)
 

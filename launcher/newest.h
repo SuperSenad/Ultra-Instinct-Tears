@@ -148,12 +148,12 @@ struct Json {
 };
 
 // ---- versions: tools/update.py version_key. 1.0.0 (a release) > 1.0.0-rc1 (before it); 1.0.0-3-gabc1234 (git describe, 3
-// commits after the tag) > 1.0.0; a trailing -dirty is ignored.
+// commits after the tag) > 1.0.0; a trailing -dirty is ignored. [UIT 0597] 1.0.0-1 > 1.0.0 (update.py says why).
 struct VerKey {
     bool ok = false;
     long long base[3] = {0, 0, 0};
     int kind = 1;                       // 0 before the release, 1 the release, 2 commits after it
-    long long post = 0;                 // kind 2: the commit count
+    long long post = 0, post2 = 0;      // kind 2: the number after the version, the commits after that
     struct Part { int kind; long long num; mini::string text; };
     mini::vector<Part> parts;           // kind 0: the words and numbers after the version
 };
@@ -174,16 +174,24 @@ inline VerKey ver_key(const mini::string &in) {
     if (rest.size() >= 6 && rest.substr(rest.size() - 6) == "-dirty") rest = rest.substr(0, rest.size() - 6);
     k.ok = true;
     if (rest.empty()) { k.kind = 1; return k; }
-    // -N-gHEX
+    // -N, -N-gHEX, -N-gHEX-M-gHEX
     if (rest[0] == '-') {
-        size_t i = 1;
-        long long n = 0;
-        while (i < rest.size() && rest[i] >= '0' && rest[i] <= '9') n = n * 10 + (rest[i++] - '0');
-        if (i > 1 && i + 2 < rest.size() && rest[i] == '-' && rest[i + 1] == 'g') {
-            size_t j = i + 2;
-            while (j < rest.size() && ((rest[j] >= '0' && rest[j] <= '9') || (rest[j] >= 'a' && rest[j] <= 'f'))) j++;
-            if (j == rest.size() && j > i + 2) { k.kind = 2, k.post = n; return k; }
+        size_t i = 0;
+        long long n[2] = {0, 0};
+        int got = 0;
+        bool ok = true;
+        while (ok && got < 2 && i < rest.size()) {
+            size_t d = ++i;
+            while (i < rest.size() && rest[i] >= '0' && rest[i] <= '9') n[got] = n[got] * 10 + (rest[i++] - '0');
+            ok = i > d;
+            got++;
+            if (!ok || (i == rest.size() && got == 1)) break;   // a bare -N
+            ok = i + 2 < rest.size() && rest[i] == '-' && rest[i + 1] == 'g';
+            size_t h = i += 2;
+            while (ok && i < rest.size() && ((rest[i] >= '0' && rest[i] <= '9') || (rest[i] >= 'a' && rest[i] <= 'f'))) i++;
+            ok = ok && i > h && (i == rest.size() || rest[i] == '-');
         }
+        if (ok && i == rest.size()) { k.kind = 2, k.post = n[0], k.post2 = n[1]; return k; }
     }
     k.kind = 0;
     size_t i = 0;
@@ -205,7 +213,8 @@ inline VerKey ver_key(const mini::string &in) {
 inline int ver_cmp(const VerKey &a, const VerKey &b) {
     for (int i = 0; i < 3; i++) if (a.base[i] != b.base[i]) return a.base[i] < b.base[i] ? -1 : 1;
     if (a.kind != b.kind) return a.kind < b.kind ? -1 : 1;
-    if (a.kind == 2) return a.post == b.post ? 0 : a.post < b.post ? -1 : 1;
+    if (a.kind == 2 && a.post == b.post) return a.post2 == b.post2 ? 0 : a.post2 < b.post2 ? -1 : 1;
+    if (a.kind == 2) return a.post < b.post ? -1 : 1;
     if (a.kind == 0) {
         size_t n = mini::min(a.parts.size(), b.parts.size());
         for (size_t i = 0; i < n; i++) {
@@ -218,6 +227,13 @@ inline int ver_cmp(const VerKey &a, const VerKey &b) {
         if (a.parts.size() != b.parts.size()) return a.parts.size() < b.parts.size() ? -1 : 1;
     }
     return 0;
+}
+// [UIT 0597] a version or a tag as the player reads it: "v1.3.4-1-g1234567" is "v1.3.4-1"
+inline mini::string ver_shown(const mini::string &v) {
+    size_t g = v.rfind("-g");
+    if (g == mini::string::npos || !g || v[g - 1] < '0' || v[g - 1] > '9') return v;
+    for (size_t i = g + 2; i < v.size(); i++) if (!((v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'f'))) return v;
+    return v.substr(0, g);
 }
 // a version a release tag "vX.Y.Z[-suffix]" names, or "" (update.py tag_version)
 inline mini::string tag_version(const mini::string &tag) {

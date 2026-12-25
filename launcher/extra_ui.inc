@@ -31,12 +31,10 @@
     bool x_map_shown() const { return tab == TAB_EXTRA && xp.page == X_Map && now - xp.at < 0.2 && modal.kind == Modal::None; }
     mini::string x_blurb() const {
         switch (xp.page) {
-        case X_Map: return "Where you have been.";
-        case X_Museum: return "Everything in the Hyrule Compendium, in 3D.";
-        default: return "Your Autobuild creations and the game's schematics, in 3D.";
+        default: return "";
         }
     }
-    float x_list_right(float W) const { return mini::floor(W * (tab == TAB_EXTRA ? xp.page == X_Map ? 0.35f : 0.545f : 0.585f)); }
+    float x_list_right(float W) const { return mini::floor(W * (tab == TAB_EXTRA ? xp.page == X_Map ? 0.35f : 0.545f : set_page(tab) ? 0.645f : 0.585f)); }
     float x_strip(float x0, float x1, float y, bool live) {
         return strip({"Hyrule Map", "Museum", "Autobuild"}, {true, true, true}, xp.page, true, x0, x1, y, live, [this](int i) { x_go(i); });
     }

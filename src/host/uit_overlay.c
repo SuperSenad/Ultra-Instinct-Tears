@@ -123,13 +123,13 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
      "Game > More controller settings > Gyro deadzone"},
     // [UIT 0290] stick deadzones, [UIT 0291] trigger press point (window_sdl.c pad_update, the next poll)
     {OV_LSDZ, UIT_OV_TAB_GAME, UIT_OVS_INT, "Left stick deadzone", "Stick movement nearer the centre than this is ignored (stops drift); the rest is rescaled.",
-     "TOTK_STICK_DEADZONE_L", "0", B(NULL, NULL), NULL, 0, 50, 1, "%", "Off (as before)", NULL,
+     "TOTK_STICK_DEADZONE_L", "0", B(NULL, NULL), NULL, 0, 50, 1, "%", "Off", NULL,
      "Game > Controller > Left stick deadzone"},
     {OV_RSDZ, UIT_OV_TAB_GAME, UIT_OVS_INT, "Right stick deadzone", "Stick movement nearer the centre than this is ignored (stops drift); the rest is rescaled.",
-     "TOTK_STICK_DEADZONE_R", "0", B(NULL, NULL), NULL, 0, 50, 1, "%", "Off (as before)", NULL,
+     "TOTK_STICK_DEADZONE_R", "0", B(NULL, NULL), NULL, 0, 50, 1, "%", "Off", NULL,
      "Game > Controller > Right stick deadzone"},
     {OV_STICKOUT, UIT_OV_TAB_GAME, UIT_OVS_INT, "Stick outer deadzone", "Both sticks reach full tilt this much before the edge.",
-     "TOTK_STICK_OUTER", "0", B(NULL, NULL), NULL, 0, 30, 1, "%", "Off (as before)", NULL,
+     "TOTK_STICK_OUTER", "0", B(NULL, NULL), NULL, 0, 30, 1, "%", "Off", NULL,
      "Game > More controller settings > Stick outer deadzone"},
     {OV_TRIGPT, UIT_OV_TAB_GAME, UIT_OVS_INT, "Trigger press point", "How far ZL / ZR must be pulled to count as pressed.",
      "TOTK_TRIGGER_POINT", "50", B(NULL, NULL), NULL, 5, 95, 5, "%", NULL, NULL,
@@ -231,7 +231,7 @@ const UitOvSetting kUitOvSettings[OV_COUNT] = {
 };
 #undef B
 static const char *const kTabNames[UIT_OV_TABS] = {"Display", "Colour", "Performance", "Game", "Controls", "Amiibo",
-                                                             "Cheats", "Overlay & tools"};
+                                                             "Cheats", "Overlay"};
 
 // [UIT 0540] the rows of each tab in the order they are shown, grouped under headings; the launcher's order inside a group
 const UitOvPlace kUitOvOrder[OV_COUNT] = {
@@ -511,6 +511,7 @@ int uit_cfg_apply(const char *path, const UitCfgEdit *e, int ne, char *err, size
 #pragma GCC diagnostic ignored "-Wunused-function"
 #endif
 #include "../../third_party/imgui/imstb_truetype.h"
+#include "uit_name.h"
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -581,6 +582,27 @@ int uit_ov_atlas_build(UitOvAtlas *a, const unsigned char *regular, const unsign
             if (gh > shelf) shelf = gh;
         }
     }
+    {   // [UIT 0597] the name, at the size it is drawn: each texel is the average of the drawing's pixels it covers
+        int nw = (int)lroundf(UIT_OV_NAME_W * scale), nh = nw * UIT_NAME_H / UIT_NAME_W;
+        if (x + nw + 1 > W) { x = 1; y += shelf + 1; shelf = 0; }
+        if (nw > 0 && nh > 0 && x + nw + 1 <= W && y + nh + 1 <= H) {
+            for (int py = 0; py < nh; py++)
+                for (int px = 0; px < nw; px++) {
+                    float sx = (px + 0.5f) * UIT_NAME_W / nw, sy = (py + 0.5f) * UIT_NAME_H / nh, hw = 0.5f * UIT_NAME_W / nw, sum = 0, wt = 0;
+                    if (hw < 0.5f) hw = 0.5f;
+                    for (int v = (int)floorf(sy - hw); v <= (int)(sy + hw); v++)
+                        for (int u = (int)floorf(sx - hw); u <= (int)(sx + hw); u++) {
+                            float cu = fminf(u + 1, sx + hw) - fmaxf(u, sx - hw), cv = fminf(v + 1, sy + hw) - fmaxf(v, sy - hw);
+                            if (cu <= 0 || cv <= 0) continue;
+                            wt += cu * cv;
+                            if (u >= 0 && v >= 0 && u < UIT_NAME_W && v < UIT_NAME_H) sum += cu * cv * kUitName[v * UIT_NAME_W + u];
+                        }
+                    pix[(size_t)(y + py) * W + x + px] = (uint8_t)(sum / wt + 0.5f);
+                }
+            a->name = (UitOvGlyph){0, 0, (float)nw, (float)nh, (float)x, (float)y, (float)(x + nw), (float)(y + nh), (float)nw};
+            if (nh > shelf) shelf = nh;
+        }
+    }
     int used = y + shelf + 1;
     used = (used + 63) & ~63;
     uint8_t *fit = realloc(pix, (size_t)W * used);
@@ -594,6 +616,7 @@ int uit_ov_atlas_build(UitOvAtlas *a, const unsigned char *regular, const unsign
             UitOvGlyph *g = &a->g[f][i];
             g->u0 /= (float)W; g->u1 /= (float)W; g->v0 /= (float)used; g->v1 /= (float)used;
         }
+    a->name.u0 /= (float)W; a->name.u1 /= (float)W; a->name.v0 /= (float)used; a->name.v1 /= (float)used;
     return 1;
 }
 
@@ -1485,6 +1508,40 @@ static void ask_input(UitOv *o, UitOvInput in) {
     o->dirty = 1;
 }
 
+// [UIT 0597] The value a setting has when the settings file says nothing: 1 and *v, or 0 (a button, or a row kept for
+// this session only; the overlay's own buttons are changed through their trial).
+static int default_value(const UitOvSetting *s, double *v) {
+    if (!s->key || !s->def || s->id == OV_OPENPAD) return 0;
+    char t[64];
+    switch (s->kind) {
+    case UIT_OVS_BOOL: *v = !strcmp(s->def, "on"); return 1;
+    case UIT_OVS_CHOICE:
+        for (int i = 0; uit_ov_choice(s, i, t, sizeof t, NULL, 0); i++)
+            if (!strcmp(t, s->def)) { *v = i; return 1; }
+        return 0;
+    case UIT_OVS_INT: case UIT_OVS_FLOAT:
+        if (!strcmp(s->def, "-")) { *v = s->min - s->step; return s->autolabel != NULL; }
+        *v = atof(s->def);
+        return 1;
+    default: return 0;
+    }
+}
+static int is_default(UitOv *o, int id) {
+    const UitOvSetting *s = S(id);
+    double d, v = get(o, id);
+    if (!default_value(s, &d)) return 1;
+    return s->autolabel && d < s->min ? v < s->min : fabs(v - d) < 1e-6;
+}
+static void setting_default(UitOv *o, int id) {
+    double d;
+    if (!default_value(S(id), &d)) return;
+    const char *w = why(o, id);
+    if (w) { status(o, 1, "%s", w); return; }
+    if (is_default(o, id)) { status(o, 0, "Already the default%s", NULL); return; }
+    if (S(id)->kind == UIT_OVS_CHOICE && !choice_ok(o, id, (int)d)) { status(o, 1, "The default can't be used right now%s", NULL); return; }
+    set(o, id, d);
+}
+
 void uit_ov_input(UitOv *o, UitOvInput in) {
     if (!o->open || o->kb.active) return;   // [UIT 0177] the dialog takes its keys through uit_ov_kb_edit / _text
     rows_for_tab(o);
@@ -1516,7 +1573,7 @@ void uit_ov_input(UitOv *o, UitOvInput in) {
     case OVIN_BACK: uit_ov_set_open(o, 0, 0); break;
     case OVIN_TAB_PREV: set_tab(o, o->tab - 1); break;
     case OVIN_TAB_NEXT: set_tab(o, o->tab + 1); break;
-    case OVIN_RESET: break;
+    case OVIN_RESET: if (id >= 0) setting_default(o, id); break;
     }
 }
 
@@ -1834,6 +1891,7 @@ static void bar_set(UitOv *o, int id, float x) {
 void uit_ov_mouse(UitOv *o, float x, float y, int button, float wheel) {
     if (o->kb.active) { o->mx = x; o->my = y; kb_mouse(o, x, y, button); return; }   // [UIT 0177]
     if (!o->open) return;
+    if (o->photo_pad && (button || wheel != 0 || fabsf(x - o->mx) + fabsf(y - o->my) > 2)) o->photo_pad = 0, o->dirty = 1;   // [UIT 0597]
     o->mx = x;
     o->my = y;
     rows_for_tab(o);
@@ -1957,6 +2015,7 @@ uint32_t uit_ov_photo_pad(UitOv *o, uint32_t phys) {
 uint32_t uit_ov_pad(UitOv *o, uint32_t phys, uint32_t nav, uint64_t now) {
     o->now = now;
     trial_check(o, now);   // [UIT 0455]
+    if (!o->photo_pad && (phys || nav)) o->photo_pad = 1, o->dirty = 1;   // [UIT 0597] show the controller's buttons
     o->phys_now = phys;
     o->suppress &= phys;   // a hidden button shows again once it has been let go
     if (o->shot_combo) uit_ov_shot_pad(o, phys);
@@ -2069,14 +2128,15 @@ float uit_ov_combo_progress(const UitOv *o, uint64_t now) {
 // ======================================================================== drawing
 // launcher/ui.h ut::pal
 #define RGBA(r, g, b, a) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
-static const uint32_t P_PANEL = RGBA(20, 27, 30, 255), P_RAISED = RGBA(27, 37, 40, 255), P_FOCUS = RGBA(31, 44, 47, 255),
-                      P_LINE = RGBA(40, 53, 55, 255), P_BG = RGBA(14, 19, 21, 255);
-static const uint32_t C_TEXT = RGBA(232, 228, 217, 255), C_BODY = RGBA(196, 200, 192, 255), C_DIM = RGBA(143, 155, 150, 255),
-                      C_FAINT = RGBA(98, 112, 108, 255), C_TEAL = RGBA(111, 183, 168, 255), C_TEAL_SOFT = RGBA(111, 183, 168, 46),
-                      C_GOLD = RGBA(205, 174, 106, 255), C_GOLD_SOFT = RGBA(205, 174, 106, 40), C_INK = RGBA(20, 22, 20, 255),
-                      C_SCRIM = RGBA(6, 9, 10, 184);
+// [UIT 0597] the launcher's night blue; TEAL is the glow of "on", GOLD what has the focus and what changed
+static const uint32_t P_PANEL = RGBA(7, 27, 36, 246), P_RAISED = RGBA(15, 50, 64, 255), P_FOCUS = RGBA(20, 73, 90, 255),
+                      P_LINE = RGBA(29, 77, 93, 255), P_BG = RGBA(6, 20, 27, 255), P_RAIL = RGBA(4, 16, 22, 190);
+static const uint32_t C_TEXT = RGBA(240, 249, 250, 255), C_BODY = RGBA(211, 229, 232, 255), C_DIM = RGBA(169, 198, 204, 255),
+                      C_FAINT = RGBA(124, 160, 168, 255), C_TEAL = RGBA(107, 230, 244, 255), C_TEAL_SOFT = RGBA(107, 230, 244, 40),
+                      C_GOLD = RGBA(244, 207, 98, 255), C_GOLD_SOFT = RGBA(244, 207, 98, 40), C_INK = RGBA(20, 24, 14, 255),
+                      C_SCRIM = RGBA(3, 11, 15, 190);
 
-typedef struct { UitOvQuad *q; int n, cap; const UitOvAtlas *a; float s; } Dl;
+typedef struct { UitOvQuad *q; int n, cap; const UitOvAtlas *a; float s; int fam; } Dl;   // fam: whose buttons are drawn (UIT_PADFAM_*)
 
 static uint32_t fade(uint32_t c, float k) {
     uint32_t a = (uint32_t)((float)(c >> 24) * k + 0.5f);
@@ -2087,8 +2147,14 @@ static void quad(Dl *d, float x0, float y0, float x1, float y1, uint32_t c, floa
     if (d->n >= d->cap) return;
     d->q[d->n++] = (UitOvQuad){x0, y0, x1, y1, 0, 0, 0, 0, c, r, (float)kind, stroke};
 }
-static void rect(Dl *d, float x0, float y0, float x1, float y1, uint32_t c, float r) { quad(d, x0, y0, x1, y1, c, r, UIT_OVQ_RECT, 0); }
-static void outline(Dl *d, float x0, float y0, float x1, float y1, uint32_t c, float r, float w) { quad(d, x0, y0, x1, y1, c, r, UIT_OVQ_OUTLINE, w); }
+// [UIT 0597] corners as the launcher's: slightly round, whatever a caller asks for; pill() and circle() are round
+static float corner(const Dl *d, float r) { return r > 6 * d->s ? 6 * d->s : r; }
+static void rect(Dl *d, float x0, float y0, float x1, float y1, uint32_t c, float r) { quad(d, x0, y0, x1, y1, c, corner(d, r), UIT_OVQ_RECT, 0); }
+static void outline(Dl *d, float x0, float y0, float x1, float y1, uint32_t c, float r, float w) { quad(d, x0, y0, x1, y1, c, corner(d, r), UIT_OVQ_OUTLINE, w); }
+static void pill(Dl *d, float x0, float y0, float x1, float y1, uint32_t c, float w) { quad(d, x0, y0, x1, y1, c, (y1 - y0) * 0.5f, w > 0 ? UIT_OVQ_OUTLINE : UIT_OVQ_RECT, w); }
+static void circle(Dl *d, float cx, float cy, float r, uint32_t c, float w) {   // w 0: filled
+    quad(d, cx - r, cy - r, cx + r, cy + r, c, r, w > 0 ? UIT_OVQ_OUTLINE : UIT_OVQ_RECT, w);
+}
 
 // Text with its top at y (whole pixels: the atlas is made at this size, so each texel lands on one pixel). maxw > 0:
 // cut with an ellipsis to fit. Returns the width drawn.
@@ -2115,6 +2181,32 @@ static float text_c(Dl *d, int f, float cx, float y, uint32_t c, const char *t, 
     float w = uit_ov_text_width(d->a, f, t);
     if (maxw > 0 && w > maxw) w = maxw;
     return text(d, f, cx - w * 0.5f, y, c, t, maxw);
+}
+
+// Text wrapped at spaces to maxw, at most `lines` lines (the last one cut with an ellipsis). Returns the height used.
+static float text_wrap(Dl *d, int f, float x, float y, uint32_t c, const char *t, float maxw, int lines) {
+    float lh = text_h(d, f) + 4 * d->s, y0 = y;
+    char b[400];
+    while (*t && lines-- > 0) {
+        size_t n = 0, fit = 0;
+        if (lines == 0) { text(d, f, x, y, c, t, maxw); y += lh; break; }
+        for (size_t i = 0;; i++) {
+            if (t[i] && t[i] != ' ') continue;
+            n = i < sizeof b ? i : sizeof b - 1;
+            memcpy(b, t, n);
+            b[n] = 0;
+            if (fit && uit_ov_text_width(d->a, f, b) > maxw) break;
+            fit = n;
+            if (!t[i] || i >= sizeof b) break;
+        }
+        memcpy(b, t, fit);
+        b[fit] = 0;
+        text(d, f, x, y, c, b, maxw);
+        y += lh;
+        t += fit;
+        while (*t == ' ') t++;
+    }
+    return y - y0;
 }
 
 float uit_ov_scale(float w, float h) {
@@ -2188,12 +2280,17 @@ static void frame_graph(Dl *d, const UitOvFrame *f, float x, float y) {
 
 static void hud(UitOv *o, Dl *d, const UitOvFrame *f) {
     float s = d->s, hy = 16 * s;
-    if (o->show_fps && !o->open) {
+    float hx = 16 * s;
+    if (o->open) {   // [UIT 0597] the counter and the graph beside the open menu too, to see what a change does
+        hx = o->panel.x1 + 16 * s;
+        if (f->w - hx < 260 * s) hx = -1;
+    }
+    if (o->show_fps && hx > 0) {
         char b[32];
         if (f->fps >= 0) snprintf(b, sizeof b, "%.0f FPS", f->fps);
         else snprintf(b, sizeof b, "-- FPS");
         float pad = 10 * s, w = uit_ov_text_width(d->a, UIT_OVF_SEMI, b), h = text_h(d, UIT_OVF_SEMI);
-        float x = 16 * s, y = 16 * s;
+        float x = hx, y = 16 * s;
         float h2 = f->stall && f->stall[0] ? text_h(d, UIT_OVF_SMALL) + 3 * s : 0;   // [UIT 0486]
         float w2 = h2 > 0 ? uit_ov_text_width(d->a, UIT_OVF_SMALL, f->stall) : 0;
         if (w2 > w) w = w2;
@@ -2202,7 +2299,7 @@ static void hud(UitOv *o, Dl *d, const UitOvFrame *f) {
         if (h2 > 0) text(d, UIT_OVF_SMALL, x + pad, y + pad * 0.5f + h + 3 * s, C_BODY, f->stall, 0);
         hy = y + h + h2 + pad + 6 * s;
     }
-    if (o->show_graph && !o->open) frame_graph(d, f, 16 * s, hy);
+    if (o->show_graph && hx > 0) frame_graph(d, f, hx, hy);
     if (f->bench && f->bench[0]) {   // [UIT 0302] top right: "Benchmarking 42 s", then the result for a few seconds
         float pad = 12 * s, h1 = text_h(d, UIT_OVF_SEMI), h2 = f->bench2 && f->bench2[0] ? text_h(d, UIT_OVF_SMALL) + 4 * s : 0;
         float w = uit_ov_text_width(d->a, UIT_OVF_SEMI, f->bench), w2 = h2 > 0 ? uit_ov_text_width(d->a, UIT_OVF_SMALL, f->bench2) : 0;
@@ -2215,11 +2312,11 @@ static void hud(UitOv *o, Dl *d, const UitOvFrame *f) {
     }
     float p = uit_ov_combo_progress(o, f->now_ms);
     if (p > 0) {   // the controller combo being held: a ring that fills, and what it does
-        const char *msg = o->open ? "Keep holding to close the overlay" : "Keep holding to open the overlay";
+        const char *msg = o->open ? "Hold to close" : "Hold to open the menu";
         float tw = uit_ov_text_width(d->a, UIT_OVF_BODY, msg), r = 15 * s, pad = 12 * s;
         float w = r * 2 + 12 * s + tw + pad * 2, h = r * 2 + pad * 2, x = floorf((f->w - w) * 0.5f), y = floorf(64 * s);
-        rect(d, x, y, x + w, y + h, fade(P_PANEL, 0.92f), h * 0.5f);
-        outline(d, x, y, x + w, y + h, P_LINE, h * 0.5f, 1);
+        if (o->open && f->w - o->panel.x1 > w + 32 * s) x = floorf((o->panel.x1 + f->w - w) * 0.5f);   // beside the open menu
+        rect(d, x, y, x + w, y + h, fade(P_PANEL, 0.95f), 0);
         float cx = x + pad + r, cy = y + pad + r;
         if (d->n < d->cap)
             d->q[d->n++] = (UitOvQuad){cx - r, cy - r, cx + r, cy + r, p, 0, p, 0, C_TEAL, r, UIT_OVQ_RING, 3.5f * s};
@@ -2237,17 +2334,17 @@ static void control(UitOv *o, Dl *d, int id, float x0, float x1, float cy, int o
     o->dec[id] = o->inc[id] = o->bar[id] = (UitOvBox){0};
     switch (s->kind) {
     case UIT_OVS_BOOL: {
-        float w = 46 * sc, h = 26 * sc, x = x1 - w, y = cy - h * 0.5f;
+        float w = 44 * sc, h = 22 * sc, x = x1 - w, y = cy - h * 0.5f;
         int b = v >= 0.5;
-        rect(d, x, y, x + w, y + h, fade(b ? C_TEAL : P_LINE, k), h * 0.5f);
-        float kn = h - 6 * sc, kx = b ? x + w - 3 * sc - kn : x + 3 * sc;
-        rect(d, kx, y + 3 * sc, kx + kn, y + 3 * sc + kn, fade(b ? C_INK : C_DIM, k), kn * 0.5f);
+        pill(d, x, y, x + w, y + h, fade(b ? C_TEAL : P_RAISED, k), 0);
+        if (!b) pill(d, x, y, x + w, y + h, fade(C_FAINT, k), 1);
+        circle(d, b ? x + w - h * 0.5f : x + h * 0.5f, cy, h * 0.5f - 4 * sc, fade(b ? C_INK : C_BODY, k), 0);
         text_r(d, UIT_OVF_BODY, x - 12 * sc, cy - bh * 0.5f, fade(on_row ? C_TEXT : C_BODY, k), vt);
         break;
     }
     case UIT_OVS_CHOICE: {
         float cw = 26 * sc;
-        uint32_t cc = fade(on_row ? C_TEAL : C_FAINT, k);
+        uint32_t cc = fade(on_row ? C_GOLD : C_FAINT, k);
         text_c(d, UIT_OVF_SEMI, x0 + cw * 0.5f, cy - bh * 0.5f, cc, "\xe2\x80\xb9", 0);
         text_c(d, UIT_OVF_SEMI, x1 - cw * 0.5f, cy - bh * 0.5f, cc, "\xe2\x80\xba", 0);
         text_c(d, UIT_OVF_BODY, (x0 + x1) * 0.5f, cy - bh * 0.5f, fade(on_row ? C_TEXT : C_BODY, k), vt, x1 - x0 - cw * 2);
@@ -2257,23 +2354,24 @@ static void control(UitOv *o, Dl *d, int id, float x0, float x1, float cy, int o
     }
     case UIT_OVS_INT:
     case UIT_OVS_FLOAT: {
-        float bw = 150 * sc, th = 6 * sc, bx = x0, by = cy - th * 0.5f;
+        float bw = (x1 - x0) * 0.52f, th = 4 * sc, bx = x0, by = cy - th * 0.5f;
         double t = s->autolabel && v < s->min ? 0 : (v - s->min) / (s->max - s->min);
         if (t < 0) t = 0;
         if (t > 1) t = 1;
         rect(d, bx, by, bx + bw, by + th, fade(P_LINE, k), th * 0.5f);
         rect(d, bx, by, bx + (float)(bw * t), by + th, fade(on_row ? C_TEAL : C_DIM, k), th * 0.5f);
-        float kn = 16 * sc, kx = bx + (float)(bw * t) - kn * 0.5f;
-        rect(d, kx, cy - kn * 0.5f, kx + kn, cy + kn * 0.5f, fade(on_row ? C_TEXT : C_BODY, k), kn * 0.5f);
+        float kn = 6 * sc, kx = bx + (float)(bw * t) - kn * 0.5f;
+        circle(d, kx + kn * 0.5f, cy, (on_row ? 8 : 7) * sc, fade(on_row ? C_GOLD : C_BODY, k), 0);
+        kn = 16 * sc;
         text_r(d, UIT_OVF_BODY, x1, cy - bh * 0.5f, fade(on_row ? C_TEXT : C_BODY, k), vt);
         o->bar[id] = (UitOvBox){bx - kn * 0.5f, cy - 16 * sc, bx + bw + kn * 0.5f, cy + 16 * sc};
         break;
     }
     case UIT_OVS_ACTION: {
-        float w = 120 * sc, h = 32 * sc, x = x1 - w, y = cy - h * 0.5f;
-        if (on_row) rect(d, x, y, x + w, y + h, C_TEAL_SOFT, 8 * sc);
-        outline(d, x, y, x + w, y + h, on_row ? C_TEAL : P_LINE, 8 * sc, 1.5f * sc);
-        text_c(d, UIT_OVF_SEMI, x + w * 0.5f, cy - bh * 0.5f, on_row ? C_TEXT : C_BODY,
+        float w = 112 * sc, h = 28 * sc, x = x1 - w, y = cy - h * 0.5f;
+        if (on_row) rect(d, x, y, x + w, y + h, C_GOLD, 6 * sc);
+        else outline(d, x, y, x + w, y + h, C_FAINT, 6 * sc, 1);
+        text_c(d, UIT_OVF_SEMI, x + w * 0.5f, cy - bh * 0.5f, on_row ? C_INK : C_BODY,
                id == OV_PHOTO ? "Open" : id == OV_SHOT ? "Take" : id == OV_CAPTURE ? "Capture" : id == OV_BENCH ? (o->bench_on ? "Stop" : "Start") :
                id == OV_PROF_SAVE ? "Save" : id == OV_PROF_LOAD ? "Load" :
                id == OV_RESTART ? "Restart\xe2\x80\xa6" : id == OV_QUIT ? "Quit\xe2\x80\xa6" :
@@ -2289,9 +2387,9 @@ static void control(UitOv *o, Dl *d, int id, float x0, float x1, float cy, int o
 // selection), the controller and the keyboard side by side
 static void controls_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float ybot, float pad) {
     float s = d->s, rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
-    float cw = 230 * s, gap = 10 * s, c1x0 = rx1 - 22 * s - cw, c0x0 = c1x0 - gap - cw, hh = 26 * s, rowh = 38 * s;
+    float cw = 188 * s, gap = 8 * s, c1x0 = rx1 - 18 * s - cw, c0x0 = c1x0 - gap - cw, hh = 26 * s, rowh = 38 * s;
     float sh = text_h(d, UIT_OVF_SMALL), bh = text_h(d, UIT_OVF_BODY), nh = text_h(d, UIT_OVF_SEMI);
-    static const char *const kFam[4] = {"Controller", "Controller (Xbox)", "Controller (PlayStation)", "Controller (Nintendo)"};
+    static const char *const kFam[4] = {"Controller", "Xbox", "PlayStation", "Nintendo"};
     int fam = o->pad_family >= 0 && o->pad_family < 4 ? o->pad_family : 0;
     float cx[2] = {c0x0, c1x0};
     for (int r = 0; r < UIT_OV_BIND_ROWS; r++) {
@@ -2299,9 +2397,9 @@ static void controls_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float
         o->cell[r][0] = o->cell[r][1] = (UitOvBox){0};
         if (r < UIT_BIND_BUTTONS) o->cellreset[r][0] = o->cellreset[r][1] = (UitOvBox){0};
     }
-    text(d, UIT_OVF_SMALL, rx0 + pad * 0.5f + 8 * s, ytop + (hh - sh) * 0.5f, C_FAINT, "SWITCH BUTTON", 0);
+    text(d, UIT_OVF_SMALL, rx0 + pad * 0.5f + 8 * s, ytop + (hh - sh) * 0.5f, C_FAINT, "Switch button", 0);
     text(d, UIT_OVF_SMALL, c0x0 + 10 * s, ytop + (hh - sh) * 0.5f, o->bcol == UIT_BIND_PAD ? C_TEAL : C_FAINT,
-         o->pad_present ? kFam[fam] : "Controller (none connected)", cw - 12 * s);
+         o->pad_present ? kFam[fam] : "No controller", cw - 12 * s);
     text(d, UIT_OVF_SMALL, c1x0 + 10 * s, ytop + (hh - sh) * 0.5f, o->bcol == UIT_BIND_KEY ? C_TEAL : C_FAINT, "Keyboard", 0);
     if (!o->have_binds) {
         text(d, UIT_OVF_BODY, rx0 + pad * 0.5f + 8 * s, ytop + hh + 12 * s, C_GOLD, "The bindings were not loaded: change them in the launcher.", 0);
@@ -2321,14 +2419,11 @@ static void controls_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float
         o->brow[r] = (UitOvBox){rx0, ry, rx1, ry + rowh};
         if (on) {
             rect(d, rx0, ry + 1 * s, rx1, ry + rowh - 1 * s, P_FOCUS, 8 * s);
-            rect(d, rx0, ry + 9 * s, rx0 + 3 * s, ry + rowh - 9 * s, C_TEAL, 1.5f * s);
+            outline(d, rx0, ry + 1 * s, rx1, ry + rowh - 1 * s, C_GOLD, 6 * s, 2 * s);
         }
         float lx = rx0 + pad * 0.5f + 8 * s, maxw = c0x0 - 14 * s - lx;
         const char *name = all ? "All buttons" : uit_bind_button_name(r);
-        float w = text(d, UIT_OVF_SEMI, lx, cy - nh * 0.5f, on ? C_TEXT : C_BODY, name, maxw);
-        const char *does = all ? "every binding back to the launcher's default" : uit_bind_button_does(r);
-        if (maxw - w - 12 * s > 40 * s)
-            text(d, UIT_OVF_SMALL, lx + w + 12 * s, cy - sh * 0.5f + 1 * s, on ? C_DIM : C_FAINT, does, maxw - w - 12 * s);
+        text(d, UIT_OVF_SEMI, lx, cy - nh * 0.5f, on ? C_TEXT : C_BODY, name, maxw);
         for (int c = 0; c < 2; c++) {
             float a0 = cx[c], a1 = a0 + cw, ch = 30 * s, y0 = cy - ch * 0.5f, y1 = y0 + ch;
             int focus = on && o->bcol == c, hov = in_box(&o->cell[r][c], o->mx, o->my) || (o->mx >= a0 && o->mx < a1 && o->my >= y0 && o->my < y1);
@@ -2343,7 +2438,7 @@ static void controls_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float
                 continue;
             }
             rect(d, a0, y0, a1, y1, capt ? C_GOLD_SOFT : focus ? P_RAISED : fade(P_RAISED, 0.6f), 8 * s);
-            if (capt || focus) outline(d, a0, y0, a1, y1, capt ? C_GOLD : C_TEAL, 8 * s, 1.5f * s);
+            if (capt || focus) outline(d, a0, y0, a1, y1, C_GOLD, 6 * s, 1.5f * s);
             if (capt) {   // "press the button you want", and the seconds left
                 uint64_t el = o->now - o->cap_t0;
                 int left = el >= UIT_OV_BIND_MS ? 0 : (int)((UIT_OV_BIND_MS - el + 999) / 1000);
@@ -2358,7 +2453,7 @@ static void controls_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float
             float tx0 = a0 + 12 * s, tx1 = a1 - 10 * s;
             if (custom) {   // changed from the default: a gold dot, and "Reset" for the mouse
                 float dr = 3 * s;
-                rect(d, a0 + 8 * s, cy - dr, a0 + 8 * s + dr * 2, cy + dr, C_GOLD, dr);
+                circle(d, a0 + 8 * s + dr, cy, dr, C_GOLD, 0);
                 tx0 = a0 + 20 * s;
                 if (hov || focus) {
                     float rw = uit_ov_text_width(d->a, UIT_OVF_SMALL, "Reset") + 14 * s, b0 = a1 - 4 * s - rw;
@@ -2417,7 +2512,7 @@ static void amiibo_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float y
         o->am_box[o->am_nbox] = (UitOvBox){rx0, ry, rx1, ry + rowh};
         o->am_boxrow[o->am_nbox++] = r;
         if (on || hov) rect(d, rx0, ry + 1 * s, rx1, ry + rowh - 1 * s, on ? P_FOCUS : fade(P_FOCUS, 0.6f), 8 * s);
-        if (on) rect(d, rx0, ry + 11 * s, rx0 + 3 * s, ry + rowh - 11 * s, C_TEAL, 1.5f * s);
+        if (on) outline(d, rx0, ry + 1 * s, rx1, ry + rowh - 1 * s, C_GOLD, 6 * s, 2 * s);
         char nm[200];
         const char *name, *note = NULL;
         uint32_t col = on ? C_TEXT : C_BODY;
@@ -2459,6 +2554,51 @@ static void amiibo_draw(UitOv *o, Dl *d, float x0, float x1, float ytop, float y
         rect(d, tx, ly0, tx + 4 * s, ly0 + th, P_LINE, 2 * s);
         rect(d, tx, ly0 + k * (float)o->am_scroll, tx + 4 * s, ly0 + k * (float)(o->am_scroll + vis), C_DIM, 2 * s);
     }
+}
+
+// [UIT 0597] A button as it looks on the controller in hand, or a key. "\1" and a digit is a face button by place
+// (0 bottom, 1 right, 2 left, 3 top): a letter, or the PlayStation shapes.
+static float cap_draw(Dl *d, float x, float cy, const char *t, int draw) {
+    float s = d->s, h = 24 * s;
+    if (t[0] == 1) {
+        int pos = t[1] - '0';
+        float cx = x + h * 0.5f, q = 5 * s;
+        if (!draw) return h;
+        circle(d, cx, cy, h * 0.5f, P_RAISED, 0);
+        circle(d, cx, cy, h * 0.5f, C_FAINT, 1);
+        if (d->fam != UIT_PADFAM_PS) {
+            text_c(d, UIT_OVF_SMALL, cx, cy - text_h(d, UIT_OVF_SMALL) * 0.5f, C_TEXT, uit_ov_face_label(d->fam, pos), 0);
+        } else if (pos == 1) circle(d, cx, cy, q + 0.5f * s, C_TEXT, 1.5f * s);
+        else if (pos == 2) outline(d, cx - q, cy - q, cx + q, cy + q, C_TEXT, 0, 1.5f * s);
+        else text_c(d, UIT_OVF_SEMI, cx, cy - text_h(d, UIT_OVF_SEMI) * 0.5f, C_TEXT, pos == 0 ? "\xc3\x97" : "\xce\x94", 0);
+        return h;
+    }
+    float w = uit_ov_text_width(d->a, UIT_OVF_SMALL, t) + 14 * s;
+    if (w < h) w = h;
+    if (draw) {
+        rect(d, x, cy - h * 0.5f, x + w, cy + h * 0.5f, P_RAISED, 5 * s);
+        outline(d, x, cy - h * 0.5f, x + w, cy + h * 0.5f, C_FAINT, 5 * s, 1);
+        text_c(d, UIT_OVF_SMALL, x + w * 0.5f, cy - text_h(d, UIT_OVF_SMALL) * 0.5f, C_TEXT, t, 0);
+    }
+    return w;
+}
+static const char *const kFace[4] = {"\1" "0", "\1" "1", "\1" "2", "\1" "3"};
+static const char *const kPadLB[4] = {"LB", "LB", "L1", "L"}, *const kPadRB[4] = {"RB", "RB", "R1", "R"};
+static int pad_fam(const UitOv *o) { return o->pad_family >= 0 && o->pad_family < 4 ? o->pad_family : UIT_PADFAM_GENERIC; }
+
+// A row of buttons, each with one word after it; stops where the next would pass x1. Returns where it ended.
+typedef struct { const char *a, *b, *word; } Hint;
+static float hints_draw(Dl *d, float x, float x1, float cy, const Hint *h, int n) {
+    float s = d->s;
+    for (int i = 0; i < n; i++) {
+        float w = cap_draw(d, 0, 0, h[i].a, 0) + (h[i].b ? 3 * s + cap_draw(d, 0, 0, h[i].b, 0) : 0) + 7 * s + uit_ov_text_width(d->a, UIT_OVF_SMALL, h[i].word);
+        if (x + w > x1) break;
+        x += cap_draw(d, x, cy, h[i].a, 1);
+        if (h[i].b) x += 3 * s, x += cap_draw(d, x, cy, h[i].b, 1);
+        x += 7 * s;
+        x += text(d, UIT_OVF_SMALL, x, cy - text_h(d, UIT_OVF_SMALL) * 0.5f, C_BODY, h[i].word, 0) + 16 * s;
+    }
+    return x;
 }
 
 // ======================================================================== [UIT 0177] the keyboard dialog: drawing
@@ -2528,7 +2668,7 @@ static void kb_draw(UitOv *o, Dl *d, const UitOvFrame *f) {
     float fx0 = x0 + pad, fx1 = x1 - pad, fy0 = y, fy1 = y + fieldh, ip = 16 * s;
     k->field = (UitOvBox){fx0, fy0, fx1, fy1};
     rect(d, fx0, fy0, fx1, fy1, P_BG, 10 * s);
-    outline(d, fx0, fy0, fx1, fy1, C_TEAL, 10 * s, 1.5f * s);
+    outline(d, fx0, fy0, fx1, fy1, C_FAINT, 0, 1.5f * s);
     int font = UIT_OVF_SEMI;
     float ty = fy0 + (fieldh - text_h(d, font)) * 0.5f, cx0 = fx0 + ip, cx1 = fx1 - ip;
     char before[sizeof buf], after[sizeof buf];
@@ -2615,7 +2755,7 @@ static void kb_draw(UitOv *o, Dl *d, const UitOvFrame *f) {
             uint32_t bg = focus ? P_FOCUS : P_RAISED;
             rect(d, b.x0, b.y0, b.x1, b.y1, bg, 8 * s);
             if (accent && usable) rect(d, b.x0, b.y0, b.x1, b.y1, c == UIT_KBK_OK ? C_TEAL_SOFT : C_GOLD_SOFT, 8 * s);
-            if (focus) outline(d, b.x0, b.y0, b.x1, b.y1, C_TEAL, 8 * s, 2 * s);
+            if (focus) outline(d, b.x0, b.y0, b.x1, b.y1, C_GOLD, 6 * s, 2 * s);
             int lf = r < 4 ? UIT_OVF_SEMI : UIT_OVF_BODY;
             uint32_t col = !usable ? C_FAINT : focus ? C_TEXT : accent ? (c == UIT_KBK_OK ? C_TEAL : C_GOLD) : C_BODY;
             text_c(d, lf, (b.x0 + b.x1) * 0.5f, b.y0 + (keyh - text_h(d, lf)) * 0.5f, col, label, kw - 8 * s);
@@ -2624,15 +2764,13 @@ static void kb_draw(UitOv *o, Dl *d, const UitOvFrame *f) {
     y += 16 * s - gap;
     // the hints
     {   // [UIT 0270] the confirm button (type) and the back one (delete) follow Game > Controller > Confirm button (menus)
-        char kh[160];
-        int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
-        snprintf(kh, sizeof kh, "%s type \xc2\xb7 %s delete \xc2\xb7 %s space \xc2\xb7 %s symbols \xc2\xb7 L3 shift \xc2\xb7 L / R move \xc2\xb7 + OK \xc2\xb7 \xe2\x80\x93 cancel",
-                 uit_ov_face_label(fam, okp), uit_ov_face_label(fam, 1 - okp), uit_ov_face_label(fam, 2), uit_ov_face_label(fam, 3));
-        text(d, UIT_OVF_SMALL, x0 + pad, y, C_DIM, kh, pw - 2 * pad);
+        int okp = o->confirm_game ? 1 : 0;
+        const Hint pad_h[] = {{kFace[okp], NULL, "Type"}, {kFace[1 - okp], NULL, "Delete"}, {kFace[2], NULL, "Space"}, {kFace[3], NULL, "Symbols"},
+                              {"L3", NULL, "Shift"}, {kPadLB[d->fam], kPadRB[d->fam], "Cursor"}, {"+", NULL, "OK"}, {"\xe2\x80\x93", NULL, "Cancel"}};
+        const Hint key_h[] = {{"Enter", NULL, "OK"}, {"Esc", NULL, "Cancel"}, {"Ctrl V", NULL, "Paste"}};
+        int pads = o->pad_present && o->photo_pad;
+        hints_draw(d, x0 + pad, x1 - pad, y + text_h(d, UIT_OVF_SMALL), pads ? pad_h : key_h, pads ? 8 : 3);
     }
-    y += text_h(d, UIT_OVF_SMALL) + 6 * s;
-    text(d, UIT_OVF_SMALL, x0 + pad, y, C_FAINT,
-         "Or type on the keyboard \xc2\xb7 Enter OK \xc2\xb7 Esc cancel \xc2\xb7 Ctrl+V paste \xc2\xb7 click a key", pw - 2 * pad);
 }
 
 // [UIT 0292] the Restart / Quit question, over the panel: a title, what is lost, [Cancel] [Quit] right aligned (as the
@@ -2642,13 +2780,9 @@ static void ask_draw(UitOv *o, Dl *d, float px0, float py0, float px1, float py1
     int restart = o->ask == OV_RESTART;
     const char *title = restart ? "Restart the game?" : "Quit to desktop?", *body = "Progress since your last save will be lost.";
     const char *lab[2] = {"Cancel", restart ? "Restart" : "Quit"};
-    int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
-    char hint[160];
-    snprintf(hint, sizeof hint, "\xe2\x86\x90\xe2\x86\x92 choose  \xc2\xb7  Enter / %s  press  \xc2\xb7  Esc / %s  cancel",
-             uit_ov_face_label(fam, okp), uit_ov_face_label(fam, 1 - okp));
     float pw = 560 * s;
     if (pw > px1 - px0 - 16 * s) pw = px1 - px0 - 16 * s;
-    float ph = pad + text_h(d, UIT_OVF_TITLE) + 12 * s + text_h(d, UIT_OVF_BODY) + 26 * s + bh + 14 * s + text_h(d, UIT_OVF_SMALL) + pad;
+    float ph = pad + text_h(d, UIT_OVF_TITLE) + 12 * s + text_h(d, UIT_OVF_BODY) + 26 * s + bh + pad;
     float x0 = floorf((px0 + px1 - pw) * 0.5f), y0 = floorf((py0 + py1 - ph) * 0.5f), x1 = x0 + pw, y1 = y0 + ph;
     o->ask_panel = (UitOvBox){x0, y0, x1, y1};
     rect(d, px0, py0, px1, py1, C_SCRIM, 14 * s);
@@ -2672,38 +2806,28 @@ static void ask_draw(UitOv *o, Dl *d, float px0, float py0, float px1, float py1
         o->ask_btn[b] = r;
         rect(d, r.x0, r.y0, r.x1, r.y1, foc ? P_FOCUS : P_RAISED, 8 * s);
         if (b == 1) rect(d, r.x0, r.y0, r.x1, r.y1, C_GOLD_SOFT, 8 * s);   // the one that ends the game
-        if (foc) outline(d, r.x0, r.y0, r.x1, r.y1, C_TEAL, 8 * s, 2 * s);
+        if (foc) outline(d, r.x0, r.y0, r.x1, r.y1, C_GOLD, 6 * s, 2 * s);
         text_c(d, UIT_OVF_SEMI, (r.x0 + r.x1) * 0.5f, r.y0 + (bh - text_h(d, UIT_OVF_SEMI)) * 0.5f,
                foc ? C_TEXT : b == 1 ? C_GOLD : C_BODY, lab[b], 0);
         bx += w[b] + gap;
     }
-    y += bh + 14 * s;
-    text(d, UIT_OVF_SMALL, x0 + pad, y, C_FAINT, hint, pw - 2 * pad);
+    int okp = o->confirm_game ? 1 : 0, pads = o->photo_pad;
+    const Hint h[2] = {{pads ? kFace[okp] : "Enter", NULL, "Select"}, {pads ? kFace[1 - okp] : "Esc", NULL, "Cancel"}};
+    hints_draw(d, x0 + pad, o->ask_btn[0].x0 - 8 * s, y + bh * 0.5f, h, 2);
 }
 
 // [UIT 0585] photo mode's buttons along the bottom: each as it looks on the controller in hand (or its key), and one word
-static float cap_draw(Dl *d, float x, float cy, const char *t, int draw) {
-    float s = d->s, h = 26 * s, w = uit_ov_text_width(d->a, UIT_OVF_SMALL, t) + 14 * s;
-    if (w < h) w = h;
-    if (draw) {
-        rect(d, x, cy - h * 0.5f, x + w, cy + h * 0.5f, P_RAISED, 6 * s);
-        outline(d, x, cy - h * 0.5f, x + w, cy + h * 0.5f, C_FAINT, 6 * s, 1);
-        text_c(d, UIT_OVF_SMALL, x + w * 0.5f, cy - text_h(d, UIT_OVF_SMALL) * 0.5f, C_TEXT, t, 0);
-    }
-    return w;
-}
 static void photo_strip(UitOv *o, Dl *d, const UitOvFrame *f) {
     float s = d->s;
-    static const char *const kLB[4] = {"LB", "LB", "L1", "L"}, *const kRB[4] = {"RB", "RB", "R1", "R"},
-                      *const kLT[4] = {"LT", "LT", "L2", "ZL"}, *const kRT[4] = {"RT", "RT", "R2", "ZR"};
-    int fam = o->pad_family >= 0 && o->pad_family < 4 ? o->pad_family : 0;
+    static const char *const kLT[4] = {"LT", "LT", "L2", "ZL"}, *const kRT[4] = {"RT", "RT", "R2", "ZR"};
+    int fam = d->fam;
     struct { const char *a, *b, *word; } it[10];
     int n = 0;
 #define IT(x, y, w) it[n].a = x, it[n].b = y, it[n++].word = w
     if (o->photo_pad) {
-        IT("L", NULL, "Move"), IT("R", NULL, "Camera"), IT(kLT[fam], kRT[fam], "Down / up"), IT(kLB[fam], kRB[fam], "Tilt");
-        IT("\xe2\x86\x91", "\xe2\x86\x93", "Zoom"), IT("L3", NULL, "Faster"), IT(uit_ov_face_label(fam, o->confirm_game ? 1 : 0), NULL, "Photo");
-        IT(uit_ov_face_label(fam, 2), NULL, "Reset"), IT(uit_ov_face_label(fam, 3), NULL, "Hide"), IT(uit_ov_face_label(fam, o->confirm_game ? 0 : 1), NULL, "Exit");
+        IT("L", NULL, "Move"), IT("R", NULL, "Camera"), IT(kLT[fam], kRT[fam], "Down / up"), IT(kPadLB[fam], kPadRB[fam], "Tilt");
+        IT("\xe2\x86\x91", "\xe2\x86\x93", "Zoom"), IT("L3", NULL, "Faster"), IT(kFace[o->confirm_game ? 1 : 0], NULL, "Photo");
+        IT(kFace[2], NULL, "Reset"), IT(kFace[3], NULL, "Hide"), IT(kFace[o->confirm_game ? 0 : 1], NULL, "Exit");
     } else {
         IT("W A S D", NULL, "Move"), IT("Mouse", NULL, "Camera"), IT("Ctrl", "Space", "Down / up"), IT("Q", "E", "Tilt"), IT("Wheel", NULL, "Zoom");
         IT("Shift", NULL, "Faster"), IT("Enter", NULL, "Photo"), IT("R", NULL, "Reset"), IT("H", NULL, "Hide"), IT("Esc", NULL, "Exit");
@@ -2730,7 +2854,7 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     o->now = f->now_ms;
     o->dirty = 0;
     if (!a || !a->pix) return 0;
-    Dl dl = {q, 0, cap, a, a->scale}, *d = &dl;
+    Dl dl = {q, 0, cap, a, a->scale, pad_fam(o)}, *d = &dl;
     float s = a->scale;
     o->fw = f->w;
     o->fh = f->h;
@@ -2745,72 +2869,57 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
         return d->n;
     }
     rows_for_tab(o);
-    // the panel: as tall as the longest tab, so switching tabs does not move it
-    int most = 0;
-    for (int t = 0; t < UIT_OV_TABS; t++) {
-        int n = 0;
-        for (int i = 0; i < OV_COUNT; i++) n += S(i)->tab == t && shown(o, i);
-        if (n > most) most = n;
-    }
-    float pad = 28 * s, rowh = 64 * s, pw = 860 * s, head = 86 * s, tabs = 46 * s, foot = 58 * s;
-    // [UIT 0321] at most UIT_OV_PANEL_ROWS rows, and never taller than the screen: longer tabs scroll
-    float fixed = pad + head + tabs + 10 * s + foot;
-    int fit = (int)((f->h - 16 - fixed) / rowh);
-    if (most > UIT_OV_PANEL_ROWS) most = UIT_OV_PANEL_ROWS;
-    if (most > fit) most = fit;
-    if (most < 1) most = 1;
-    o->rvis = most;
-    float ph = fixed + rowh * (float)most;
+    // [UIT 0597] Docked at the left, so the game stays in sight while you change it: the pages in a column, their rows
+    // beside it, and under them what the selected row does. It never moves; a longer page scrolls.
+    float m = 18 * s, pw = 800 * s, ph = f->h - 2 * m, pad = 24 * s, railw = 164 * s, rowh = 42 * s, headh = 34 * s;
+    if (ph > 900 * s) ph = 900 * s;
     if (pw > f->w - 16) pw = f->w - 16;
-    float x0 = floorf((f->w - pw) * 0.5f), y0 = floorf((f->h - ph) * 0.5f), x1 = x0 + pw, y1 = y0 + ph;
-    if (y0 < 8) y0 = 8;
+    float x0 = f->w - pw < 2 * m ? floorf((f->w - pw) * 0.5f) : m, y0 = floorf((f->h - ph) * 0.5f), x1 = x0 + pw, y1 = y0 + ph;
     o->panel = (UitOvBox){x0, y0, x1, y1};
-    rect(d, 0, 0, f->w, f->h, C_SCRIM, 0);
-    rect(d, x0, y0, x1, y1, P_PANEL, 14 * s);
-    outline(d, x0, y0, x1, y1, P_LINE, 14 * s, 1);
-    // header
-    float y = y0 + pad;
-    text(d, UIT_OVF_SMALL, x0 + pad, y, C_FAINT, "ULTRA INSTINCT TEARS", 0);
-    y += text_h(d, UIT_OVF_SMALL) + 8 * s;
-    text(d, UIT_OVF_TITLE, x0 + pad, y, C_TEXT, "In-game settings", 0);
+    rect(d, x0, y0, x1, y1, P_PANEL, 6 * s);
+    rect(d, x0, y0, x0 + railw, y1, P_RAIL, 6 * s);
+    outline(d, x0, y0, x1, y1, P_LINE, 6 * s, 1);
+    // the name, and the pages
+    if (a->name.x1 > 0 && d->n < d->cap) {
+        float nx = floorf(x0 + (railw - a->name.x1) * 0.5f), ny = floorf(y0 + 26 * s);
+        d->q[d->n++] = (UitOvQuad){nx, ny, nx + a->name.x1, ny + a->name.y1, a->name.u0, a->name.v0, a->name.u1, a->name.v1, RGBA(240, 233, 205, 255), 0, UIT_OVQ_TEXT, 0};
+    }
+    float y = y0 + 98 * s;
+    for (int t = 0; t < UIT_OV_TABS; t++) {
+        float h = 40 * s, tx0 = x0 + 10 * s, tx1 = x0 + railw - 10 * s;
+        int on = t == o->tab, hov = in_box(&o->tabbox[t], o->mx, o->my);
+        if (on) rect(d, tx0, y, tx1, y + h, P_FOCUS, 6 * s);
+        else if (hov) rect(d, tx0, y, tx1, y + h, fade(P_FOCUS, 0.5f), 6 * s);
+        text(d, UIT_OVF_SEMI, tx0 + 14 * s, y + (h - text_h(d, UIT_OVF_SEMI)) * 0.5f, on ? C_TEXT : hov ? C_BODY : C_DIM, kTabNames[t], tx1 - tx0 - 20 * s);
+        o->tabbox[t] = (UitOvBox){tx0, y, tx1, y + h};
+        y += h + 2 * s;
+    }
+    // which buttons are in hand: the controller's once one was used, else the keyboard's
+    int pads = o->photo_pad, okp = o->confirm_game ? 1 : 0;
     {
-        float cs = 34 * s, cx = x1 - pad - cs, cy = y0 + pad;
+        float cw = cap_draw(d, 0, 0, pads ? kPadLB[d->fam] : "Q", 0), cw2 = cap_draw(d, 0, 0, pads ? kPadRB[d->fam] : "E", 0);
+        float cx = x0 + (railw - cw - cw2 - 4 * s) * 0.5f, cy = y + 24 * s;
+        if (cy + 14 * s < y1) cap_draw(d, cx, cy, pads ? kPadLB[d->fam] : "Q", 1), cap_draw(d, cx + cw + 4 * s, cy, pads ? kPadRB[d->fam] : "E", 1);
+    }
+    // the page's title
+    float px0 = x0 + railw, lpad = px0 + pad * 0.5f;
+    text(d, UIT_OVF_TITLE, px0 + pad, y0 + 26 * s, C_TEXT, kTabNames[o->tab], 0);
+    {
+        float cs = 34 * s, cx = x1 - pad * 0.5f - cs, cy = y0 + 22 * s;
         int hov = in_box(&o->closebox, o->mx, o->my);
-        if (hov) rect(d, cx, cy, cx + cs, cy + cs, P_RAISED, 8 * s);
+        if (hov) rect(d, cx, cy, cx + cs, cy + cs, P_RAISED, 2 * s);
         text_c(d, UIT_OVF_TITLE, cx + cs * 0.5f, cy + (cs - text_h(d, UIT_OVF_TITLE)) * 0.5f, hov ? C_TEXT : C_DIM, "\xc3\x97", 0);
         o->closebox = (UitOvBox){cx, cy, cx + cs, cy + cs};
-        char hint[96];
-        if (f->pad_combo && f->pad_combo[0] == 0) snprintf(hint, sizeof hint, "%s to close", f->hotkey ? f->hotkey : "F1");   // [UIT 0455] no combo: the key only
-        else snprintf(hint, sizeof hint, "%s or hold %s to close", f->hotkey ? f->hotkey : "F1", f->pad_combo ? f->pad_combo : "L3 + R3");
-        text_r(d, UIT_OVF_SMALL, cx - 14 * s, cy + (cs - text_h(d, UIT_OVF_SMALL)) * 0.5f, C_FAINT, hint);
+        if (o->status[0] && f->now_ms - o->status_ms > 5000) o->status[0] = 0;   // a message shows for 5 s
+        if (!o->save) text_r(d, UIT_OVF_SMALL, cx - 12 * s, cy + (cs - text_h(d, UIT_OVF_SMALL)) * 0.5f, C_GOLD, "This session only");
     }
-    // tabs (LB / RB, Q / E)
-    y = y0 + pad + head;
-    float tx = x0 + pad;
-    for (int t = 0; t < UIT_OV_TABS; t++) {
-        float w = uit_ov_text_width(a, UIT_OVF_SEMI, kTabNames[t]) + 28 * s, h = 34 * s;
-        int on = t == o->tab, hov = in_box(&o->tabbox[t], o->mx, o->my);
-        if (on) rect(d, tx, y, tx + w, y + h, C_TEAL_SOFT, h * 0.5f);
-        else if (hov) rect(d, tx, y, tx + w, y + h, P_RAISED, h * 0.5f);
-        text_c(d, UIT_OVF_SEMI, tx + w * 0.5f, y + (h - text_h(d, UIT_OVF_SEMI)) * 0.5f, on ? C_TEAL : hov ? C_TEXT : C_DIM, kTabNames[t], 0);
-        o->tabbox[t] = (UitOvBox){tx, y, tx + w, y + h};
-        tx += w + 6 * s;
-    }
-    {   // the hint, when the tabs leave room for it (7 tabs on a narrow window do not)
-        const char *th = "LB / RB  or  Q / E: tabs";
-        if (tx + 12 * s <= x1 - pad - uit_ov_text_width(a, UIT_OVF_SMALL, th))
-            text_r(d, UIT_OVF_SMALL, x1 - pad, y + (34 * s - text_h(d, UIT_OVF_SMALL)) * 0.5f, C_FAINT, th);
-    }
-    y += tabs;
-    rect(d, x0 + pad, y, x1 - pad, y + 1, P_LINE, 0);
-    y += 10 * s;
+    float foot = 50 * s, desch = 104 * s;
+    y = y0 + 70 * s;
+    float fy = y1 - foot, dy = fy - desch, area = dy - 6 * s - y;
     // rows
     for (int i = 0; i < OV_COUNT; i++) o->rowbox[i] = (UitOvBox){0};
-    float cw = 340 * s;
     // [UIT 0540] rows under small headings: the first row shown always has its section's heading above it (where in the
-    // tab you are), and so does every row that starts a new section. The list keeps the panel's height; headings take
-    // room from rows, so as many whole rows are shown as fit.
-    float area = rowh * (float)most, headh = 30 * s;
+    // tab you are), and so does every row that starts a new section
     int *rs = &o->rscroll[o->tab], vis = 0, sel = o->sel[o->tab];
     #define OV_STARTS(r) ((r) == *rs || strcmp(row_section(o->rows[r]), row_section(o->rows[(r) - 1])) != 0)
     if (sel < *rs) *rs = sel;
@@ -2836,84 +2945,72 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
     }
     float ry = y;
     for (int r = *rs; r < o->nrows; r++) {
-        int id = o->rows[r], on = r == o->sel[o->tab];
+        int id = o->rows[r], on = r == sel;
         float need = rowh + (OV_STARTS(r) ? headh : 0);
         if (ry - y + need > area + 0.5f) break;
-        if (OV_STARTS(r)) {   // the heading: small capitals in the faint colour, as the launcher's group headings
-            char up[48];
-            const char *sn = row_section(id);
-            size_t k = 0;
-            for (; sn[k] && k + 1 < sizeof up; k++) up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k];
-            up[k] = 0;
-            if (r != *rs) rect(d, x0 + pad, ry + 5 * s, x1 - pad, ry + 5 * s + 1, P_LINE, 0);   // [UIT 0540] a divider above each section but the first shown
-            text(d, UIT_OVF_SMALL, x0 + pad, ry + headh - text_h(d, UIT_OVF_SMALL) - 6 * s, C_DIM, up, 0);
+        float rx0 = lpad, rx1 = x1 - pad * 0.5f, lx = rx0 + pad * 0.5f, cx1 = rx1 - 14 * s;
+        if (OV_STARTS(r)) {
+            text(d, UIT_OVF_SMALL, lx, ry + headh - text_h(d, UIT_OVF_SMALL) - 5 * s, C_TEAL, row_section(id), 0);
             ry += headh;
         }
         vis++;
         const UitOvSetting *st = S(id);
         const char *w = why(o, id);
-        float rx0 = x0 + pad * 0.5f, rx1 = x1 - pad * 0.5f;
         o->rowbox[id] = (UitOvBox){rx0, ry, rx1, ry + rowh};
         if (on) {
-            // [UIT 0540] the focused row: a lifted panel with a teal wash and a full-height bar, readable from across a room
-            rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, P_FOCUS, 10 * s);
-            rect(d, rx0, ry + 2 * s, rx1, ry + rowh - 2 * s, C_TEAL_SOFT, 10 * s);
-            rect(d, rx0, ry + 2 * s, rx0 + 5 * s, ry + rowh - 2 * s, C_TEAL, 2.5f * s);
+            rect(d, rx0, ry + 1 * s, rx1, ry + rowh - 1 * s, P_FOCUS, 6 * s);
+            outline(d, rx0, ry + 1 * s, rx1, ry + rowh - 1 * s, C_GOLD, 6 * s, 2 * s);
         }
-        float lx = rx0 + pad * 0.5f + 8 * s, nh = text_h(d, UIT_OVF_SEMI), hh = text_h(d, UIT_OVF_SMALL);
-        float ty = ry + (rowh - nh - hh - 5 * s) * 0.5f;
-        char help[256], shot[48] = "";
-        const char *ht = st->help;
-        if (id == OV_KEYS) {
-            if (f->shot) snprintf(shot, sizeof shot, "  \xc2\xb7  %s screenshot", f->shot);   // [UIT 0346]
-            char ovp[96] = "";
-            if (!f->pad_combo || f->pad_combo[0]) snprintf(ovp, sizeof ovp, ", or hold %s", f->pad_combo ? f->pad_combo : "L3 + R3");   // [UIT 0455] "": the key only
-            snprintf(help, sizeof help, "Overlay: %s%s%s  \xc2\xb7  F7 mark  \xc2\xb7  Shift+F7 capture  \xc2\xb7  F8 FSR  \xc2\xb7  Shift+F8 benchmark  \xc2\xb7  F9 sharpness  \xc2\xb7  F10 DLSS  \xc2\xb7  F11 fullscreen",
-                     f->hotkey ? f->hotkey : "F1", ovp, shot);
-            ht = help;
-        }
-        float maxw = st->kind == UIT_OVS_INFO ? rx1 - lx - 16 * s : rx1 - lx - cw - 40 * s;
-        text(d, UIT_OVF_SEMI, lx, ty, w ? C_DIM : on ? C_TEXT : C_BODY, st->name, maxw);
-        if (w) text(d, UIT_OVF_SMALL, lx, ty + nh + 5 * s, C_GOLD, w, maxw);
-        else if (ht) text(d, UIT_OVF_SMALL, lx, ty + nh + 5 * s, on ? C_DIM : C_FAINT, ht, maxw);
-        if (st->kind != UIT_OVS_INFO) control(o, d, id, rx1 - 16 * s - cw, rx1 - 16 * s, ry + rowh * 0.5f, on, w != NULL);
+        float cy = ry + rowh * 0.5f, cw = 262 * s;
+        if (!is_default(o, id)) circle(d, lx - 7 * s, cy, 2.5f * s, C_GOLD, 0);   // changed from the default
+        text(d, UIT_OVF_SEMI, lx, cy - text_h(d, UIT_OVF_SEMI) * 0.5f, w ? C_FAINT : on ? C_TEXT : C_BODY, st->name,
+             st->kind == UIT_OVS_INFO ? cx1 - lx : cx1 - lx - (st->kind == UIT_OVS_BOOL || st->kind == UIT_OVS_ACTION ? 124 * s : cw + 12 * s));
+        if (st->kind != UIT_OVS_INFO) control(o, d, id, cx1 - cw, cx1, cy, on, w != NULL);
         ry += rowh;
     }
     #undef OV_STARTS
     o->rvis = vis ? vis : 1;
     if (o->nrows > vis && o->tab != UIT_OV_TAB_AMIIBO && o->tab != UIT_OV_TAB_CONTROLS) {   // [UIT 0321] the scroll bar
-        float tx = x1 - pad * 0.5f + 6 * s, th = area, k = th / (float)o->nrows;
-        rect(d, tx, y, tx + 4 * s, y + th, P_LINE, 2 * s);
-        rect(d, tx, y + k * (float)*rs, tx + 4 * s, y + k * (float)(*rs + vis), C_DIM, 2 * s);
+        float tx = x1 - 7 * s, k = area / (float)o->nrows;
+        rect(d, tx, y, tx + 3 * s, y + area, P_LINE, 0);
+        rect(d, tx, y + k * (float)*rs, tx + 3 * s, y + k * (float)(*rs + vis), C_DIM, 0);
     }
-    if (o->tab == UIT_OV_TAB_AMIIBO) amiibo_draw(o, d, x0, x1, y, y1 - foot - 4 * s, pad);
+    if (o->tab == UIT_OV_TAB_AMIIBO) amiibo_draw(o, d, px0, x1, y, fy - 34 * s, pad);
     else o->am_nbox = 0;
-    if (o->tab == UIT_OV_TAB_CONTROLS) controls_draw(o, d, x0, x1, y, y1 - foot - 4 * s, pad);
+    if (o->tab == UIT_OV_TAB_CONTROLS) controls_draw(o, d, px0, x1, y, dy - 4 * s, pad);
     else
         for (int r = 0; r < UIT_OV_BIND_ROWS; r++) o->brow[r] = (UitOvBox){0};
-    // footer: the keys, and what happened to the last change
-    float fy = y1 - foot;
-    rect(d, x0 + pad, fy, x1 - pad, fy + 1, P_LINE, 0);
-    float ly = fy + (foot - text_h(d, UIT_OVF_SMALL)) * 0.5f;
-    // [UIT 0270] the controller's confirm / back / reset buttons as Game > Controller > Confirm button (menus) sets them
-    int okp = o->confirm_game ? 1 : 0, fam = o->pad_present ? o->pad_family : UIT_PADFAM_GENERIC;
-    const char *fa = uit_ov_face_label(fam, okp), *fb = uit_ov_face_label(fam, 1 - okp), *fx = uit_ov_face_label(fam, 2);
-    // [UIT 0540] the tab buttons by the pad's own names (Xbox LB / RB, PlayStation L1 / R1, Switch L / R)
-    const char *tabk = fam == UIT_PADFAM_PS ? "L1 / R1" : fam == UIT_PADFAM_NINTENDO ? "L / R" : "LB / RB";
-    char keys[200];
-    if (o->tab == UIT_OV_TAB_AMIIBO)
-        snprintf(keys, sizeof keys, "Enter / %s  scan  \xc2\xb7  Del / %s  read the folder again  \xc2\xb7  Esc / %s  close", fa, fx, fb);
-    else if (o->tab == UIT_OV_TAB_CONTROLS && !o->cap)
-        snprintf(keys, sizeof keys, "Enter / %s  change  \xc2\xb7  Del / %s  default  \xc2\xb7  Esc / %s  close", fa, fx, fb);
-    else if (o->tab == UIT_OV_TAB_CONTROLS && o->cap_kind == UIT_BIND_PAD) snprintf(keys, sizeof keys, "Esc  cancel  \xc2\xb7  Delete  unbind");
-    else if (o->tab == UIT_OV_TAB_CONTROLS) snprintf(keys, sizeof keys, "Esc / %s  cancel  \xc2\xb7  Delete / %s  unbind", fb, fx);
-    else if (o->pcap) snprintf(keys, sizeof keys, "Esc  cancel");   // [UIT 0455]
-    else
-        // [UIT 0540] the tab keys too: with eight tabs the hint beside them no longer fits at most sizes
-        snprintf(keys, sizeof keys, "\xe2\x86\x91\xe2\x86\x93 select  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Enter / %s  toggle  \xc2\xb7  %s  tabs  \xc2\xb7  Esc / %s  close", fa, tabk, fb);
-    float hw = text(d, UIT_OVF_SMALL, x0 + pad, ly, o->cap || o->pcap ? C_GOLD : C_FAINT, keys, 0);
-    if (o->status[0] && f->now_ms - o->status_ms > 5000) o->status[0] = 0;   // a message shows for 5 s
-    // [UIT 0455] while the menu waits for chosen buttons, or a new combo waits to be used, the footer says so (no timeout)
+    // what the selected row does, or why it can't change now
+    float dx = px0 + pad, dw = x1 - pad - dx, ly = dy + 12 * s;
+    if (o->tab != UIT_OV_TAB_AMIIBO) rect(d, dx, dy, x1 - pad, dy + 1, P_LINE, 0);
+    if (o->tab == UIT_OV_TAB_CONTROLS) {
+        int b = o->sel[UIT_OV_TAB_CONTROLS], all = b >= UIT_BIND_BUTTONS;
+        char t[200], v[128];
+        const char *does = all ? "every binding back to the default" : uit_bind_button_does(b);
+        snprintf(t, sizeof t, "%s", does);
+        if (t[0] >= 'a' && t[0] <= 'z') t[0] = (char)(t[0] - 32);
+        ly += text_wrap(d, UIT_OVF_BODY, dx, ly, C_BODY, t, dw, 1);
+        if (!all && o->have_binds) {
+            uit_binds_text(&o->binds, o->bcol, b, d->fam, v, sizeof v);   // in full: a long one is cut in its cell
+            text(d, UIT_OVF_SMALL, dx, ly, C_DIM, v, dw);
+        }
+    } else if (o->tab != UIT_OV_TAB_AMIIBO && o->nrows) {
+        int id = o->rows[sel];
+        const char *w = why(o, id), *ht = S(id)->help;
+        char help[256], shot[48] = "";
+        if (id == OV_KEYS) {
+            if (f->shot) snprintf(shot, sizeof shot, "  \xc2\xb7  %s screenshot", f->shot);   // [UIT 0346]
+            char ovp[96] = "";
+            if (!f->pad_combo || f->pad_combo[0]) snprintf(ovp, sizeof ovp, ", or hold %s", f->pad_combo ? f->pad_combo : "L3 + R3");   // [UIT 0455] "": the key only
+            snprintf(help, sizeof help, "%s%s this menu%s  \xc2\xb7  F8 FSR  \xc2\xb7  F9 sharpness  \xc2\xb7  F10 DLSS  \xc2\xb7  F11 fullscreen  \xc2\xb7  Shift+F8 benchmark  \xc2\xb7  F7 mark  \xc2\xb7  Shift+F7 capture",
+                     f->hotkey ? f->hotkey : "F1", ovp, shot);
+            ht = help;
+        }
+        if (w) ly += text_wrap(d, UIT_OVF_BODY, dx, ly, C_GOLD, w, dw, 1);
+        if (ht) text_wrap(d, UIT_OVF_BODY, dx, ly, w ? C_DIM : C_BODY, ht, dw, w ? 1 : 2);
+    }
+    // what happened to the last change; [UIT 0455] while the menu waits for chosen buttons, or a new combo waits to be
+    // used, that is said here (no timeout)
     char live[sizeof o->status];
     const char *msg = o->status;
     int msg_bad = o->status_bad;
@@ -2927,16 +3024,31 @@ int uit_ov_build(UitOv *o, const UitOvAtlas *a, const UitOvFrame *f, UitOvQuad *
         snprintf(live, sizeof live, "Hold %s to keep it  \xc2\xb7  %s works for %d s",
                  spec_name(o, o->padspec, nn, sizeof nn), spec_name(o, o->svspec, on_, sizeof on_), (int)left);
     }
-    if (live[0]) { msg = live; msg_bad = 0; }
-    if (msg[0]) {
-        float smax = pw - pad * 2 - hw - 24 * s, sw = uit_ov_text_width(a, UIT_OVF_SMALL, msg) + 20 * s;
-        if (sw > smax) sw = smax;
-        float sh = text_h(d, UIT_OVF_SMALL) + 10 * s;
-        float sx = x1 - pad - sw, sy = fy + (foot - sh) * 0.5f;
-        rect(d, sx, sy, sx + sw, sy + sh, msg_bad ? C_GOLD_SOFT : C_TEAL_SOFT, sh * 0.5f);
-        text(d, UIT_OVF_SMALL, sx + 10 * s, sy + 5 * s, msg_bad ? C_GOLD : C_TEAL, msg, sw - 20 * s);
-    } else if (!o->save)
-        text_r(d, UIT_OVF_SMALL, x1 - pad, ly, C_GOLD, "This session only");
+    if (live[0]) { msg = live; msg_bad = 1; }
+    if (msg[0]) text(d, UIT_OVF_SEMI, dx, fy - text_h(d, UIT_OVF_SEMI) - 9 * s, msg_bad ? C_GOLD : C_TEAL, msg, dw);
+    // the buttons that work here
+    Hint h[6];
+    int hn = 0;
+    #define HINT(p, p2, k, k2, wd) h[hn++] = pads ? (Hint){p, p2, wd} : (Hint){k, k2, wd}
+    if (o->pcap || (o->cap && o->cap_kind == UIT_BIND_PAD)) {   // every controller button is a candidate: the keyboard cancels
+        h[hn++] = (Hint){"Esc", NULL, "Cancel"};
+        if (o->cap) h[hn++] = (Hint){"Del", NULL, "No button"};
+    } else if (o->cap) {
+        HINT(kFace[1 - okp], NULL, "Esc", NULL, "Cancel");
+        HINT(kFace[2], NULL, "Del", NULL, "No key");
+    } else {
+        int amii = o->tab == UIT_OV_TAB_AMIIBO, ctl = o->tab == UIT_OV_TAB_CONTROLS, id = !amii && !ctl && o->nrows ? o->rows[sel] : -1;
+        UitOvKind kd = id >= 0 ? S(id)->kind : UIT_OVS_INFO;
+        if (ctl) HINT("\xe2\x86\x90\xe2\x86\x92", NULL, "\xe2\x86\x90\xe2\x86\x92", NULL, "Column");
+        if (kd == UIT_OVS_CHOICE || kd == UIT_OVS_INT || kd == UIT_OVS_FLOAT) HINT("\xe2\x86\x90\xe2\x86\x92", NULL, "\xe2\x86\x90\xe2\x86\x92", NULL, "Change");
+        if (amii || ctl || kd == UIT_OVS_BOOL || kd == UIT_OVS_ACTION) HINT(kFace[okp], NULL, "Enter", NULL, amii ? "Scan" : ctl ? "Change" : kd == UIT_OVS_BOOL ? "Switch" : "Select");
+        if (amii) HINT(kFace[2], NULL, "Del", NULL, "Refresh");
+        else if (ctl || (id >= 0 && !is_default(o, id))) HINT(kFace[2], NULL, "Del", NULL, "Default");
+        HINT(kFace[1 - okp], NULL, "Esc", NULL, "Close");
+    }
+    #undef HINT
+    rect(d, px0, fy, x1, fy + 1, P_LINE, 0);
+    if (!o->ask) hints_draw(d, dx, x1 - pad, fy + foot * 0.5f, h, hn);
     if (o->ask) ask_draw(o, d, x0, y0, x1, y1);   // [UIT 0292]
     hud(o, d, f);
     return d->n;

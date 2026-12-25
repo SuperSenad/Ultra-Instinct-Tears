@@ -311,7 +311,7 @@
             mini::string c;
             inst_parse_version(read_shared(join(f, "VERSION.txt")), &inst.have_version, &c);
             inst.repair = true, inst.fresh = false, inst.folder_ok = 1;
-            inst.folder_note = "Ultra Instinct Tears is already installed here" + (inst.have_version.empty() ? mini::string() : " (version " + inst.have_version + ")") +
+            inst.folder_note = "Ultra Instinct Tears is already installed here" + (inst.have_version.empty() ? mini::string() : " (version " + ver_shown(inst.have_version) + ")") +
                                ". It will be " + (inst_same_version(c) ? "repaired" : "updated") + ". Your saves and settings are kept.";
             return;
         }
@@ -1550,17 +1550,16 @@
     // ---------------------------------------------------------------- drawing
     void inst_top_bar(float W) {
         float h = d.px(76), cy = h / 2;
-        d.rect({0, 0}, {W, h}, pal::bg);
+        d.rect({0, 0}, {W, h}, pal::bar);
         d.rect({0, h - 1}, {W, h}, pal::line);
-        float x = d.px(40), fs = d.fs(15), sp = d.px(3.2f);
+        float x = d.px(40), fs = d.fs(15);
         ImVec2 ws = d.measure(d.semi, fs, "U");
         if (logo) {
-            float ls = d.px(34);
+            float ls = d.px(40);
             d.dl->AddImage((ImTextureID)(intptr_t)logo, {x, cy - ls / 2}, {x + ls, cy + ls / 2});
             x += ls + d.px(14);
         }
-        d.text_spaced(d.semi, fs, {x, cy - ws.y / 2}, pal::text, "ULTRA INSTINCT TEARS", sp);
-        x += d.spaced_width(d.semi, fs, "ULTRA INSTINCT TEARS", sp) + d.px(12);
+        x += name_text(x, cy, d.px(18)) + d.px(18);
         d.rect({x, cy - d.px(8)}, {x + 1, cy + d.px(8)}, pal::line);
         d.text(d.reg, fs, {x + d.px(12), cy - ws.y / 2}, pal::dim, "Setup");
         // where the player is: the steps as the launcher's tabs, not clickable
@@ -1578,7 +1577,7 @@
             ImU32 c = k == cur ? pal::text : k < cur ? pal::body : pal::faint;
             if (k < cur) d.check({tx + tpad - d.px(10), cy}, d.px(8), pal::teal);
             d.text(d.semi, tfs, {tx + tpad + (k < cur ? d.px(4) : 0), cy - ts.y / 2}, c, steps[k]);
-            if (k == cur) d.rect({tx + tpad, h - d.px(3)}, {tx + w - tpad, h - 1}, pal::teal, d.px(1));
+            if (k == cur) d.rect({tx + tpad, h - d.px(3)}, {tx + w - tpad, h}, pal::teal);
             tx += w;
         }
     }
@@ -1591,13 +1590,13 @@
     }
     void inst_footer(float W, float H) {
         float h = d.px(58), y = H - h, cy = y + h / 2, x = d.px(40), fs = d.fs(14);
-        d.rect({0, y}, {W, H}, pal::bg);
+        d.rect({0, y}, {W, H}, pal::bar);
         d.rect({0, y}, {W, y + 1}, pal::line);
         ImVec2 ts = d.measure(d.reg, fs, "Ag");
-        mini::string msg = "Your game files are never uploaded or changed.";
+        mini::string msg;
         ImU32 col = pal::faint;
         if (now - toast_at < 3.5 && !toast.empty()) msg = toast, col = pal::body;
-        else if (!inst.version.empty()) msg = "Version " + inst.version + "  \xC2\xB7  " + msg;
+        else if (!inst.version.empty()) msg = "Version " + ver_shown(inst.version);
         auto hs = inst_hints();
         float hint_w = 0;
         for (auto &k : hs) hint_w += glyph(k.g, 0, 0, false) + d.px(8) + d.measure(d.reg, fs, k.label).x + d.px(24);
@@ -1632,9 +1631,9 @@
         if (style == 1) {
             fill = enabled ? (hov ? mix(pal::gold, pal::text, 0.12f) : pal::gold) : mix(pal::gold, pal::panel, 0.6f);
             ink = pal::ink;
-            if (foc) d.outline({a.x - d.px(4), a.y - d.px(4)}, {b.x + d.px(4), b.y + d.px(4)}, pal::teal, d.px(12), d.px(2));
+            if (foc) d.ring({a.x - d.px(4), a.y - d.px(4)}, {b.x + d.px(4), b.y + d.px(4)}, 10);
         } else {
-            fill = foc ? pal::teal : hov ? pal::focus : pal::raised;
+            fill = foc ? pal::ring : hov ? pal::focus : pal::raised;
             ink = foc ? pal::ink : enabled ? pal::body : pal::faint;
             if (hov && !foc) d.outline(a, b, alpha(pal::teal, 0.6f), d.px(8));
         }
@@ -1677,7 +1676,7 @@
         mini::string b1 = "Browse\xE2\x80\xA6", b2 = "Type a path";
         for (auto &t : {b1, b2}) bw += mini::max(d.px(132), d.measure(d.semi, d.fs(16), t).x + d.px(52)) + d.px(12);
         float tx = x + d.px(24), tw = w - d.px(48) - bw;
-        d.text_spaced(d.semi, d.fs(12), {tx, y + d.px(hpx < 90 ? 14 : 20)}, pal::faint, caption, d.px(1.6f));
+        d.text(d.semi, d.fs(14), {tx, y + d.px(hpx < 90 ? 14 : 20)}, pal::faint, caption);
         d.text_fit(path.empty() ? d.reg : d.semi, d.fs(hpx < 90 ? 16 : 18), {tx, y + d.px(hpx < 90 ? 38 : 44)}, path.empty() ? pal::faint : pal::text, path.empty() ? mini::string(empty) : path, tw, true);
         float bh = hpx < 90 ? 42 : 52;
         float bx = x + w - d.px(24) - bw + d.px(12), by = y + (h - d.px(bh)) / 2;
@@ -1706,15 +1705,13 @@
         bool hov = hovered(a, b) && modal.kind == Modal::None && !inst.ask;
         if (hov && mouse_moved) inst.focus = id;
         d.rect(a, b, foc ? pal::focus : hov ? mix(pal::panel, pal::focus, 0.5f) : pal::panel, d.px(10));
-        if (foc) d.rect({a.x, a.y + d.px(14)}, {a.x + d.px(3), b.y - d.px(14)}, pal::teal, d.px(1.5f));
+        if (foc) d.ring(a, b);
         float th = d.measure(d.semi, d.fs(17), "Ag").y, sh = sub.empty() ? 0 : d.measure(d.reg, d.fs(14), "Ag").y + d.px(3);
         float ty = cy - (th + sh) / 2;
         d.text(d.semi, d.fs(17), {x + d.px(8), ty}, foc ? pal::text : pal::body, name);
         if (!sub.empty()) d.text_fit(d.reg, d.fs(14), {x + d.px(8), ty + th + d.px(3)}, pal::dim, sub, w - d.px(100));
-        float sw = d.px(46), shh = d.px(26), sx = x + w - sw - d.px(4);
-        d.rect({sx, cy - shh / 2}, {sx + sw, cy + shh / 2}, *on ? pal::teal : pal::raised, shh / 2);
-        float kx = *on ? sx + sw - shh / 2 : sx + shh / 2;
-        d.dl->AddCircleFilled({kx, cy}, shh / 2 - d.px(3), *on ? pal::ink : pal::dim, 20);
+        float sw = d.px(46), shh = d.px(24), sx = x + w - sw - d.px(4);
+        d.toggle({sx, cy - shh / 2}, {sx + sw, cy + shh / 2}, *on ? 1.0f : 0.0f);
         if (modal.kind == Modal::None && !inst.ask) hit(a, b, -1, [this, id, on] { inst.focus = id; *on = !*on; });
         return rh;
     }
@@ -1728,7 +1725,7 @@
         mini::string title, body;
         auto head = [&](const mini::string &t, const mini::string &b) {
             title = t, body = b;
-            y += d.text(d.semi, d.fs(36), {x, y}, pal::text, t, cw) + d.px(14);
+            if (t != "Welcome" || !name_big) y += d.text(d.semi, d.fs(36), {x, y}, pal::text, t, cw) + d.px(14);
             if (!b.empty()) y += d.text(d.reg, d.fs(18), {x, y}, pal::dim, b, cw) + d.px(30);
         };
         switch (inst.page) {
@@ -1743,18 +1740,23 @@
                 mini::string v, c;
                 inst_parse_version(read_shared(join(inst.remembered, "VERSION.txt")), &v, &c);
                 bool same = inst_same_version(c), older = !same && inst_older(v);
-                head("Welcome back", "Ultra Instinct Tears is already installed in " + inst.remembered + (v.empty() ? mini::string() : " (version " + v + ")") + ". " +
+                head("Welcome back", "Ultra Instinct Tears is already installed in " + inst.remembered + (v.empty() ? mini::string() : " (version " + ver_shown(v) + ")") + ". " +
                      (same ? "This installer has the same version. It can repair it, keeping your saves and settings."
-                           : older ? "This installer has an older version, " + inst.version + ". Installing it goes back to that one, keeping your saves and settings."
-                           : "This installer has version " + inst.version + ". It can update it, keeping your saves and settings."));
+                           : older ? "This installer has an older version, " + ver_shown(inst.version) + ". Installing it goes back to that one, keeping your saves and settings."
+                           : "This installer has version " + ver_shown(inst.version) + ". It can update it, keeping your saves and settings."));
                 inst_buttons(x + cw, by, {{"Install somewhere else", 0, [this] { inst.remembered.clear(); inst.folder.clear(); inst_go(IP_Folder); }, false, true},
                                           {"Open the launcher", 0, [this] { inst_use_remembered(true); }, false, true},
                                           {same ? "Repair" : older ? "Go back" : "Update", 1, [this] { inst_use_remembered(false); }, true, true}});
                 break;
             }
-            head("Welcome", "This sets up Ultra Instinct Tears, a PC version of The Legend of Zelda: Tears of the Kingdom (version 1.4.3) that's "
-                            "built on your PC from your own copy of the game.");
-            d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, "YOU'LL NEED", d.px(1.6f));
+            if (name_big) {   // [UIT 0597]
+                float nw = d.px(400), nh = nw / kNameBig;
+                y -= d.px(20);
+                d.dl->AddImage((ImTextureID)(intptr_t)name_big, {x, y}, {x + nw, y + nh});
+                y += nh + d.px(22);
+            }
+            head("Welcome", "Tears of the Kingdom 1.4.3 for PC, built from your own copy of the game.");
+            d.text(d.semi, d.fs(14.5f), {x, y}, pal::teal, "You'll need");
             y += d.px(30);
             int64_t ram = (int64_t)SDL_GetSystemRAM();
             y += inst_status(x, y, cw, 0, "Your own game files from your Switch: either the exefs and romfs folders of Tears of the Kingdom with update 1.4.3 applied, "
@@ -1769,7 +1771,7 @@
         }
         case IP_Folder: {
             head("Where should it go?", "Pick a folder for the game. It needs about " + gb(kInstNeed) + " of space (a little more when the game comes from NSP or XCI files).");
-            y += inst_path_box(x, y, cw, "INSTALL FOLDER", inst.folder, "No folder chosen yet", kInstSetFolder) + d.px(18);
+            y += inst_path_box(x, y, cw, "Install folder", inst.folder, "No folder chosen yet", kInstSetFolder) + d.px(18);
             y += inst_status(x + d.px(4), y, cw - d.px(8), inst.folder_ok, inst.folder_note);
             inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true}, {"Next", 1, [this] { inst_next(); }, true, inst.folder_ok == 1}});
             break;
@@ -1778,7 +1780,7 @@
             if (inst.route == 1) {   // [UIT 0531] the game as it is on the Switch dump
                 head("Where are your game files?", "Choose the three files from your own Switch: the base game (version 1.0.0), the 1.4.3 update and your prod.keys. "
                                                    "The installer takes the game out of them itself.");
-                static const char *cap[3] = {"BASE GAME (NSP OR XCI)", "UPDATE 1.4.3 (NSP)", "YOUR PROD.KEYS"};
+                static const char *cap[3] = {"Base game (NSP or XCI)", "Update 1.4.3 (NSP)", "Your prod.keys"};
                 static const char *none[3] = {"No base game chosen yet", "No update chosen yet", "No keys file chosen yet"};
                 for (int k = 0; k < 3; k++) {
                     y += inst_path_box(x, y, cw, cap[k], inst.gp_file[k], none[k], kInstSetBase + k, 72) + d.px(4);
@@ -1792,7 +1794,7 @@
             }
             head("Where are your game files?", "Choose the folder that holds the exefs and romfs folders you dumped from your own Switch, "
                                                "with update 1.4.3 applied.");
-            y += inst_path_box(x, y, cw, "GAME FILES", inst.game, "No folder chosen yet", kInstSetGame) + d.px(18);
+            y += inst_path_box(x, y, cw, "Game files", inst.game, "No folder chosen yet", kInstSetGame) + d.px(18);
             y += inst_status(x + d.px(4), y, cw - d.px(8), inst.game.empty() ? 0 : inst.game_ok,
                              inst.game.empty() ? mini::string("Your game files stay where they are. Nothing is changed or uploaded.") : inst.game_note);
             inst_buttons(x + cw, by, {{"Back", 0, [this] { inst_back(); }, false, true}, {"I have NSP or XCI files", 0, [this] { inst_set_route(1); }, false, true},
@@ -1803,7 +1805,7 @@
             bool same = inst.repair && inst_same_version(read_commit(inst.folder));
             head(inst.repair ? (same ? "Ready to repair" : "Ready to update") : "Ready to install",
                  inst.repair ? "Your saves and settings are kept, and the game is put back as it was if anything goes wrong."
-                             : "Building the game takes a while. You can keep using your PC while it works.");
+                             : "Building the game takes a while.");
             y += inst_row(x, y, cw, "Install folder", inst.folder);
             if (!inst.repair && inst.route == 1) {   // [UIT 0531]
                 y += inst_row(x, y, cw, "Base game", inst.gp_file[0]);
@@ -1817,7 +1819,7 @@
                                  inst.free >= 0 && inst.free < inst_need()
                                      ? "There isn't enough free space for taking the game out of your files. Go back and choose a folder on a drive with more room."
                                      : "The game is taken out of your files first. That needs room for a copy of the game while it works, and is cleaned up afterwards.") + d.px(6);
-            else y += inst_row(x, y, cw, "Version", (inst.have_version.empty() ? mini::string("?") : inst.have_version) + "  \xE2\x86\x92  " + inst.version, false);
+            else y += inst_row(x, y, cw, "Version", (inst.have_version.empty() ? mini::string("?") : ver_shown(inst.have_version)) + "  \xE2\x86\x92  " + ver_shown(inst.version), false);
             y += d.px(20);
             if (inst.nvidia && !inst.repair)
                 y += inst_toggle(x + d.px(16), y, cw - d.px(32), "Also get DLSS for your NVIDIA card",
@@ -1827,7 +1829,7 @@
             break;
         }
         case IP_Work: {
-            head(inst.repair ? "Updating" : "Installing", "");
+            title = inst.repair ? "Updating" : "Installing";   // (the dialog over it says so)
             break;
         }
         case IP_Done: {
@@ -1837,8 +1839,7 @@
             d.check(c, d.px(28), pal::teal);
             y += r * 2 + d.px(26);
             head(inst.repair ? "Ultra Instinct Tears is up to date" : "Ultra Instinct Tears is installed",
-                 "It's in " + inst.folder + ". " + (inst.repair ? "Your saves and settings were kept. " : "Your game files weren't changed. ") +
-                 "You can change settings any time in the launcher.");
+                 "It's in " + inst.folder + ". " + (inst.repair ? "Your saves and settings were kept. " : "Your game files weren't changed. "));
             y += inst_toggle(x + d.px(16), y, cw - d.px(32), "Add a shortcut to the desktop", "", &inst.shortcut);
             inst_buttons(x + cw, by, {{"Close", 0, [this] { inst_finish(0); }, false, true}, {"Open launcher", 0, [this] { inst_finish(1); }, false, true},
                                       {"Play", 1, [this] { inst_finish(2); }, true, true}});
@@ -1876,7 +1877,7 @@
         return c;
     }
     void inst_ask_draw(float W, float H) {   // "Stop installing?" over the install screen; [UIT 0448] "Keep what's installed so far?" after it
-        d.rect({0, 0}, {W, H}, alpha(IM_COL32(6, 9, 10, 255), 0.6f));
+        d.rect({0, 0}, {W, H}, alpha(IM_COL32(3, 11, 15, 255), 0.6f));
         float w = d.px(inst.ask == 2 ? 600 : 680), pad = d.px(36), iw = w - pad * 2;
         mini::string t = inst.ask == 2 ? "Keep what's installed so far?" : "Stop installing?";
         mini::string b = inst.ask == 2 ? "Run the installer again later and it picks up where it stopped. Your game files aren't touched."
@@ -1899,7 +1900,7 @@
             ImVec2 a = {bx, y0 + h - pad - bh}, bb = {bx + ws[k], y0 + h - pad};
             bool foc = inst.ask_focus == k, hov = hovered(a, bb);
             if (hov && mouse_moved) inst.ask_focus = k;
-            d.rect(a, bb, foc ? pal::teal : hov ? pal::focus : pal::raised, d.px(8));
+            d.rect(a, bb, foc ? pal::ring : hov ? pal::focus : pal::raised, d.px(8));
             ImVec2 ts = d.measure(d.semi, d.fs(16), labels[k]);
             d.text(d.semi, d.fs(16), {a.x + (ws[k] - ts.x) / 2, a.y + (bh - ts.y) / 2}, foc ? pal::ink : k == 0 ? pal::gold : pal::body, labels[k]);   // the first: the danger style
             hit(a, bb, -1, [this, k] { inst_ask_choose(k); });
@@ -1911,6 +1912,15 @@
         inst.ctls.clear();
         inst.shown.clear();
         d.rect({0, 0}, {W, H}, pal::bg);
+        cover(inst.page == IP_Work ? map_night : map_page, {0, 0}, {W, H});
+        if (inst.page == IP_Work) {   // [UIT 0597] the map lights up from the left as the build goes on
+            float p = mini::clamp((modal.busy ? busy.shown : 0) / 100.0f, 0.0f, 1.0f), px = mini::floor(W * p);
+            if (p > 0) {
+                cover(map_lit, {0, 0}, {W, H}, 0, p);
+                d.dl->AddRectFilledMultiColor({mini::max(0.0f, px - d.px(60)), 0}, {px, H}, alpha(pal::teal, 0), alpha(pal::teal, 0.16f), alpha(pal::teal, 0.16f), alpha(pal::teal, 0));
+                d.rect({px, 0}, {px + d.px(2), H}, pal::teal);
+            }
+        }
         inst_page(W, H);
         if (inst.want_primary) {
             for (int k = 0; k < (int)inst.ctls.size(); k++) if (inst.ctls[k].primary) { inst.focus = k; break; }

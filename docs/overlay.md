@@ -1,20 +1,25 @@
 # In-game overlay (UIT 0170-0177, 0292-0295)
 
-A small settings panel drawn over the game. It changes only settings that really take effect while the game runs,
+A settings panel drawn over the game. It changes only settings that really take effect while the game runs,
 and saves them to `ultrainstincttears.cfg` in the launcher's format, so the launcher shows the same values afterwards.
 
 Launcher: **Game > In-game overlay > In-game overlay: on** (default). The same group has the key, the controller
 combo, the hold time and the frame rate counter. The About tab's "In game" keys line shows the overlay key and combo.
 
-## Layout (UIT 0540)
+## Layout (UIT 0540, 0597)
 
-Eight tabs, in the order a player usually looks for things: **Display** (Upscaling, View, Window), **Colour**
-(Colour, HDR), **Performance** (Frame rate, Textures), **Game** (Sound, Controller, Mouse, Game), **Controls**,
-**Amiibo**, **Cheats** and **Overlay & tools** (This menu, While you play, Settings profiles, Screenshots, Benchmark,
-Diagnostics, Keys). Inside a tab the rows sit under small headings in the order of `kUitOvOrder`
-(`src/host/uit_overlay.c`), the same order as the launcher's groups; the first row shown always has its heading above
-it, so a scrolled list still says where you are. Only the placement changed: every row keeps its setting, its saved
-key and what it does. The footer names the tab buttons (LB / RB) as well.
+The panel sits at the left of the screen and nothing darkens the rest, so the game stays in sight while you change it.
+Down its left side are eight pages: **Display** (Upscaling, View, Window), **Colour** (Colour, HDR), **Performance**
+(Frame rate, Textures), **Game** (Sound, Controller, Mouse, Game), **Controls**, **Amiibo**, **Cheats** and **Overlay**
+(This menu, Photo mode, While you play, Settings profiles, Screenshots, Benchmark, Diagnostics, Keys). Beside them are
+the page's rows under small headings, in the order of `kUitOvOrder` (`src/host/uit_overlay.c`), the same as the
+launcher's groups. Under the rows is what the selected one does, or why it can't change right now, and what happened to
+the last change. A gold dot marks a setting that differs from its default; **X** (Square on PlayStation) or **Delete**
+puts it back.
+
+The bottom line shows the buttons that work on the selected row: the controller's own (letters, or the PlayStation
+shapes) once you use a controller, keys once you use the keyboard or the mouse. The frame rate counter and the
+frame-time graph stay visible beside the open panel when they are on.
 
 ## Opening and using it
 
@@ -25,7 +30,7 @@ key and what it does. The footer names the tab buttons (LB / RB) as well.
 | Change / confirm | Enter, Space, left click; Left / Right step values | the bottom face button (A, Cross; B on a Switch pad), or the right one with Confirm button = Follow the game; D-pad Left / Right |
 | Tabs | Q / E, Page Up / Page Down, Tab / Shift+Tab, click a tab | LB / RB |
 | Close | Esc, Backspace, right click, the hotkey | the other one of those two (B / Circle with Standard), or the combo again |
-| Default (Controls tab) | Delete | the left face button (X, Square; Y on a Switch pad) |
+| Default (a setting or a binding) | Delete | the left face button (X, Square; Y on a Switch pad) |
 
 Buttons count by position (UIT 0270), the same as in the launcher: **Game > Controller > Confirm button (menus)**
 (`TOTK_UI_CONFIRM`, asked the first time the launcher opens) picks Standard (bottom confirms, right goes back) or Follow
@@ -39,7 +44,7 @@ you bound the same key to a Switch button under Game > Keyboard keys, the overla
 
 ## Controls tab (UIT 0174): controller buttons and keyboard keys
 
-Tabs: Display, Colour, Performance, Game, **Controls**, Amiibo, Cheats, Overlay & tools. One row per Switch button (A ... D-pad Right, with what it does
+Tabs: Display, Colour, Performance, Game, **Controls**, Amiibo, Cheats, Overlay. One row per Switch button (A ... D-pad Right, with what it does
 in the game), a **Controller** column (named like the connected pad: Xbox, PlayStation or Nintendo labels) and a
 **Keyboard** column. The same 32 settings as **Game > Controller buttons** and **Game > Keyboard keys** in the launcher, saved to the same `TOTK_PAD_*` / `TOTK_KEY_*` lines (removed for the default, `none` when
 unbound), and in effect at once.
@@ -93,7 +98,7 @@ use is an Xbox one; XInput is not loaded before that, and without it the Guide b
 
 ### Changing the buttons from the overlay (UIT 0455)
 
-Overlay & tools tab, first two rows. **Buttons that open this menu** steps through the launcher's list (L3 + R3, Guide / PS /
+Overlay tab, first two rows. **Buttons that open this menu** steps through the launcher's list (L3 + R3, Guide / PS /
 Home, L3 + R3 or Guide, Minus + Plus, Share / Capture, touchpad, keyboard only); **Choose the buttons yourself** waits
 for a press (8 s, Esc / a click / the right button cancels): hold two to four buttons together, then let go. A lone
 button is refused unless it is Guide, Share or the touchpad; A / B / X / Y and the D-pad (they move around the menu)
@@ -254,24 +259,24 @@ atomic store picked up by the reading thread, never `setenv`).
 | Game | Mouse sensitivity, Bow aiming sensitivity, Invert up and down (new, 0451) | TOTK_MOUSE_SENS, TOTK_MOUSE_AIM_SENS, TOTK_MOUSE_INVERT_Y | Game > Mouse | the stick value of the game's next frame (overrides_input.c, under its lock); [UIT 0454] with the bow drawn, the next mouse movement's angle for the motion sensor |
 | Amiibo | Amiibo folder | TOTK_AMIIBO_DIR | Game > Amiibo > Amiibo folder | read each time the tab is shown |
 | Cheats | Infinite item durability, Limitless amiibo scanning, Infinite stamina, Infinite arrows | TOTK_CHEAT_* | Game > Cheats | relaxed atomic at the patched site |
-| Overlay & tools | Buttons that open this menu (new, 0455) | TOTK_OVERLAY_PAD | Game > In-game overlay > Overlay controller combo | the window thread's own copy, changed live; saved once the new buttons were used (a trial first) |
-| Overlay & tools | Choose the buttons yourself (new, 0455) | TOTK_OVERLAY_PAD | same | an action: hold two to four buttons, let go; the same trial |
-| Overlay & tools | Frame rate counter | TOTK_OVERLAY_FPS | Game > In-game overlay > Frame rate counter | the overlay's own |
-| Overlay & tools | Frame-time graph (new, 0301) | TOTK_OVERLAY_FRAMEGRAPH | Game > In-game overlay > Frame-time graph | the overlay's own |
-| Overlay & tools | Benchmark length (new, 0302) | TOTK_BENCH_SECONDS | Game > Benchmark > Benchmark length | read when a benchmark starts |
-| Overlay & tools | Start benchmark (new, 0302) | - | - | as Shift+F8; Stop while one runs |
-| Overlay & tools | Save changes to the settings file | - | - | off = this session only |
-| Overlay & tools | Mark in log | - | - | as F7 |
-| Overlay & tools | Capture a frame for diagnosis (new, 0157) | - | - | as Shift+F7: what every draw of the next frame read, to `diag\frame-capture-*.txt` |
-| Overlay & tools | Take a screenshot (new, 0346) | - | - | as F12: the next frame, without the overlay, as a PNG in Pictures\Ultra Instinct Tears |
-| Overlay & tools | Screenshot key (new, 0346) | TOTK_SCREENSHOT_KEY | Game > Screenshots > Screenshot key | the window thread's own copy, changed live; None turns the key off |
-| Overlay & tools | Screenshot controller combo (new, 0346) | TOTK_SCREENSHOT_PAD | Game > Screenshots > Screenshot controller combo | same, checked per controller poll; never the Capture / Share button |
+| Overlay | Buttons that open this menu (new, 0455) | TOTK_OVERLAY_PAD | Game > In-game overlay > Overlay controller combo | the window thread's own copy, changed live; saved once the new buttons were used (a trial first) |
+| Overlay | Choose the buttons yourself (new, 0455) | TOTK_OVERLAY_PAD | same | an action: hold two to four buttons, let go; the same trial |
+| Overlay | Frame rate counter | TOTK_OVERLAY_FPS | Game > In-game overlay > Frame rate counter | the overlay's own |
+| Overlay | Frame-time graph (new, 0301) | TOTK_OVERLAY_FRAMEGRAPH | Game > In-game overlay > Frame-time graph | the overlay's own |
+| Overlay | Benchmark length (new, 0302) | TOTK_BENCH_SECONDS | Game > Benchmark > Benchmark length | read when a benchmark starts |
+| Overlay | Start benchmark (new, 0302) | - | - | as Shift+F8; Stop while one runs |
+| Overlay | Save changes to the settings file | - | - | off = this session only |
+| Overlay | Mark in log | - | - | as F7 |
+| Overlay | Capture a frame for diagnosis (new, 0157) | - | - | as Shift+F7: what every draw of the next frame read, to `diag\frame-capture-*.txt` |
+| Overlay | Take a screenshot (new, 0346) | - | - | as F12: the next frame, without the overlay, as a PNG in Pictures\Ultra Instinct Tears |
+| Overlay | Screenshot key (new, 0346) | TOTK_SCREENSHOT_KEY | Game > Screenshots > Screenshot key | the window thread's own copy, changed live; None turns the key off |
+| Overlay | Screenshot controller combo (new, 0346) | TOTK_SCREENSHOT_PAD | Game > Screenshots > Screenshot controller combo | same, checked per controller poll; never the Capture / Share button |
 | Game | Restart game (new, 0292; on the Game tab since 0386) | - | - | asks first; ends the game as closing the window does, then starts it again the same way (see below) |
 | Game | Quit game (new, 0292; on the Game tab since 0386) | - | - | asks first; ends the game as closing the window does |
 
 ## Quit game and Restart game (UIT 0292-0295)
 
-The Game tab's last two rows (the Overlay tab's until UIT 0386, now Overlay & tools). **Quit…** / **Restart…** asks first, over the panel:
+The Game tab's last two rows (the Overlay tab's until UIT 0386, now Overlay). **Quit…** / **Restart…** asks first, over the panel:
 
 - Quit: "Quit to desktop? Progress since your last save will be lost." [Cancel] [Quit]
 - Restart: "Restart the game? Progress since your last save will be lost." [Cancel] [Restart]
@@ -316,15 +321,15 @@ that uses it, so changing it in game would show a value the game is not using. T
 | Game > Language, gyro axis mapping | read at start / when a controller attaches (controller buttons and keyboard keys: the Controls tab) |
 | Game > Sound > Mute all sound, audio buffer, clean sound stops; Videos | the audio device and the movie player are set up at start |
 | Mods, Advanced (troubleshooting, compatibility, developer) | read at start; changing them mid-run is unsafe or meaningless |
-| The overlay's own key and hold time | read when the window opens; change them in the launcher (the controller buttons that open it: the Overlay & tools tab, below) |
+| The overlay's own key and hold time | read when the window opens; change them in the launcher (the controller buttons that open it: the Overlay tab, below) |
 
 ## Frame-time graph, benchmark and background frame rate (UIT 0301-0303)
 
-**Frame-time graph** (Overlay & tools tab, or Game > In-game overlay > Frame-time graph). A small graph under the FPS
+**Frame-time graph** (Overlay tab, or Game > In-game overlay > Frame-time graph). A small graph under the FPS
 counter with the last 3 seconds of frame times. The line marks 16.7 ms (60 FPS); bars above it are gold, bars over
 33.3 ms (the stutters you feel) are red.
 
-**Benchmark** (Overlay & tools tab, Start benchmark, or Shift+F8 while playing; the same again stops it early). It records
+**Benchmark** (Overlay tab, Start benchmark, or Shift+F8 while playing; the same again stops it early). It records
 every frame for Game > Benchmark > Benchmark length (10-300 s, default 60). While it runs a small
 "Benchmarking N s" line sits in the top right corner; at the end the result shows there for a few seconds (average FPS, 1%
 and 0.1% lows, and where it was saved). The report goes to `benchmarks\<date>-<time>.txt` next to `UltraInstinctTears.exe`: average, 1%
@@ -347,7 +352,7 @@ The game does not read controllers while it is in the background, so input meant
 ## Screenshots (UIT 0346)
 
 F12 (Game > Screenshots > Screenshot key), the controller combo if you set one (Game > Screenshots > Screenshot
-controller combo, none by default), or **Take a screenshot** on the Overlay & tools tab saves the next presented frame at the
+controller combo, none by default), or **Take a screenshot** on the Overlay tab saves the next presented frame at the
 window's full size as `Pictures\Ultra Instinct Tears\UIT-<date>-<time>.png`. It's the picture you see, without the
 letterbox bars and without the overlay. The image is copied out after the frame is drawn and encoded and written on
 its own thread, one file at a time, so the game never waits on the disk. A short note in the corner says where it

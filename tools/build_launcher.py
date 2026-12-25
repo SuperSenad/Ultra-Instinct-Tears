@@ -26,7 +26,10 @@ SOURCES = ['launcher/main.cpp', 'launcher/model.cpp', 'launcher/notes.cpp', 'lau
            'third_party/imgui/imgui_widgets.cpp', 'third_party/imgui/backends/imgui_impl_sdl3.cpp',
            'third_party/imgui/backends/imgui_impl_sdlrenderer3.cpp']
 EMBED = [('kSettingsIni', 'launcher/settings.ini'), ('kInterRegular', 'third_party/inter/Inter-Regular.ttf'),
-         ('kInterSemiBold', 'third_party/inter/Inter-SemiBold.ttf'), ('kUitIconPng', 'assets/uit-256.png')]
+         ('kInterSemiBold', 'third_party/inter/Inter-SemiBold.ttf'), ('kUitIconPng', 'assets/uit-256.png'),
+         # [UIT 0597] original drawings: assets/look/README.md
+         ('kMapNightPng', 'assets/look/map-night.png'), ('kMapPagePng', 'assets/look/map-page.png'), ('kMapLitPng', 'assets/look/map-lit.png'),
+         ('kNamePng', 'assets/look/name.png'), ('kNameLinePng', 'assets/look/name-line.png')]
 # No C++ standard library: launcher/mini.h has the bits the launcher uses and Dear ImGui needs only C headers, so the
 # build works with a toolchain whose libc++ headers are missing or partial (the builder package's trimmed CLANG64).
 # Without exceptions, RTTI or thread-safe statics the objects need nothing from libc++ either (-nostdlib++).

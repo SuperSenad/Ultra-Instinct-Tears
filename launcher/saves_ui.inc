@@ -93,7 +93,7 @@
         if (tab == TAB_EXTRA) return x_blurb();
         if (tab != TAB_SAVES) return kTabBlurb[tab];
         switch (sv.page) {
-        case SP_Slots: return "Edit rupees, hearts, stamina, abilities and items. Close the game first.";
+        case SP_Slots: return running ? "Close the game first." : "";
         case SP_Main: return sv_slot() && !sv_slot()->when.empty() ? "Saved " + sv_slot()->when : mini::string();
         case SP_Cat: {
             const save::Pouch &p = sv.pouch[sv.cat];
@@ -110,11 +110,11 @@
         return save::item_label(sv.pouch[sv.cat].items[sv.entry], sv.cat);
     }
     mini::string sv_crumb() const {
-        mini::string c = "SAVES";
+        mini::string c = "Saves";
         if (sv.page == SP_Slots) return c;
         c += "  \xC2\xB7  " + sv_slot_name();
         if (sv.page == SP_Cat || sv.page == SP_Item || sv.page == SP_Pick) c += "  \xC2\xB7  " + mini::string(save::cat_title(sv.cat));
-        if (sv.page == SP_Backups) c += "  \xC2\xB7  BACKUPS";
+        if (sv.page == SP_Backups) c += "  \xC2\xB7  Backups";
         return c;
     }
 
@@ -1349,7 +1349,7 @@
             float cx = (a.x + b.x) / 2;
             ImVec2 fa = {frect.x, frect.y}, fb = {frect.x + frect.z, frect.y + frect.w};
             if (r.swatch >= 0) {   // a dye
-                if (f) d.rect(fa, fb, pal::focus, d.px(8)), d.outline(fa, fb, pal::teal, d.px(8), d.px(1.5f));
+                if (f) d.rect(fa, fb, pal::focus, d.px(8)), d.ring(fa, fb);
                 ImVec2 o = {cx, a.y + d.px(29)};
                 float rr = d.px(18);
                 ImU32 col = r.swatch < dyes.n ? sv_dye_color(dyes.o[r.swatch].value) : 0;
@@ -1366,7 +1366,7 @@
                 continue;
             }
             d.rect(a, b, pal::panel, d.px(9));
-            if (f) d.rect(fa, fb, pal::focus, d.px(9)), d.outline(fa, fb, pal::teal, d.px(9), d.px(2));
+            if (f) d.rect(fa, fb, pal::focus, d.px(9)), d.ring(fa, fb);
             else d.outline(a, b, r.accent && !r.plus ? alpha(pal::teal, 0.7f) : pal::line, d.px(9), d.px(1));
             float ps = d.px(92), px0 = cx - ps / 2, py0 = a.y + d.px(8);
             if (r.plus) {
@@ -1469,7 +1469,7 @@
         if (foc) {
             ImVec2 fa = {frect.x, frect.y}, fb = {frect.x + frect.z, frect.y + frect.w};
             d.rect(fa, fb, pal::focus, d.px(8));
-            d.rect({fa.x, fa.y + d.px(14)}, {fa.x + d.px(3), fb.y - d.px(14)}, pal::teal, d.px(1.5f));
+            d.ring(fa, fb);
         } else if (hov) d.rect(a, b, mix(pal::bg, pal::focus, 0.5f), d.px(8));
         int idx = it.idx, kk = k;
         bool simple = r.k == SvRow::Slot || r.k == SvRow::Link || r.k == SvRow::Pick || r.k == SvRow::Action || r.k == SvRow::Toggle;
@@ -1480,14 +1480,13 @@
         // the control on the right
         float right = cx1;
         if (r.k == SvRow::Toggle) {
-            float tw = d.px(46), th = d.px(26);
+            float tw = d.px(46), th = d.px(24);
             ImVec2 sa = {cx1 - tw, cy - th / 2}, sb = {cx1, cy + th / 2};
             float &kn = knob[2000000 + idx];
             float to = r.cur ? 1.0f : 0.0f;
             if (!knob.count(-2000001 - idx) || snap) kn = to, knob[-2000001 - idx] = 1;
             kn = ease(kn * 100, to * 100, 18) / 100;
-            d.rect(sa, sb, mix(pal::line, pal::teal, kn), th / 2);
-            d.dl->AddCircleFilled({sa.x + th / 2 + (tw - th) * kn, cy}, th / 2 - d.px(3.5f), mix(pal::dim, pal::ink, kn), 24);
+            d.toggle(sa, sb, kn);
             right = sa.x - d.px(16);
         } else if (r.k == SvRow::Num || r.k == SvRow::Choice) {
             float bw = d.px(34);
@@ -1541,7 +1540,7 @@
 
     void sv_detail(const SvRow &r, float x, float y, float w, float y1) {
         if (tab == TAB_EXTRA) { x_detail(r, x, y, w, y1); return; }
-        d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, sv_crumb(), d.px(1.5f));
+        d.text(d.semi, d.fs(14), {x, y}, pal::faint, sv_crumb());
         y += d.px(28);
         if (sv.page == SP_Slots && r.key.rfind("slot:", 0) == 0) {   // [UIT 0586]
             int k = atoi(r.key.c_str() + 5);
@@ -1611,5 +1610,5 @@
             return;
         }
         for (const mini::string *t : {&r.sub, &r.detail}) if (!t->empty()) y += d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, *t, w) + d.px(10);
-        if (sv.journal && sv.page == SP_Slots) y = section(x, y, "NOTE", "The game closed while saving. Start it once before editing.", w, pal::gold);
+        if (sv.journal && sv.page == SP_Slots) y = section(x, y, "Note", "The game closed while saving. Start it once before editing.", w, pal::gold);
     }

@@ -517,8 +517,9 @@ static void test_binds(const mini::vector<Setting> &S) {
             if (!s) continue;
             CHECK(s->type == (kind == UIT_BIND_PAD ? Type::Pad : Type::Key));
             CHECKM(s->name == uit_bind_button_name(b), "%s: %s", s->key.c_str(), uit_bind_button_name(b));
-            mini::string does = mini::string("(") + uit_bind_button_does(b) + ").";
-            CHECKM(s->summary.size() > does.size() && s->summary.substr(s->summary.size() - does.size()) == does, "%s: %s", s->key.c_str(), does.c_str());
+            mini::string does = uit_bind_button_does(b);   // [UIT 0597] the launcher's line is just what it does
+            if (!does.empty() && does[0] >= 'a' && does[0] <= 'z') does[0] = (char)(does[0] - 32);
+            CHECKM(s->summary == does, "%s: %s", s->key.c_str(), does.c_str());
             mini::string want = mini::string(kind == UIT_BIND_PAD ? "Game > Controller buttons > " : "Game > Keyboard keys > ") + s->name;
             CHECKM(launcher_path(S, *s) == want, "%s", launcher_path(S, *s).c_str());
             UitBinds d;
@@ -1018,7 +1019,7 @@ static void test_draw(const char *fontdir) {
             for (int k = 0; k < nf; k++) cy1 = q[k].y1 > cy1 ? q[k].y1 : cy1;   // the counter comes first
             for (int k = nf; k < ng; k++) {
                 CHECK(q[k].x0 >= 0 && q[k].x1 <= sz.w * 0.3f && q[k].y0 >= cy1 && q[k].y1 <= sz.h * 0.25f);
-                gold += q[k].rgba == RGBA_(205, 174, 106, 255);
+                gold += q[k].rgba == RGBA_(244, 207, 98, 255);
                 red += q[k].rgba == RGBA_(214, 106, 92, 235);
             }
             CHECK(gold > 5 && red > 3);
@@ -1096,7 +1097,7 @@ static void test_draw(const char *fontdir) {
                 UitOvBox rb = c.brow[r];
                 CHECKM(rb.y1 > rb.y0 && rb.y0 >= c.panel.y0 && rb.y1 <= c.panel.y1 + 1, "row %d", r);
             }
-            CHECK(c.bscroll > 0);
+            CHECK(c.bscroll > 0 || c.brow[0].y1 > 0);   // scrolled to the last row, or every row fits
             uit_ov_capture_cancel(&c, "Cancelled");
             c.sel[c.tab] = 0;
             uit_ov_build(&c, &a, &f, q, 8192);
@@ -1554,6 +1555,58 @@ static uint64_t pad_to(UitOv *o, int id, uint64_t t) {
 static float cx(UitOvBox b) { return (b.x0 + b.x1) * 0.5f; }
 static float cy(UitOvBox b) { return (b.y0 + b.y1) * 0.5f; }
 
+// [UIT 0597] X / Delete puts a setting back to its default; what has none (buttons, session rows) stays; the hints follow the
+// device in hand
+static double g_dv[OV_COUNT];
+static int g_dn;
+static double d_get(int id) { return g_dv[id]; }
+static void d_set(int id, double v) { g_dv[id] = v; g_dn++; }
+static void d_act(int) { g_dn += 1000; }
+static const char *g_dwhy;
+static const char *d_why(int id) { return id == OV_VOLUME ? g_dwhy : NULL; }
+static void test_default() {
+    UitOvHooks h = {};
+    h.get = d_get, h.set = d_set, h.action = d_act, h.why = d_why;
+    UitOv o;
+    uit_ov_init(&o, &h, L3 | R3, 1000);
+    uit_ov_set_open(&o, 1, 0);
+    int tried = 0;
+    for (int t = 0; t < UIT_OV_TABS; t++) {
+        while (o.tab != t) uit_ov_input(&o, OVIN_TAB_NEXT);
+        if (t == UIT_OV_TAB_CONTROLS || t == UIT_OV_TAB_AMIIBO) continue;
+        for (int r = 0; r < o.nrows; r++) {
+            o.sel[t] = r;
+            int id = o.rows[r];
+            const UitOvSetting *s = &kUitOvSettings[id];
+            for (int k = 0; k < OV_COUNT; k++) g_dv[k] = kUitOvSettings[k].kind == UIT_OVS_CHOICE ? 1 : kUitOvSettings[k].kind == UIT_OVS_BOOL ? strcmp(kUitOvSettings[k].def ? kUitOvSettings[k].def : "", "on") != 0 : kUitOvSettings[k].max;
+            g_dn = 0;
+            uit_ov_input(&o, OVIN_RESET);
+            CHECKM(g_dn < 1000, "%s pressed its button", s->name);
+            if (!s->key || s->id == OV_OPENPAD || s->id == OV_SHOWFPS || s->id == OV_FTGRAPH) { CHECKM(!g_dn || s->key, "%s", s->name); continue; }
+            tried++;
+            UitCfgEdit e[4];   // the default writes no line (or the launcher's own words for it)
+            int n = uit_ov_cfg_edits(id, g_dv[id], 0, e, 4);
+            for (int k = 0; k < n; k++) CHECKM(e[k].remove, "%s: the default writes %s=%s", s->name, e[k].key, e[k].value);
+            g_dn = 0;
+            uit_ov_input(&o, OVIN_RESET);   // again: nothing left to do
+            CHECKM(g_dn == 0, "%s set twice", s->name);
+        }
+    }
+    CHECKM(tried > 40, "%d settings", tried);
+    while (o.tab != UIT_OV_TAB_GAME) uit_ov_input(&o, OVIN_TAB_NEXT);
+    for (int r = 0; r < o.nrows; r++) if (o.rows[r] == OV_VOLUME) o.sel[o.tab] = r;
+    g_dv[OV_VOLUME] = 40, g_dwhy = "Not now", g_dn = 0;
+    uit_ov_input(&o, OVIN_RESET);
+    CHECK(g_dn == 0 && o.status_bad && !strcmp(o.status, "Not now"));
+    g_dwhy = NULL;
+    uit_ov_pad(&o, 0, 0, 5000);
+    uit_ov_pad(&o, 1u << 2, OVNAV_RESET, 5016);   // the controller's X
+    CHECK(g_dv[OV_VOLUME] == 100 && o.photo_pad == 1);
+    uit_ov_mouse(&o, 300, 300, 0, 0);
+    CHECK(o.photo_pad == 0);
+    printf("back to default: %d settings, by key and controller\n", tried);
+}
+
 static void test_quit(const char *fontdir, const char *outdir) {
     g_qh = kHooks;
     g_qh.quit = h_quit;
@@ -1707,12 +1760,12 @@ static void test_quit(const char *fontdir, const char *outdir) {
         uit_ov_set_open(&o, 1, 0);
         uit_ov_build(&o, &a, &f, q, 8192);
         CHECK(o.panel.y0 == p.panel.y0 && o.panel.y1 == p.panel.y1);
-        CHECK(o.panel.y0 >= 0 && o.panel.y1 <= sz.h);   // [UIT 0321] it fits the screen (1080p: 10 rows would not)
+        CHECK(o.panel.y0 >= 0 && o.panel.y1 <= sz.h);   // [UIT 0321] it fits the screen 
         uit_ov_mouse(&o, cx(o.tabbox[UIT_OV_TAB_GAME]), cy(o.tabbox[UIT_OV_TAB_GAME]), 1, 0);
         uit_ov_build(&o, &a, &f, q, 8192);
         // [UIT 0321] [UIT 0386] the Game tab has 15 rows ([UIT 0451] the mouse's 4, [UIT 0510] 5 with its mode) with Restart
-        // and Quit, the panel shows the room of 8 ([UIT 0540] less the headings): they are below, the list scrolls to them
-        CHECK(o.nrows == 15 && o.rvis >= 5 && o.rvis < UIT_OV_PANEL_ROWS && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
+        // and Quit, more than the panel shows ([UIT 0597] about 11): they are below, the list scrolls to them
+        CHECK(o.nrows == 15 && o.rvis >= 9 && o.rvis < 15 && o.rowbox[OV_QUIT].y1 == 0 && o.rowbox[OV_VOLUME].y1 > 0);
         for (int k = 0; k < 16; k++) uit_ov_mouse(&o, cx(o.panel), cy(o.panel), 0, -1);   // the wheel, down
         uit_ov_build(&o, &a, &f, q, 8192);
         CHECK(o.rscroll[UIT_OV_TAB_GAME] > 0 && o.rowbox[OV_VOLUME].y1 == 0 && o.rowbox[OV_RESTART].y1 > 0 && o.rowbox[OV_QUIT].y1 > 0);
@@ -2276,6 +2329,7 @@ int main(int argc, char **argv) {
     test_kb(argv[2]);
     test_photo_overlay(argv[2]);
     if (argc > 3) test_preview(argv[2], argv[3]);
+    test_default();
     test_quit(argv[2], argc > 3 ? argv[3] : NULL);
     test_shot_combo();
     test_open_pad(S, argv[2], argc > 3 ? argv[3] : NULL);

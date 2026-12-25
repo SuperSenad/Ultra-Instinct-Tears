@@ -22,8 +22,21 @@ TOTK_FPS=60
 # (name, dlls?, cfg text or None, script, comments that must survive). ok/cancel/alt fail when no dialog is open,
 # so a press that only flashes "already ..." must not be followed by one ("each" leaves every setting at default).
 CASES = [
-    ("recommended+apply", True, USER_CFG, "tab:0;down:2;accept;accept;check:TOTK_VK_ROBUST=-;check:TOTK_VK_CHECKPOINTS=-;"
+    ("recommended+apply", True, USER_CFG, "tab:0;up:2;accept;accept;check:TOTK_VK_ROBUST=-;check:TOTK_VK_CHECKPOINTS=-;"
      "check:TOTK_SHADER_PREWARM=-;check:TOTK_FULLSCREEN=1;check:TOTK_FPS=60", ["# shaders", "# DLSS at 2160p"]),
+    # [UIT 0597] every page by the controller alone: LB / RB step through them in the order shown, the settings pages together
+    ("controller all tabs", True, USER_CFG, "tab:0;padbtn:rb;checktab:1;padbtn:rb;checktab:2;padbtn:rb;checktab:3;padbtn:rb;checktab:6;padbtn:rb;checktab:4;"
+     "padbtn:rb;checktab:5;padbtn:rb;checktab:7;padbtn:rb;checktab:8;padbtn:rb;checktab:0;padbtn:lb;checktab:8;padbtn:b;checktab:0;"
+     "key:1;checktab:0;key:5;checktab:6;key:6;checktab:4;key:9;checktab:8;key:q;checktab:7;key:e;checktab:8", None),
+    # the Play page: the buttons, the quick settings (changed with left / right, toggled with A, X the default), and back with B
+    ("controller play page", True, USER_CFG, "tab:0;padbtn:down;checkfocus:button:1;padbtn:right;checkfocus:button:4;padbtn:right;checkfocus:button:7;padbtn:right;"
+     "checkfocus:TOTK_UPSCALER;padbtn:b;checkfocus:button:0;nodialog;padbtn:right;checkfocus:TOTK_UPSCALER;padbtn:left;padbtn:left;padbtn:left;padbtn:left;"
+     "check:TOTK_UPSCALER=-;padbtn:down;checkfocus:TOTK_FULLSCREEN;padbtn:a;padbtn:down;checkfocus:TOTK_FPS;padbtn:x;check:TOTK_FPS=-;padbtn:right;check:TOTK_FPS=60;"
+     "padbtn:down;checkfocus:button:21;padbtn:down;checkfocus:button:2;padbtn:a;padbtn:b;nodialog;padbtn:down;checkfocus:button:3;padbtn:a;padbtn:b;nodialog;"
+     "padbtn:left;checkfocus:button:0;padbtn:up;checkfocus:button:3;padbtn:up;padbtn:up;checkfocus:button:21;padbtn:a;checktab:4;padbtn:b;checktab:0;"
+     "checkfocus:button:21;padbtn:b;checkfocus:button:0;padbtn:b;title:Quit the launcher?;padbtn:b;nodialog", None),
+    ("controller settings pages", True, USER_CFG, "tab:1;padbtn:down;padbtn:up;padbtn:up;checkfocus:search;padbtn:b;padbtn:view;checkfocus:osk;"
+     "padbtn:b;padbtn:b;tab:6;padbtn:rb;checktab:4;padbtn:lb;padbtn:lb;checktab:3;padbtn:b;checktab:0", None),
     ("recommended+apply, no DLLs", False, USER_CFG, "press:recommend;ok;check:TOTK_VK_ROBUST=-;check:TOTK_FPS=60", ["# shaders"]),
     ("recommended+cancel", True, USER_CFG, "press:recommend;cancel;check:TOTK_VK_ROBUST=1;check:TOTK_SHADER_PREWARM=all", None),
     ("recommended twice", True, USER_CFG, "press:recommend;ok;press:recommend;press:recommend;each;press:recommend;ok", ["# shaders"]),
@@ -293,18 +306,18 @@ CASES = [
     ("confirm ask escape", True, USER_CFG, "firstrun;key:Escape;nodialog;check:TOTK_UI_CONFIRM=-;firstrun;title:Which button should confirm?;alt;check:TOTK_UI_CONFIRM=standard", None),
     # [UIT 0570] the first-start questions after it: every one, then the summary; what the cfg has already is not asked
     ("first setup nvidia", True, "", "pad;padtype:xbox;gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;title:Which button should confirm?;padbtn:south;"
-     "title:How smooth should the game be?;padbtn:south;check:TOTK_FPS=60;title:Fullscreen or a window?;padbtn:south;check:TOTK_FULLSCREEN=1;"
-     "title:How should the picture be enlarged?;padbtn:south;check:TOTK_UPSCALER=dlss;title:Try NVIDIA's faster fullscreen?;padbtn:south;"
+     "title:Frame rate;padbtn:south;check:TOTK_FPS=60;title:Screen;padbtn:south;check:TOTK_FULLSCREEN=1;"
+     "title:Upscaler;padbtn:south;check:TOTK_UPSCALER=dlss;title:Try NVIDIA's faster fullscreen?;padbtn:south;"
      "check:TOTK_NV_PRESENT=1;title:You're ready to play;rowhas:Frame rate target=60;padbtn:south;nodialog;check:TOTK_UI_CONFIRM=standard", None),
-    ("first setup game layout", True, "", "pad;padtype:xbox;gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;padbtn:east;title:How smooth should the game be?;"
-     "down:2;padbtn:east;check:TOTK_FPS=120;title:Fullscreen or a window?", None),
+    ("first setup game layout", True, "", "pad;padtype:xbox;gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;padbtn:east;title:Frame rate;"
+     "down:2;padbtn:east;check:TOTK_FPS=120;title:Screen", None),
     ("first setup amd", False, "", "gpu:AMD Radeon RX 7800 XT;firstsetup;accept;down;accept;check:TOTK_FPS=90;accept;"
-     "title:How should the picture be enlarged?;pick:0;check:TOTK_UPSCALER=fsr;title:You're ready to play;ok;nodialog;check:TOTK_NV_PRESENT=-", None),
+     "title:Upscaler;pick:0;check:TOTK_UPSCALER=fsr;title:You're ready to play;ok;nodialog;check:TOTK_NV_PRESENT=-", None),
     ("first setup window", True, "", "gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;accept;pick:3;check:TOTK_FPS=-;pick:1;check:TOTK_FULLSCREEN=-;pick:2;"
      "title:You're ready to play;rowhas:Frame rate target=30;ok;check:TOTK_NV_PRESENT=-", None),
     ("first setup skip", True, "", "gpu:NVIDIA GeForce RTX 3080 Ti;firstsetup;accept;pick:0;cancel;nodialog;check:TOTK_FPS=60;check:TOTK_FULLSCREEN=-;"
-     "checkflash:change everything later", None),
-    ("first setup keeps settings", True, USER_CFG, "gpu:AMD Radeon RX 7800 XT;firstsetup;accept;check:TOTK_FPS=60;title:Fullscreen or a window?;pick:0;title:You're ready to play;ok;check:TOTK_UPSCALER=dlss", None),
+     "checkflash:all in Settings", None),
+    ("first setup keeps settings", True, USER_CFG, "gpu:AMD Radeon RX 7800 XT;firstsetup;accept;check:TOTK_FPS=60;title:Screen;pick:0;title:You're ready to play;ok;check:TOTK_UPSCALER=dlss", None),
     # [UIT 0572] About > Compare benchmarks: none, one, two reports (put there below by the case's name), and the shared form
     ("bench none", True, USER_CFG, "press:bench;title:No benchmarks yet;bodyhas:Shift+F8;ok;nodialog", None),
     ("bench one", True, USER_CFG, "press:bench;title:One benchmark so far;rowhas:Average=112.6 FPS;ok;nodialog", None),

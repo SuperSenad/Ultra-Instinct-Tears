@@ -94,6 +94,21 @@ void Draw::chevron(ImVec2 c, float sz, ImU32 col, int dir) const {
     dl->AddPolyline(p, 3, col, 0, px(2.0f));
 }
 
+void Draw::ring(ImVec2 a, ImVec2 b, float r) const {
+    for (int k = 3; k >= 1; k--) {
+        float o = px(k * 3.0f);
+        dl->AddRect({a.x - o, a.y - o}, {b.x + o, b.y + o}, alpha(pal::gold, 0.17f - 0.045f * k), px(r) + o, 0, px(3));
+    }
+    dl->AddRect(a, b, pal::gold, px(r), 0, px(2.25f));
+}
+
+void Draw::toggle(ImVec2 a, ImVec2 b, float k, float fade) const {
+    float h = b.y - a.y, r = h / 2;
+    dl->AddRectFilled(a, b, alpha(mix(pal::raised, pal::teal, k), fade), r);
+    if (k < 1) dl->AddRect(a, b, alpha(pal::faint, fade * (1 - k)), r, 0, px(1.25f));
+    dl->AddCircleFilled({a.x + r + (b.x - a.x - h) * k, a.y + r}, r - px(4), alpha(mix(pal::body, pal::ink, k), fade), 24);
+}
+
 void Draw::reset_icon(ImVec2 c, float r, ImU32 col) const {
     const float pi = 3.14159265f;
     dl->PathArcTo(c, r, -pi * 0.35f, pi * 1.25f, 20);

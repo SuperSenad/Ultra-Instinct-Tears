@@ -1030,6 +1030,7 @@ static void capture_key(const SDL_KeyboardEvent *k) {
 
 int uit_overlay_key(const SDL_KeyboardEvent *k) {
     if (!enabled) return 0;
+    if (k->down && ov.photo_pad) ov.photo_pad = 0, ov.dirty = 1;   // [UIT 0597] a key was pressed: the hints name keys
     if (ov.kb.active) return kb_key(k);   // [UIT 0177]
     if (uit_photo_active()) return photo_keydown(k);   // [UIT 0585]
     if (photo_key && k->scancode == photo_key && !ov.open && (menu_off || photo_key != hotkey)) {

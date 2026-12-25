@@ -29,10 +29,10 @@ typedef struct {
 enum { UIT_OVQ_RECT = 0, UIT_OVQ_TEXT = 1, UIT_OVQ_OUTLINE = 2, UIT_OVQ_RING = 3 };
 
 // ---- the settings
-// [UIT 0540] Colour (the colour profile and HDR) has its own tab; the Overlay tab reads "Overlay & tools"
+// [UIT 0540] Colour (the colour profile and HDR) has its own tab; the Overlay tab reads "Overlay"
 enum { UIT_OV_TAB_DISPLAY, UIT_OV_TAB_COLOUR, UIT_OV_TAB_PERF, UIT_OV_TAB_GAME, UIT_OV_TAB_CONTROLS, UIT_OV_TAB_AMIIBO,
        UIT_OV_TAB_CHEATS, UIT_OV_TAB_OVERLAY, UIT_OV_TABS };
-#define UIT_OV_PANEL_ROWS 8   // [UIT 0321] at most this many setting rows at once (the Game tab's 8)
+#define UIT_OV_NAME_W 116   // [UIT 0597] the name's width at scale 1
 typedef enum { UIT_OVS_BOOL, UIT_OVS_CHOICE, UIT_OVS_INT, UIT_OVS_FLOAT, UIT_OVS_ACTION, UIT_OVS_INFO } UitOvKind;
 enum {
     OV_FSR, OV_DLSS, OV_SHARP, OV_DLSS_SHARP, OV_FOV,
@@ -121,6 +121,7 @@ typedef struct { float x0, y0, x1, y1, u0, v0, u1, v1, adv; } UitOvGlyph;   // x
 typedef struct {
     UitOvGlyph g[UIT_OVF_COUNT][UIT_OV_GLYPHS];
     float ascent[UIT_OVF_COUNT], descent[UIT_OVF_COUNT], size[UIT_OVF_COUNT];
+    UitOvGlyph name;                 // [UIT 0597] the name (uit_name.h)
     uint8_t *pix;                    // R8, w x h
     int w, h;
     float scale;
@@ -131,7 +132,7 @@ float uit_ov_text_width(const UitOvAtlas *a, int font, const char *utf8);
 
 // ---- the overlay
 typedef enum { OVIN_UP, OVIN_DOWN, OVIN_LEFT, OVIN_RIGHT, OVIN_CONFIRM, OVIN_BACK, OVIN_TAB_PREV, OVIN_TAB_NEXT,
-               OVIN_RESET /* Delete: a binding back to its default (Controls tab) */ } UitOvInput;
+               OVIN_RESET /* Delete / X: the default again (a binding, [UIT 0597] a setting) */ } UitOvInput;
 // Controller navigation bits for uit_ov_pad. [UIT 0270] overlay_live.c maps the face buttons by position
 // (uit_ov_face_nav): Game > Controller > Confirm button (menus) (TOTK_UI_CONFIRM) standard = the bottom button confirms and the
 // right one closes, game = the right one confirms and the bottom one closes; the left button puts a binding back to its
@@ -210,7 +211,7 @@ typedef struct {
     uint32_t shot_prev;               // the buttons at the last call
     // [UIT 0585] photo mode: its combo works like the screenshot's; photo: 0 off, 1 on with its buttons shown, 2 without
     uint32_t photo_combo, photo_prev;
-    int photo_down, photo_fire, photo, photo_pad;   // photo_pad: a controller was used last (which buttons are shown)
+    int photo_down, photo_fire, photo, photo_pad;   // photo_pad: a controller was used last (which buttons are shown, here and in the menu)
     // [UIT 0174] the Controls tab: sel[UIT_OV_TAB_CONTROLS] is the row, bcol the column (UIT_BIND_PAD / UIT_BIND_KEY)
     UitBinds binds;                   // what the game uses now (uit_ov_set_binds; changes go out through binds_set)
     int have_binds;                   // 0: no bindings given (the tab says so and changes nothing)
@@ -231,8 +232,7 @@ typedef struct {
     // every input; ask_sel 0 Cancel (where it starts), 1 Quit / Restart. exit_req: 1 quit, 2 restart once confirmed.
     int ask, ask_sel, exit_req;
     UitOvBox ask_panel, ask_btn[2];
-    // [UIT 0321] a tab with more rows than the panel shows (the Overlay tab: 10 with Restart and Quit) scrolls with the
-    // selection; the panel keeps the height of UIT_OV_PANEL_ROWS rows, so it fits a 1080p screen and never moves
+    // [UIT 0321] a tab with more rows than the panel shows scrolls with the selection; the panel never moves
     int rscroll[UIT_OV_TABS];         // the first row shown on each tab
     int rvis;                         // rows the panel shows (the last build)
     // [UIT 0455] changing the overlay's controller buttons from the overlay. padspec is the choice's value in use now

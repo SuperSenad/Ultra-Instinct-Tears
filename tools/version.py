@@ -13,7 +13,7 @@ import re
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TAG = re.compile(r'^v(\d+\.\d+\.\d+)$')
+TAG = re.compile(r'^v(\d+\.\d+\.\d+(?:-\d+-g[0-9a-f]+)?)$')   # [UIT 0597] v1.3.4-1-g<commit>: "1.3.4-1", a small release after 1.3.4
 
 
 def _git(*args):
@@ -63,5 +63,5 @@ def version_txt(version, commit):
 
 def numbers(version):
     """Four numbers for the Windows version resource: x.y.z and the commits since the tag (0.1.0-3-g... -> 0,1,0,3)."""
-    m = re.match(r'(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g)?', version)
+    m = re.match(r'(\d+)\.(\d+)\.(\d+)(?:-(\d+)(?:-g|$))?', version)
     return tuple(int(x or 0) for x in m.groups()) if m else (0, 0, 0, 0)

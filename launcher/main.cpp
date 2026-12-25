@@ -39,6 +39,7 @@
 #include "newest.h"        // [UIT 0435] the newest release
 #include "install_os.h"
 #include "cmdline.h"
+#include "version.h"       // build/launcher
 
 using namespace ut;
 
@@ -62,25 +63,22 @@ enum Glyph { G_Move, G_Change, G_Accept, G_Back, G_Reset, G_Tabs, G_Page, G_Play
 // (Performance > Expert tuning, Advanced > Developer tools; settings.ini: section =)
 static const char *kTabNames[] = {"Play", "Graphics", "Performance", "Game", "Mods", "Saves", "Advanced", "Extra", "About"};
 static const char *kTabKeys[] = {"", "graphics", "performance", "game", "mods", "saves", "advanced", "extra", ""};
-static const char *kTabBlurb[] = {
-    "",
-    "The window, upscaling, detail, colour and HDR.",
-    "Frame rate, shader warm-up and texture streaming. Expert tuning for threads and the renderer is folded at the end.",
-    "Controller, mouse, sound, language, the in-game overlay, screenshots, saves, amiibo and cheats.",
-    "RomFS mods: install them, turn each on or off and set which one wins a file both change. Changes apply the next time you press Play.",
-    "",   // Saves: its own line (saves_ui.inc tab_blurb)
-    "Updates, folders and troubleshooting. Developer tools are folded at the end. Most players never need these.",
-    "",   // Extra: x_blurb
-    "",
-};
+static const char *kTabBlurb[] = {"", "", "", "", "", "", "", "", ""};   // [UIT 0597] the title says it
 static_assert(sizeof kTabBlurb / sizeof kTabBlurb[0] == sizeof kTabNames / sizeof kTabNames[0], "one blurb per tab");
 enum { TAB_PLAY = 0, TAB_MODS = 4, TAB_SAVES = 5, TAB_ADVANCED = 6, TAB_EXTRA = 7, TAB_ABOUT = 8, TAB_COUNT = 9 };
+
+// [UIT 0597] the order the tabs are shown and stepped through (LB / RB, Q / E, 1-9). The four settings pages are one entry in
+// the top bar, "Settings", with a column of their own beside the list.
+static const int kTabOrder[TAB_COUNT] = {TAB_PLAY, 1, 2, 3, TAB_ADVANCED, TAB_MODS, TAB_SAVES, TAB_EXTRA, TAB_ABOUT};
+static const int kSetPages[4] = {1, 2, 3, TAB_ADVANCED};
+static bool set_page(int t) { return (t >= 1 && t <= 3) || t == TAB_ADVANCED; }
 
 enum Btn { B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_OpenCfg, B_OpenLogs, B_Quit, B_ResetGroup, B_Update, B_Report,
            B_ModFile, B_ModFolder, B_ModInbox, B_ModAllOn, B_ModAllOff, B_ModOpen, B_Speed,
            B_Bench,      // [UIT 0572] About > Compare benchmarks
            B_Backups,    // [UIT 0347] About > Open save backups
            B_Rebuild,    // [UIT 0389] About > Rebuild the game
+           B_GoMods,     // [UIT 0597] on the Play page: open the Mods tab
            B_SearchIn };   // [UIT 0251] "Show the matches in <tab>" (gid = the tab number)
 
 struct Item {
@@ -156,6 +154,49 @@ struct App {
     GpuInfo gpu;
     SDL_Time cfg_mtime = 0;
     SDL_Texture *logo = nullptr;   // the icon (assets/uit-256.png) in the top bar
+    // [UIT 0597] original drawings (assets/look): the map behind Play, fainter behind the other pages, and lit up (the installer fills it in as it
+    // builds), the name large and on one line. Any of them missing: plain colours, and the name as text.
+    SDL_Texture *map_night = nullptr, *map_page = nullptr, *map_lit = nullptr, *name_big = nullptr, *name_line = nullptr;
+    static constexpr float kNameBig = 1000.0f / 360, kNameLine = 2722.0f / 186;   // their width / height
+    SDL_Texture *png(const unsigned char *b, size_t n) {
+        SDL_Surface *f = SDL_LoadPNG_IO(SDL_IOFromConstMem(b, n), true);
+        SDL_Texture *t = f ? SDL_CreateTextureFromSurface(ren, f) : nullptr;
+        SDL_DestroySurface(f);
+        return t;
+    }
+    SDL_Texture *map_png(const unsigned char *b, size_t n) {   // it fills the window: nothing behind it to blend with
+        SDL_Texture *t = png(b, n);
+        if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
+        return t;
+    }
+    void load_look(bool installer) {
+        map_night = map_png(kMapNightPng, kMapNightPngSize), map_page = map_png(kMapPagePng, kMapPagePngSize), name_big = png(kNamePng, kNamePngSize), name_line = png(kNameLinePng, kNameLinePngSize);
+        if (installer) map_lit = map_png(kMapLitPng, kMapLitPngSize);
+    }
+    void drop_look() { for (SDL_Texture *t : {map_night, map_page, map_lit, name_big, name_line}) if (t) SDL_DestroyTexture(t); }
+    // A 16:10 picture over [a, b], cut to fill it; x1 < 1 draws only its left part (the rest of the
+    // area stays as it is).
+    void cover(SDL_Texture *t, ImVec2 a, ImVec2 b, float x0 = 0, float x1 = 1) {
+        if (!t) return;
+        float w = b.x - a.x, h = b.y - a.y, k = (w / h) / 1.6f, u = k < 1 ? k : 1, v = k < 1 ? 1 : 1 / k, u0 = (1 - u) / 2, v0 = (1 - v) / 2;
+        // in tiles: SDL's software renderer (a PC without a working graphics driver) can't draw one this large ("triangle area overflow")
+        const int nx = 12, ny = 5;
+        for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) {
+            float fx0 = x0 + (x1 - x0) * i / nx, fx1 = x0 + (x1 - x0) * (i + 1) / nx, fy0 = (float)j / ny, fy1 = (float)(j + 1) / ny;
+            d.dl->AddImage((ImTextureID)(intptr_t)t, {mini::floor(a.x + w * fx0), mini::floor(a.y + h * fy0)}, {mini::floor(a.x + w * fx1), mini::floor(a.y + h * fy1)},
+                           {u0 + u * fx0, v0 + v * fy0}, {u0 + u * fx1, v0 + v * fy1});
+        }
+    }
+    // The name on one line, h tall and centred on cy; returns its width.
+    float name_text(float x, float cy, float h, bool draw = true) {
+        if (!name_line) {
+            float fs = d.fs(16);
+            if (draw) d.text(d.semi, fs, {x, cy - d.measure(d.semi, fs, "U").y / 2}, pal::text, "Ultra Instinct Tears");
+            return d.measure(d.semi, fs, "Ultra Instinct Tears").x;
+        }
+        if (draw) d.dl->AddImage((ImTextureID)(intptr_t)name_line, {x, cy - h / 2}, {x + h * kNameLine, cy + h / 2});
+        return h * kNameLine;
+    }
     mini::string start_toast;      // shown on the first frame (the settings file moved to its new name)
 
     int tab = TAB_PLAY;
@@ -369,7 +410,11 @@ struct App {
         }
         if (!swords.empty()) { build_search_items(); return; }
         if (tab == TAB_PLAY) {
-            for (int b : {B_Play, B_PlayLog, B_Recommend, B_ResetAll, B_OpenFolder, B_Quit}) items.push_back({Item::Button, b, "", "", 0});
+            // [UIT 0597] left: Play and three small buttons; right: the settings changed most, as rows that work as in the settings
+            for (int b : {B_Play, B_PlayLog, B_OpenFolder, B_Quit}) items.push_back({Item::Button, b, "", "", 0});
+            for (const char *k : {"TOTK_UPSCALER", "TOTK_FULLSCREEN", "TOTK_FPS"})
+                if (int i = idx(k); i >= 0) items.push_back({Item::Row, i, "", "", 0});
+            for (int b : {B_GoMods, B_Recommend, B_ResetAll}) items.push_back({Item::Button, b, "", "", 0});
             return;
         }
         if (tab == TAB_ABOUT) {
@@ -713,11 +758,18 @@ struct App {
         }
     }
 
+    void step_tab(int dir) {   // [UIT 0597] in the order shown
+        int k = 0;
+        while (k < TAB_COUNT - 1 && kTabOrder[k] != tab) k++;
+        switch_tab(kTabOrder[(k + dir + TAB_COUNT) % TAB_COUNT]);
+    }
+    int last_set = 1;   // the settings page "Settings" opens: the one last seen
     void switch_tab(int t) {
         t = (t + TAB_COUNT) % TAB_COUNT;
         if (t == tab) return;
         set_sfield(false);
         tab = t;
+        if (set_page(t)) last_set = t;
         if (search_tab(t)) last_stab = t;
         grab = -1;
         if (t == TAB_MODS && task_kind == T_None) mods_reload();   // rebuilds the items
@@ -732,7 +784,7 @@ struct App {
     void jump_to(int i) {     // show a setting: its tab, its group opened, focused
         const Setting &s = S[i];
         for (int t = 0; t < TAB_COUNT; t++)
-            if (s.tab == kTabKeys[t]) { tab = t; break; }
+            if (s.tab == kTabKeys[t]) { tab = t; if (set_page(t)) last_set = t; break; }
         if (s.groupFolded) expanded.insert(gid(s));
         if (!s.section.empty()) expanded.insert(sec_gid(s));
         set_sfield(false);
@@ -1059,7 +1111,7 @@ struct App {
         }
         SDL_Log("update check: could not check: %s", error.empty() ? last_lines(ucheck_out, 3).c_str() : error.c_str());
     }
-    mini::string avail_line() const { return "Update available: " + avail_tag + " - About > Install update"; }
+    mini::string avail_line() const { return "Update available: " + ver_shown(avail_tag) + " - About > Install update"; }
     static bool parse_rel(const mini::vector<mini::string> &f, Rel *rel) {   // update.py online_line's "release" line
         if (f.size() < 12 || f[0] != "release") return false;
         rel->tag = tsv_unescape(f[1]), rel->version = tsv_unescape(f[2]), rel->newer = f[3] == "1", rel->asset = tsv_unescape(f[4]);
@@ -1085,7 +1137,7 @@ struct App {
     // [UIT 0281] A newer GitHub release: what's new, Install downloads and checks it (update.py download), then the same
     // install as a local zip. "Use a zip instead" is the local path, always there.
     void offer_release(const Rel &r, const mini::vector<Pkg> &pk, const Pkg &cur) {
-        confirm("Update available: " + r.tag, "", "Install", false, [this, r] { ask_backup([this, r] { release_download(r.tag); }); });
+        confirm("Update available: " + ver_shown(r.tag), "", "Install", false, [this, r] { ask_backup([this, r] { release_download(r.tag); }); });
         bool cut = r.cut;
         modal.notes = release_notes(r.notes_md.empty() ? r.notes : r.notes_md, &cut);
         if (modal.notes.empty()) { ut::NoteBlock b; b.text = "The release has no notes."; modal.notes.push_back(b); }
@@ -1095,9 +1147,9 @@ struct App {
                       ") and installs it like a zip: your saves, settings and game data stay as they are, and the files it replaces are put "
                       "back if the rebuild fails. Please keep the launcher open while it works.";
         modal.cancel = "Later";
-        modal.rows.push_back({"Installed now", cur.version.empty() ? (r.mine.empty() ? mini::string("unknown") : r.mine)
-                                                                   : cur.version + " " + cur.commit + "  (" + cur.when + ")"});
-        modal.rows.push_back({"New version", r.version + (r.pre ? "  (pre-release)" : "") + (r.when.empty() ? mini::string() : "  (" + r.when + ")")});
+        modal.rows.push_back({"Installed now", cur.version.empty() ? (r.mine.empty() ? mini::string("unknown") : ver_shown(r.mine))
+                                                                   : ver_shown(cur.version) + " " + cur.commit + "  (" + cur.when + ")"});
+        modal.rows.push_back({"New version", ver_shown(r.version) + (r.pre ? "  (pre-release)" : "") + (r.when.empty() ? mini::string() : "  (" + r.when + ")")});
         modal.rows.push_back({"Download", r.asset + ", " + mb(r.size)});
         modal.alt = "Use a zip instead";
         mini::vector<Pkg> keep = pk;
@@ -1172,8 +1224,8 @@ struct App {
                 "Your saves, settings and game data stay as they are. The files it replaces are put back "
                 "if the rebuild fails. Please keep the launcher open while it works.", same ? "Install anyway" : "Install", false,
                 [this, zip, same] { ask_backup([this, zip, same] { update_install(zip, same); }); });
-        modal.rows.push_back({"Installed now", cur.version.empty() ? mini::string("unknown") : cur.version + " " + cur.commit + "  (" + cur.when + ")"});
-        modal.rows.push_back({"Package", p.version + " " + p.commit + "  (" + p.when + ")"});
+        modal.rows.push_back({"Installed now", cur.version.empty() ? mini::string("unknown") : ver_shown(cur.version) + " " + cur.commit + "  (" + cur.when + ")"});
+        modal.rows.push_back({"Package", ver_shown(p.version) + " " + p.commit + "  (" + p.when + ")"});
         modal.rows.push_back({"File", p.label});
         if (!picked_one && pk.size() > 1) modal.rows.push_back({"Other packages found", mini::to_string(pk.size() - 1) + " (older)"});
         if (!online.empty()) modal.rows.push_back({"GitHub", online});
@@ -2494,30 +2546,25 @@ struct App {
         };
         for (; n < SETUP_QUESTIONS && p.empty(); n++) {
             if (n == 0 && setup_open("TOTK_FPS")) {
-                title = "How smooth should the game be?";
-                body = "Pick the frame rate to aim for. The game keeps its normal speed whichever you choose.";
-                add("60 FPS", "Smooth and well tested. The best choice for most PCs.", "Recommended", "TOTK_FPS", "60");
-                add("90 FPS", "For a fast PC and a screen of 90 Hz or more. Experimental.", "", "TOTK_FPS", "90");
-                add("120 FPS", "For a very fast PC and a 120 Hz screen. Experimental.", "", "TOTK_FPS", "120");
-                add("30 FPS", "The same as on the Switch. For slower PCs.", "", "TOTK_FPS", "30");
+                title = "Frame rate";
+                add("60 FPS", "Best for most PCs", "Recommended", "TOTK_FPS", "60");
+                add("90 FPS", "Needs a 90 Hz screen (experimental)", "", "TOTK_FPS", "90");
+                add("120 FPS", "Needs a fast PC and a 120 Hz screen (experimental)", "", "TOTK_FPS", "120");
+                add("30 FPS", "Same as the Switch", "", "TOTK_FPS", "30");
             } else if (n == 1 && setup_open("TOTK_FULLSCREEN")) {
-                title = "Fullscreen or a window?";
-                body = "You can switch at any time while you play with F11.";
-                add("Fullscreen", "Fills your whole screen. Alt+Tab still works right away.", "Recommended", "TOTK_FULLSCREEN", "1");
-                add("Window", "Plays in a window on your desktop.", "", "TOTK_FULLSCREEN", "-");
+                title = "Screen";
+                add("Fullscreen", "", "Recommended", "TOTK_FULLSCREEN", "1");
+                add("Window", "F11 switches while you play", "", "TOTK_FULLSCREEN", "-");
             } else if (n == 2 && setup_open("TOTK_UPSCALER")) {
-                title = "How should the picture be enlarged?";
-                body = "The game draws at the Switch's size and the picture is then enlarged to fit your screen. An upscaler makes that look sharper.";
-                if (want_dlss()) add("NVIDIA DLSS", "The cleanest picture on your card" + (gpu.name.empty() ? mini::string(".") : ", the " + gpu.name + "."), "Recommended", "TOTK_UPSCALER", "dlss");
-                add("AMD FSR 1", "Sharper edges at almost no cost. Works on every graphics card.", want_dlss() ? "" : "Recommended", "TOTK_UPSCALER", "fsr");
-                add("Off", "The picture as the game makes it, a little softer.", "", "TOTK_UPSCALER", "off");
+                title = "Upscaler";
+                if (want_dlss()) add("NVIDIA DLSS", "Sharpest" + (gpu.name.empty() ? mini::string() : ", on your " + gpu.name), "Recommended", "TOTK_UPSCALER", "dlss");
+                add("AMD FSR 1", "Works on every graphics card", want_dlss() ? "" : "Recommended", "TOTK_UPSCALER", "fsr");
+                add("Off", "Softer at 4K", "", "TOTK_UPSCALER", "off");
             } else if (n == 3 && gpu.nvidia && setup_open("TOTK_NV_PRESENT") && idx("TOTK_FULLSCREEN") >= 0 && tok(idx("TOTK_FULLSCREEN")) == "1") {
                 title = "Try NVIDIA's faster fullscreen?";
-                body = "Windows usually draws every frame onto the desktop first, which costs graphics card time. Your NVIDIA driver can send the picture "
-                       "straight to the screen instead. On our test PC (RTX 3080 Ti, 4K) that gave about 8% more frames. It changes one "
-                       "driver setting, for this game only.";
-                add("Turn it on", "If the picture ever stutters or flickers, set it to Off in Graphics > More display settings.", "", "TOTK_NV_PRESENT", "1");
-                add("Not now", "Leaves your NVIDIA settings alone.", "", "TOTK_NV_PRESENT", "-");
+                body = "Changes one NVIDIA driver setting, for this game only. It gave about 8% more frames on an RTX 3080 Ti at 4K.";
+                add("Turn it on", "If the picture stutters or flickers: Settings > Graphics > More display settings", "", "TOTK_NV_PRESENT", "1");
+                add("Not now", "", "", "TOTK_NV_PRESENT", "-");
             }
         }
         if (p.empty()) { setup_done(); return; }
@@ -2526,7 +2573,7 @@ struct App {
         modal.title = title, modal.body = body;
         modal.picks = mini::move(p);
         modal.cancel = "Skip the questions", modal.ok = "";
-        modal.on_cancel = [this] { flash("You can change everything later in the Graphics and Performance tabs."); };
+        modal.on_cancel = [this] { flash("These are all in Settings"); };
         modal.focus = Modal::PICK;
         modal.open_t = (float)now;
     }
@@ -2543,11 +2590,10 @@ struct App {
         modal.open_t = (float)now;
     }
     mini::string ask_confirm_body() const {
-        return "Pick the controller button that confirms in this launcher and in the in-game overlay. Standard: the bottom "
-               "button (" + face_name("south") + ") confirms and the right one (" + face_name("east") + ") goes back. Follow the game: "
-               "the right button (" + face_name("east") + ") confirms and the bottom one goes back, as in the game and on the Switch. "
-               "The game's own buttons do not change.\n\nOn the controller, press the button you want to confirm with. "
-               "Change it any time: Game > Controller > Confirm button (menus).";
+        return "For this launcher and the in-game menu. The game's own buttons stay the same.\n\n"
+               "Standard: " + face_name("south") + " confirms, " + face_name("east") + " goes back\n"
+               "Like the game: " + face_name("east") + " confirms, " + face_name("south") + " goes back\n\n"
+               "On a controller, press the one you want.";
     }
 
     void confirm(const mini::string &title, const mini::string &body, const mini::string &ok, bool danger,
@@ -2692,7 +2738,8 @@ struct App {
             open_path(md);
             break;
         }
-        case B_Quit: if (sv_ask_quit()) break; confirm("Quit the launcher?", "Your settings are already saved.", "Quit", false, [this] { quit = true; }); break;
+        case B_GoMods: switch_tab(TAB_MODS); break;
+        case B_Quit: if (sv_ask_quit()) break; confirm("Quit the launcher?", "", "Quit", false, [this] { quit = true; }); break;
         }
     }
 
@@ -2872,6 +2919,7 @@ struct App {
     }
 
     void back() {
+        if (tab == TAB_PLAY && focus[tab] >= kPlaySide) { focus[tab] = 0; return; }   // [UIT 0597] from the settings on the right: to Play
         if (tab == TAB_PLAY) { press_button(B_Quit); return; }
         if (tab == TAB_MODS && grab >= 0) { grab = -1; return; }
         if (searching()) { set_sfield(true); follow = true; return; }   // [UIT 0251] B / Esc on a result: back to the field
@@ -2899,6 +2947,30 @@ struct App {
         switch_tab(TAB_PLAY);
     }
 
+    // [UIT 0597] Play: moving between its two sides. Items 0 Play, 1-3 the small buttons (in a row), then the right side (a list).
+    static constexpr int kPlaySide = 4;
+    bool play_move(const Action &a) {
+        int &f = focus[tab], n = (int)items.size();
+        bool row = f < n && items[f].kind == Item::Row;
+        switch (a.a) {
+        case A_Up: f = f == 0 ? (a.repeat ? 0 : n - 1) : f <= kPlaySide ? 0 : f - 1; return true;
+        case A_Down: f = f == 0 ? 1 : f < kPlaySide ? kPlaySide : f + 1 < n ? f + 1 : a.repeat ? f : 0; return true;
+        case A_Right:
+            if (row) return false;   // its value
+            if (f == 0) f = kPlaySide;
+            else if (f < kPlaySide) f++;
+            return true;
+        case A_Left:
+            if (row) return false;
+            if (f >= kPlaySide) f = 0;
+            else if (f > 1) f--;
+            return true;
+        case A_PageNext: f = kPlaySide; return true;
+        case A_PagePrev: f = 0; return true;
+        default: return false;
+        }
+    }
+
     void handle(const Action &a) {
         if (inst.on && inst_handle(a)) return;   // [UIT 0433] the installer's pages
         if (modal.kind != Modal::None) { handle_modal(a); return; }
@@ -2917,6 +2989,7 @@ struct App {
             default: return;
             }
         }
+        if (tab == TAB_PLAY && play_move(a)) return;   // [UIT 0597]
         bool on_mod = it && it->kind == Item::Mod;
         switch (a.a) {
         case A_Grab:
@@ -2945,9 +3018,9 @@ struct App {
         case A_Accept: accept_item(); break;
         case A_Back: back(); break;
         case A_Reset: reset_item(); break;
-        case A_TabPrev: switch_tab(tab - 1); break;
-        case A_TabNext: switch_tab(tab + 1); break;
-        case A_JumpTab: switch_tab(a.n); break;
+        case A_TabPrev: step_tab(-1); break;
+        case A_TabNext: step_tab(1); break;
+        case A_JumpTab: if (a.n >= 0 && a.n < TAB_COUNT) switch_tab(kTabOrder[a.n]); break;
         case A_PagePrev: if (sv_rows_tab()) sv_page_rows(-1); else page(-1); break;
         case A_PageNext: if (sv_rows_tab()) sv_page_rows(1); else page(1); break;
         case A_Home: focus[tab] = 0; clamp_focus(); break;
@@ -3223,84 +3296,98 @@ struct App {
 
     void top_bar(float W) {
         float h = d.px(76), cy = h / 2;
-        d.rect({0, 0}, {W, h}, pal::bg);
+        d.rect({0, 0}, {W, h}, pal::bar);
         d.rect({0, h - 1}, {W, h}, pal::line);
         float x = d.px(40);
-        float fs = d.fs(15), sp = d.px(3.2f);
-        ImVec2 ws = d.measure(d.semi, fs, "U");
-        bool pad_dev = dev == Device::Gamepad;
-        // the layout first: tabs centred unless that would run them (and the LB / Q pill on their left) into the title;
-        // then shifted right, and on narrow windows the "Launcher" label is left out
-        float tfs = d.fs(16), tpad = d.px(17);
-        float total = 0;
-        float widths[TAB_COUNT];
-        for (int t = 0; t < TAB_COUNT; t++) total += widths[t] = d.measure(d.semi, tfs, kTabNames[t]).x + tpad * 2;
-        float gw = glyph(G_Tabs, 0, 0, false);   // LB / RB on either side
-        float lbw = gw / 2;
-        auto pill_w = [&](const char *t) { return mini::max(d.measure(d.semi, d.fs(12.5f), t).x + d.px(14), d.px(24)); };
-        float pl = pill_w(pad_dev ? "LB" : "Q"), pr = pill_w(pad_dev ? "RB" : "E");
-        float title_end = x + (logo ? d.px(34) + d.px(14) : 0) + d.spaced_width(d.semi, fs, "ULTRA INSTINCT TEARS", sp);
-        float label_end = title_end + d.px(24) + d.measure(d.reg, fs, "Launcher").x;
-        float right = W - (running ? d.px(40) + d.measure(d.reg, d.fs(14), "Game running").x + d.px(28) : d.px(24));
-        auto left_ok = [&](float end) { return end + d.px(20) + pl + d.px(14); };   // the first tab's left edge allowed
-        float tx = (W - total) / 2;
-        bool label = true;
-        if (tx < left_ok(label_end)) {
-            tx = left_ok(label_end);
-            if (tx + total + d.px(14) + pr > right) { label = false; tx = mini::max((W - total) / 2, left_ok(title_end)); }
-        }
+        bool pad_dev = dev == Device::Gamepad, live = modal.kind == Modal::None;
         if (logo) {
-            float ls = d.px(34);
+            float ls = d.px(40);
             d.dl->AddImage((ImTextureID)(intptr_t)logo, {x, cy - ls / 2}, {x + ls, cy + ls / 2});
             x += ls + d.px(14);
         }
-        d.text_spaced(d.semi, fs, {x, cy - ws.y / 2}, pal::text, "ULTRA INSTINCT TEARS", sp);
-        x += d.spaced_width(d.semi, fs, "ULTRA INSTINCT TEARS", sp) + d.px(12);
-        if (label) {
-            d.rect({x, cy - d.px(8)}, {x + 1, cy + d.px(8)}, pal::line);
-            d.text(d.reg, fs, {x + d.px(12), cy - ws.y / 2}, pal::dim, "Launcher");
-        }
-
-        // tabs
-        float mid = tx;
-        ImVec2 ts = d.measure(d.semi, tfs, "Ag");
-        for (int t = 0; t < TAB_COUNT; t++) {
-            ImVec2 a = {tx, 0}, b = {tx + widths[t], h};
-            bool hov = hovered(a, b) && modal.kind == Modal::None;
-            ImU32 c = t == tab ? pal::text : hov ? pal::body : pal::dim;
-            d.text(d.semi, tfs, {tx + tpad, cy - ts.y / 2}, c, kTabNames[t]);
-            if (t == TAB_ABOUT && (update_avail || !rebuild_line().empty()))   // [UIT 0320] a newer release, [UIT 0389] a rebuild waiting: a small dot after About
-                d.dl->AddCircleFilled({tx + widths[t] - tpad + d.px(7), cy - ts.y / 2 + d.px(3)}, d.px(3.5f), pal::gold);
-            if (t == tab) {
-                float to_x = tx + tpad, to_w = widths[t] - tpad * 2;
+        x += name_text(x, cy, d.px(18)) + d.px(34);
+        // [UIT 0597] the tabs, the four settings pages as one; the buttons that step through all of them on either side
+        struct T { const char *name; int tab; };
+        const T ts[] = {{"Play", TAB_PLAY}, {"Settings", last_set}, {"Mods", TAB_MODS}, {"Saves", TAB_SAVES}, {"Extra", TAB_EXTRA}, {"About", TAB_ABOUT}};
+        float tfs = d.fs(17), tpad = d.px(15);
+        ImVec2 th = d.measure(d.semi, tfs, "Ag");
+        auto step = [&](const char *t, int dir) {
+            ImVec2 s2 = d.measure(d.semi, d.fs(12.5f), t);
+            float w = mini::max(s2.x + d.px(14), d.px(24));
+            d.rect({x, cy - d.px(12)}, {x + w, cy + d.px(12)}, pal::raised, d.px(5));
+            d.outline({x, cy - d.px(12)}, {x + w, cy + d.px(12)}, alpha(pal::faint, 0.9f), d.px(5));
+            d.text(d.semi, d.fs(12.5f), {x + (w - s2.x) / 2, cy - s2.y / 2}, pal::body, t);
+            if (live) hit({x, cy - d.px(14)}, {x + w, cy + d.px(14)}, -1, [this, dir] { step_tab(dir); });
+            x += w;
+        };
+        step(pad_dev ? "LB" : "Q", -1);
+        x += d.px(8);
+        for (auto &t : ts) {
+            float w = d.measure(d.semi, tfs, t.name).x + tpad * 2;
+            ImVec2 a = {x, 0}, b = {x + w, h};
+            bool on = t.tab == tab || (set_page(t.tab) && set_page(tab));
+            d.text(d.semi, tfs, {x + tpad, cy - th.y / 2}, on ? pal::text : live && hovered(a, b) ? pal::body : pal::dim, t.name);
+            if (t.tab == TAB_ABOUT && (update_avail || !rebuild_line().empty()))   // [UIT 0320] a newer release, [UIT 0389] a rebuild waiting: a small dot after About
+                d.dl->AddCircleFilled({x + w - tpad + d.px(7), cy - th.y / 2 + d.px(3)}, d.px(3.5f), pal::gold);
+            if (on) {
+                float to_x = x + tpad, to_w = w - tpad * 2;
                 if (tab_w == 0 || snap) tab_x = to_x, tab_w = to_w;
                 tab_x = ease(tab_x, to_x, 16), tab_w = ease(tab_w, to_w, 16);
             }
-            if (modal.kind == Modal::None) { int tt = t; hit(a, b, -1, [this, tt] { switch_tab(tt); }); }
-            tx += widths[t];
+            if (live) { int tt = t.tab; hit(a, b, -1, [this, tt] { if (!(set_page(tt) && set_page(tab))) switch_tab(tt); }); }
+            x += w;
         }
-        d.rect({tab_x, h - d.px(3)}, {tab_x + tab_w, h - 1}, pal::teal, d.px(1));
-        // the tab switch glyphs, clickable
-        float gx0 = mid - d.px(14) - lbw, gx1 = tx + d.px(14);
-        auto one = [&](float gx, const char *t, int dir) {
-            float w = d.measure(d.semi, d.fs(12.5f), t).x + d.px(14);
-            w = mini::max(w, d.px(24));
-            if (dir < 0) gx -= w - lbw;
-            d.rect({gx, cy - d.px(12)}, {gx + w, cy + d.px(12)}, pal::raised, d.px(5));
-            d.outline({gx, cy - d.px(12)}, {gx + w, cy + d.px(12)}, alpha(pal::faint, 0.9f), d.px(5));
-            ImVec2 s2 = d.measure(d.semi, d.fs(12.5f), t);
-            d.text(d.semi, d.fs(12.5f), {gx + (w - s2.x) / 2, cy - s2.y / 2}, pal::body, t);
-            if (modal.kind == Modal::None) hit({gx, cy - d.px(14)}, {gx + w, cy + d.px(14)}, -1, [this, dir] { switch_tab(tab + dir); });
-        };
-        one(gx0, pad_dev ? "LB" : "Q", -1);
-        one(gx1, pad_dev ? "RB" : "E", 1);
+        for (int k = 1; k <= 3; k++) d.rect({tab_x - d.px(2.0f * k), h - d.px(4 + 2.0f * k)}, {tab_x + tab_w + d.px(2.0f * k), h}, alpha(pal::teal, 0.10f), d.px(4));
+        d.rect({tab_x, h - d.px(4)}, {tab_x + tab_w, h}, pal::teal, d.px(1));
+        x += d.px(8);
+        step(pad_dev ? "RB" : "E", 1);
 
         // right: the running state
         if (running) {
             ImVec2 rs = d.measure(d.reg, d.fs(14), "Game running");
             float rx = W - d.px(40) - rs.x;
-            d.dl->AddCircleFilled({rx - d.px(10), cy}, d.px(3.5f), pal::teal);
-            d.text(d.reg, d.fs(14), {rx, cy - rs.y / 2}, pal::dim, "Game running");
+            if (rx - d.px(20) > x) {
+                d.dl->AddCircleFilled({rx - d.px(10), cy}, d.px(3.5f), pal::teal);
+                d.text(d.reg, d.fs(14), {rx, cy - rs.y / 2}, pal::dim, "Game running");
+            }
+        }
+    }
+
+    // [UIT 0597] the column beside the settings list: the four pages, and the parts of the open one (click: goes there)
+    void set_rail(float x, float x1, float y, float y1) {
+        bool live = modal.kind == Modal::None;
+        for (int t : kSetPages) {
+            float h = d.px(40);
+            ImVec2 a = {x, y}, b = {x1, y + h};
+            bool on = t == tab, hov = live && hovered(a, b);
+            if (hov && !on) d.rect(a, b, alpha(pal::raised, 0.6f), d.px(6));
+            ImVec2 ts = d.measure(d.semi, d.fs(17), "Ag");
+            d.text(d.semi, d.fs(17), {x + d.px(16), y + (h - ts.y) / 2}, on ? pal::text : hov ? pal::body : pal::dim, kTabNames[t]);
+            if (live) hit(a, b, -1, [this, t] { switch_tab(t); });
+            y += h + d.px(2);
+            if (!on || searching()) continue;
+            int cur = -1;
+            for (int k = 0; k <= focus[tab] && k < (int)items.size(); k++) if (items[k].kind == Item::Heading || (items[k].kind == Item::Group && is_sec(items[k].gid))) cur = k;
+            float left = (float)(3 - (t == TAB_ADVANCED ? 3 : t - 1)) * d.px(42);   // room for the pages still to come
+            for (int k = 0; k < (int)items.size(); k++) {
+                bool sec = items[k].kind == Item::Group && is_sec(items[k].gid);
+                if (items[k].kind != Item::Heading && !sec) continue;
+                float sh = d.px(30);
+                if (y + sh + left > y1) break;
+                ImVec2 sa = {x, y}, sb = {x1, y + sh};
+                bool son = k == cur && !sfield, shov = live && hovered(sa, sb);
+                if (son) d.rect(sa, sb, pal::focus, d.px(6));
+                mini::string name = sec ? items[k].gid.substr(items[k].gid.rfind('/') + 1) : items[k].label;
+                ImVec2 ss = d.measure(d.reg, d.fs(15), "Ag");
+                d.text_fit(son ? d.semi : d.reg, d.fs(15), {x + d.px(30), y + (sh - ss.y) / 2}, son ? pal::text : shov ? pal::body : pal::dim, name, x1 - x - d.px(38));
+                if (live) hit(sa, sb, -1, [this, k] {
+                    set_sfield(false);
+                    focus[tab] = k, follow = true;
+                    if (k < (int)items.size() && !items[k].focusable()) move_focus(1, false);
+                });
+                y += sh;
+            }
+            y += d.px(8);
         }
     }
 
@@ -3351,7 +3438,7 @@ struct App {
             if (on && s.type != Type::Text && !bind) h.push_back({G_Change, "Change", A_Right});
             if (on) h.push_back({G_Accept, bind ? "Bind" : s.type == Type::Bool ? "Toggle" : s.type == Type::Choice ? "Next" : "Edit", A_Accept});
             if (modified(it->idx)) h.push_back({G_Reset, "Default", A_Reset});
-            h.push_back({G_Back, searching() ? "To search" : s.groupFolded && expanded.count(gid(s)) ? "Close group" : "Back", A_Back});
+            h.push_back({G_Back, tab == TAB_PLAY ? "To Play" : searching() ? "To search" : s.groupFolded && expanded.count(gid(s)) ? "Close group" : "Back", A_Back});
         } else if (it && it->kind == Item::Group) {
             h.push_back({G_Accept, expanded.count(it->gid) ? "Close" : "Open", A_Accept});
             int changed = 0;
@@ -3375,7 +3462,7 @@ struct App {
         } else {
             h.push_back({G_Move, "Move", A_Down});
             h.push_back({G_Accept, "Select", A_Accept});
-            if (tab != TAB_PLAY) h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
+            if (tab != TAB_PLAY || focus[tab] >= kPlaySide) h.push_back({G_Back, tab == TAB_PLAY ? "To Play" : searching() ? "To search" : "Back", A_Back});
         }
         if (tab != TAB_PLAY && tab != TAB_ABOUT && !pad_dev) h.push_back({G_Page, "Section", A_PageNext});
         if (search_tab(tab)) h.push_back({G_Search, "Search", A_Search});
@@ -3385,7 +3472,7 @@ struct App {
 
     void footer(float W, float H) {
         float h = d.px(58), y = H - h, cy = y + h / 2;
-        d.rect({0, y}, {W, H}, pal::bg);
+        d.rect({0, y}, {W, H}, pal::bar);
         d.rect({0, y}, {W, y + 1}, pal::line);
         // left: what just happened
         float x = d.px(40);
@@ -3397,11 +3484,10 @@ struct App {
         if (!save_error.empty()) msg = "Could not save ultrainstincttears.cfg: " + save_error, col = pal::gold;
         else if (now - toast_at < 3.0) msg = toast, col = pal::body, dot = true;
         else if (save_at >= 0) msg = "Saving\xE2\x80\xA6";
-        else if (now - saved_at < 2.5) msg = "Saved to ultrainstincttears.cfg", dot = true;
+        else if (now - saved_at < 2.5) msg = "Saved", dot = true;
         else if (sv_rows_tab()) msg = "";   // [UIT 0475]
         else if (!(rb = rebuild_line()).empty()) msg = rb, col = pal::gold;   // [UIT 0389] click: About > Rebuild the game
         else if (update_avail && !running) msg = avail_line(), col = pal::gold;   // [UIT 0320] the one-line notice
-        else msg = cfg.exists ? "Changes save automatically" : "No ultrainstincttears.cfg yet: the first change creates it";
         if (dot) {
             d.check({x + d.px(6), cy}, d.px(9), pal::teal);
             x += d.px(20);
@@ -3443,16 +3529,13 @@ struct App {
         ImVec2 ts = d.measure(d.semi, fs, "Ag");
         switch (s.type) {
         case Type::Bool: {
-            float tw = d.px(46), th = d.px(26);
+            float tw = d.px(46), th = d.px(24);
             ImVec2 a = {x1 - tw, cy - th / 2}, b = {x1, cy + th / 2};
             float &k = knob[i];
             float to = v.b ? 1.0f : 0.0f;
             if (!knob.count(-1 - i) || snap) k = to, knob[-1 - i] = 1;
             k = ease(k * 100, to * 100, 18) / 100;
-            d.rect(a, b, A(mix(pal::line, pal::teal, k)), th / 2);
-            float r = th / 2 - d.px(3.5f);
-            ImVec2 c = {a.x + th / 2 + (tw - th) * k, cy};
-            d.dl->AddCircleFilled(c, r, A(mix(pal::dim, pal::ink, k)), 24);
+            d.toggle(a, b, k, fade);
             mini::string lbl = v.b ? "On" : "Off";
             ImVec2 ls = d.measure(d.semi, fs, lbl);
             d.text(d.semi, fs, {a.x - d.px(14) - ls.x, cy - ts.y / 2}, A(v.b ? pal::text : pal::dim), lbl);
@@ -3471,7 +3554,7 @@ struct App {
             bool can_l = live && (custom || v.index > 0), can_r = live && (custom || v.index < n - 1);
             if (s.key == "TOTK_UPSCALER" && !dll && !custom && v.index == n - 2) can_r = false;
             float ch = d.px(6);
-            ImU32 on = foc ? pal::teal : pal::body;
+            ImU32 on = foc ? pal::gold : pal::body;
             d.chevron({x0 + d.px(10), cy - d.px(4)}, ch, A(can_l ? on : alpha(pal::faint, 0.5f)), 2);
             d.chevron({x1 - d.px(10), cy - d.px(4)}, ch, A(can_r ? on : alpha(pal::faint, 0.5f)), 0);
             ImVec2 ls = d.measure(d.semi, fs, lbl);
@@ -3507,7 +3590,7 @@ struct App {
             if (v.kind == Value::Normal) {
                 float p = pos(mini::clamp(v.num, s.min, s.max));
                 d.rect({tx0, ty - d.px(1.5f)}, {p, ty + d.px(1.5f)}, A(foc ? pal::teal : pal::dim), d.px(1.5f));
-                d.dl->AddCircleFilled({p, ty}, d.px(foc ? 6 : 5), A(foc ? pal::teal : pal::body), 20);
+                d.dl->AddCircleFilled({p, ty}, d.px(foc ? 7 : 6), A(foc ? pal::gold : pal::body), 20);
             }
             if (live) {
                 Hit h;
@@ -3547,7 +3630,7 @@ struct App {
                 if (x - cw < x0 && k < (int)l.size() - 1) break;
                 ImVec2 a = {x - cw, ccy - chh / 2}, b = {x, ccy + chh / 2};
                 d.rect(a, b, A(foc ? pal::raised : pal::bg), pad ? chh / 2 : d.px(6));
-                d.outline(a, b, A(foc ? pal::teal : pal::line), pad ? chh / 2 : d.px(6), d.px(1.25f));
+                d.outline(a, b, A(foc ? pal::ring : pal::line), pad ? chh / 2 : d.px(6), d.px(1.25f));
                 d.text_fit(d.semi, cfs, {a.x + (cw - mini::min(ls.x, cw - d.px(12))) / 2, ccy - ls.y / 2}, A(foc ? pal::text : pal::body), lbl, cw - d.px(12));
                 x -= cw + gap;
                 if (k > 0) {
@@ -3614,6 +3697,7 @@ struct App {
     void settings_tab(float W, float H) {
         float top = d.px(76), bottom = H - d.px(58);
         float lx0 = d.px(64), lx1 = x_list_right(W);
+        if (set_page(tab)) { set_rail(d.px(40), d.px(236), top + d.px(34), bottom - d.px(16)); lx0 = d.px(284); }   // [UIT 0597]
         bool live = modal.kind == Modal::None;
         // heading
         float y = top + d.px(34), ty = y;
@@ -3631,9 +3715,9 @@ struct App {
         search_field({fx0, fy0}, {lx1, fy0 + fh});
         float hx1 = mini::max(lx0 + d.px(120), fx0 - gap), hy1 = y;
         if (searching()) { search_status(lx0, y, hx1); hy1 = y + d.measure(d.semi, d.fs(15.5f), "Ag").y; }
-        else hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, tab_blurb(), hx1 - lx0);
+        else if (mini::string bl = tab_blurb(); !bl.empty()) hy1 = y + d.text(d.reg, d.fs(15.5f), {lx0, y}, pal::dim, bl, hx1 - lx0);
         hy1 = mini::max(hy1, fy0 + fh);
-        float ly0 = mini::max(top + d.px(122), mini::floor(hy1 + d.px(29))), ly1 = bottom - d.px(16);
+        float ly0 = mini::max(top + d.px(100), mini::floor(hy1 + d.px(22))), ly1 = bottom - d.px(16);
         float ptop = top + d.px(34);   // the panel on the right
         if (so) {
             sv_save_button(W - d.px(56), mini::floor(ty + tsz.y / 2), live);
@@ -3686,9 +3770,8 @@ struct App {
             bool foc = (int)k == f && !sfield;   // [UIT 0251] the search field has the focus instead
             if (it.kind == Item::Heading) {
                 ImVec2 ts = d.measure(d.semi, d.fs(12.5f), "A");
-                mini::string up = it.label;
-                for (auto &c : up) c = (char)toupper((unsigned char)c);
-                d.text_spaced(d.semi, d.fs(12.5f), {lx0, y1 - d.px(14) - ts.y}, pal::faint, up, d.px(1.6f));
+                ts = d.measure(d.semi, d.fs(15), "A");
+                d.text(d.semi, d.fs(16), {lx0 - d.px(2), y1 - d.px(12) - ts.y}, pal::teal, it.label);
                 continue;
             }
             if (it.kind == Item::Group && is_sec(it.gid)) {   // [UIT 0540] a folded section: set apart from the groups above
@@ -3703,7 +3786,7 @@ struct App {
                 }
                 d.rect(a, b, foc ? pal::focus : pal::raised, d.px(10));
                 d.outline(a, b, foc ? alpha(pal::teal, 0.55f) : pal::line, d.px(10), d.px(1));
-                if (foc) d.rect({a.x, a.y + d.px(14)}, {a.x + d.px(3), b.y - d.px(14)}, pal::teal, d.px(1.5f));
+                if (foc) d.ring(a, b);
                 float cy = (y0 + y1) / 2;
                 d.chevron({lx0 + d.px(6), cy}, d.px(6), foc ? pal::teal : pal::dim, open ? 1 : 0);
                 mini::string name = it.gid.substr(it.gid.rfind('/') + 1), sub;
@@ -3735,7 +3818,7 @@ struct App {
                 bool open = expanded.count(it.gid) > 0;
                 ImVec2 a = {rx0, y0}, b = {rx1, y1};
                 d.rect(a, b, foc ? pal::focus : pal::panel, d.px(8));
-                if (foc) d.rect({a.x, a.y + d.px(10)}, {a.x + d.px(3), b.y - d.px(10)}, pal::teal, d.px(1.5f));
+                if (foc) d.ring(a, b);
                 float cy = (y0 + y1) / 2;
                 d.chevron({lx0 + d.px(6), cy}, d.px(5.5f), foc ? pal::teal : pal::dim, open ? 1 : 0);
                 ImVec2 ts = d.measure(d.semi, d.fs(17), "Ag");
@@ -3793,7 +3876,7 @@ struct App {
                 if (foc) {
                     ImVec2 fa = {frect.x, frect.y}, fb = {frect.x + frect.z, frect.y + frect.w};
                     d.rect(fa, fb, pal::focus, d.px(8));
-                    d.rect({fa.x, fa.y + d.px(14)}, {fa.x + d.px(3), fb.y - d.px(14)}, pal::teal, d.px(1.5f));
+                    d.ring(fa, fb);
                 }
                 if (grabbed) d.outline({a.x + 1, a.y + 1}, {b.x - 1, b.y - 1}, pal::teal, d.px(8), d.px(2));
                 if (live) { int kk = (int)k; hit({rx0, mini::max(y0, ly0)}, {rx1, mini::min(y1, ly1)}, kk, [this, kk] { focus[tab] = kk; }); }
@@ -3803,14 +3886,13 @@ struct App {
                 d.text(d.semi, d.fs(15), {lx0 + d.px(16) - ps.x / 2, cy - ps.y / 2}, grabbed ? pal::teal : pal::faint, pos);
                 float tx = lx0 + d.px(38);
                 // the switch
-                float tw = d.px(46), th = d.px(26);
+                float tw = d.px(46), th = d.px(24);
                 ImVec2 sa = {cx1 - tw, cy - th / 2}, sb = {cx1, cy + th / 2};
                 float &kn = knob[1000000 + mk];
                 float to = en ? 1.0f : 0.0f;
                 if (!knob.count(-1000001 - mk) || snap) kn = to, knob[-1000001 - mk] = 1;
                 kn = ease(kn * 100, to * 100, 18) / 100;
-                d.rect(sa, sb, mix(pal::line, pal::teal, kn), th / 2);
-                d.dl->AddCircleFilled({sa.x + th / 2 + (tw - th) * kn, cy}, th / 2 - d.px(3.5f), mix(pal::dim, pal::ink, kn), 24);
+                d.toggle(sa, sb, kn);
                 if (live) hit({sa.x - d.px(8), cy - d.px(20)}, {sb.x + d.px(4), cy + d.px(20)}, -1, [this, mk] { mod_set(mk, !mods.mods[mk].enabled); });
                 float right = sa.x - d.px(16);
                 // move arrows (mouse): on the row under the mouse or the focused one
@@ -3861,7 +3943,7 @@ struct App {
                 ImVec2 a = {rx0 + d.px(6), y0 + d.px(8)}, b = {rx1, y1 - d.px(8)};
                 bool hov = live && hovered(a, b);
                 d.rect(a, b, foc ? pal::focus : hov ? mix(pal::bg, pal::focus, 0.5f) : pal::bg, d.px(8));
-                d.outline(a, b, foc ? pal::teal : pal::line, d.px(8), d.px(1.25f));
+                d.outline(a, b, foc ? pal::ring : pal::line, d.px(8), d.px(1.25f));
                 float cy = (y0 + y1) / 2;
                 mini::string title, meta;
                 ImU32 mc = pal::dim;
@@ -3895,7 +3977,7 @@ struct App {
                 ImVec2 a = {rx0 + d.px(6), y0 + d.px(8)}, b = {rx1, y1 - d.px(8)};
                 bool hov = live && hovered(a, b);
                 d.rect(a, b, foc ? pal::focus : hov ? mix(pal::bg, pal::focus, 0.5f) : pal::bg, d.px(8));
-                d.outline(a, b, foc ? pal::teal : pal::line, d.px(8), d.px(1.25f));
+                d.outline(a, b, foc ? pal::ring : pal::line, d.px(8), d.px(1.25f));
                 float cy = (y0 + y1) / 2;
                 d.reset_icon({lx0 + d.px(12), cy}, d.px(6.5f), changed ? (foc ? pal::teal : pal::body) : pal::faint);
                 ImVec2 ts = d.measure(d.semi, d.fs(16), "Ag");
@@ -3919,7 +4001,7 @@ struct App {
             if (foc) {
                 ImVec2 a = {frect.x, frect.y}, b = {frect.x + frect.z, frect.y + frect.w};
                 d.rect(a, b, pal::focus, d.px(8));
-                d.rect({a.x, a.y + d.px(14)}, {a.x + d.px(3), b.y - d.px(14)}, pal::teal, d.px(1.5f));
+                d.ring(a, b);
             }
             if (live) {
                 int kk = (int)k;
@@ -3940,10 +4022,10 @@ struct App {
             search_marks(d.semi, d.fs(17.5f), {tx, nameY}, s.name, nw);
             d.text_fit(d.semi, d.fs(17.5f), {tx, nameY}, alpha(foc ? pal::text : pal::body, fade), s.name, nw);
             if (!tag.empty()) {
-                float gx = tx + mini::min(d.measure(d.semi, d.fs(17.5f), s.name).x, nw) + d.px(10), gh = d.px(18);
+                float gx = mini::floor(tx + mini::min(d.measure(d.semi, d.fs(17.5f), s.name).x, nw) + d.px(10)), gh = mini::floor(d.px(18));
                 ImVec2 ts = d.measure(d.reg, d.fs(12), tag);
-                float gy = nameY + (d.measure(d.semi, d.fs(17.5f), "Ag").y - gh) / 2;
-                d.outline({gx, gy}, {gx + tagw, gy + gh}, alpha(pal::faint, fade), gh / 2, d.px(1));
+                float gy = mini::floor(nameY + (d.measure(d.semi, d.fs(17.5f), "Ag").y - gh) / 2);
+                d.outline({gx, gy}, {mini::floor(gx + tagw), gy + gh}, alpha(pal::faint, fade), 0, 1);
                 d.text(d.reg, d.fs(12), {gx + d.px(7), gy + (gh - ts.y) / 2}, alpha(pal::dim, fade), tag);
             }
             mini::string sub = on ? s.summary : needs_note(i);
@@ -3989,7 +4071,7 @@ struct App {
         if (live) hit(a, b, -1, [this] { set_sfield(true); });   // first: the (x) below wins over it
         float r = d.px(8), cy = (a.y + b.y) / 2;
         d.rect(a, b, foc ? pal::focus : hov ? mix(pal::bg, pal::focus, 0.5f) : pal::bg, r);
-        d.outline(a, b, foc ? pal::teal : hov ? alpha(pal::teal, 0.6f) : pal::line, r, d.px(foc ? 1.5f : 1.25f));
+        d.outline(a, b, foc ? pal::ring : hov ? alpha(pal::teal, 0.6f) : pal::line, r, d.px(foc ? 1.5f : 1.25f));
         ImU32 ic = foc ? pal::teal : pal::dim;   // magnifier
         ImVec2 c = {a.x + d.px(19), cy - d.px(1.5f)};
         d.dl->AddCircle(c, d.px(6), ic, 20, d.px(1.6f));
@@ -4045,23 +4127,21 @@ struct App {
     // The right panel while searching with nothing to show there: how search works; with a controller, its keyboard
     // (docked here so the results on the left stay visible and filter as it types).
     void search_panel(float x0, float y0, float x1, float y1) {
-        d.rect({x0, y0}, {x1, y1}, pal::panel, d.px(12));
+        d.rect({x0, y0}, {x1, y1}, alpha(pal::panel, 0.94f), d.px(12)), d.outline({x0, y0}, {x1, y1}, pal::line, d.px(12), 1);
         float pad = d.px(32), x = x0 + pad, w = x1 - x0 - pad * 2, y = y0 + pad;
         bool pad_dev = dev == Device::Gamepad;
-        mini::string up = mini::string("SEARCH  \xC2\xB7  ") + kTabNames[tab];
-        for (auto &c : up) c = (char)toupper((unsigned char)c);
-        d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, up, d.px(1.5f));
+        mini::string up = mini::string("Search  \xC2\xB7  ") + kTabNames[tab];
+        d.text(d.semi, d.fs(14), {x, y}, pal::faint, up);
         y += d.px(28);
         if (!sosk) {
             y += d.text(d.semi, d.fs(27), {x, y}, pal::text, searching() ? "Nothing here" : "Find a setting", w) + d.px(14);
-            mini::string body = "Type part of a setting's name, what it does, or its cfg key (TOTK_FPS). Every word has to match, in any order; "
-                                "capitals and punctuation do not matter. Name matches come first, and the matching letters are marked.";
+            mini::string body = "Type part of a setting's name, what it does, or its cfg key (TOTK_FPS). ";
             y += d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, body, w) + d.px(24);
             mini::string keys = pad_dev ? ok_name() + " opens the keyboard. Down goes to the results; Up on the first result comes back here. " +
                                               back_name() + " clears the words, " + back_name() + " again leaves. View opens the search from any tab."
                                         : mini::string("Enter or Down goes to the results; Up on the first result comes back here. Esc clears the words, Esc again "
                                           "leaves. Ctrl+F or / opens the search from any tab.");
-            y = section(x, y, "KEYS", keys + " Each tab keeps its own search; folded groups open for the matches and fold back when it is cleared.", w, pal::dim);
+            y = section(x, y, "Keys", keys + " Each tab keeps its own search; folded groups open for the matches and fold back when it is cleared.", w, pal::dim);
             return;
         }
         // the typed words
@@ -4094,7 +4174,7 @@ struct App {
             for (int c = 0; c < cols; c++) {
                 ImVec2 ka = {gx + c * (w2 + kg), ky}, kb = {ka.x + w2, ky + kh};
                 bool foc = skr == r && skc == c;
-                d.rect(ka, kb, foc ? pal::teal : pal::raised, d.px(7));
+                d.rect(ka, kb, foc ? pal::ring : pal::raised, d.px(7));
                 mini::string lbl = r == SOSK_SPECIAL_ROW ? kSearchSpecial[c] : mini::string(1, kSearchRows[r][c]);
                 ImFont *f = r == SOSK_SPECIAL_ROW ? d.semi : d.reg;
                 float fs = r == SOSK_SPECIAL_ROW ? d.fs(14.5f) : d.fs(18);
@@ -4109,8 +4189,8 @@ struct App {
 
     float section(float x, float y, const char *label, const mini::string &body, float w, ImU32 col = pal::body) {
         if (body.empty()) return y;
-        d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, label, d.px(1.5f));
-        y += d.px(22);
+        d.text(d.semi, d.fs(14.5f), {x, y}, pal::teal, label);
+        y += d.px(23);
         y += d.text(d.reg, d.fs(15.5f), {x, y}, col, body, w);
         return y + d.px(20);
     }
@@ -4140,7 +4220,7 @@ struct App {
         const ModfsMod &m = mods.mods[k];
         bool pad_dev = dev == Device::Gamepad;
         int n = mods.nmods;
-        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, "MODS  \xC2\xB7  LOAD ORDER  \xC2\xB7  " + num(k + 1) + " OF " + num(n), w);
+        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, "Mods  \xC2\xB7  LOAD ORDER  \xC2\xB7  " + num(k + 1) + " OF " + num(n), w);
         y += d.px(28);
         y += d.text(d.semi, d.fs(27), {x, y}, pal::text, mod_title(k), w) + d.px(6);
         mini::string by;
@@ -4162,14 +4242,14 @@ struct App {
         if (m.description[0] && fits()) {
             mini::string ds = m.description;
             if (ds.size() > 320) ds = ds.substr(0, 317) + "\xE2\x80\xA6";
-            y = section(x, y, "ABOUT", ds, w);
+            y = section(x, y, "About", ds, w);
         }
-        if (m.patches && fits()) y = section(x, y, "CODE PATCHES", modfs_patches_text(m.patches), w);
-        if (m.unsupported && fits()) y = section(x, y, "CANNOT LOAD", modfs_unsupported_text(m.unsupported), w, pal::gold);
+        if (m.patches && fits()) y = section(x, y, "Code patches", modfs_patches_text(m.patches), w);
+        if (m.unsupported && fits()) y = section(x, y, "Cannot load", modfs_unsupported_text(m.unsupported), w, pal::gold);
         if (k < (int)mods_placed.size() && !mods_placed[k].empty() && fits()) {
             mini::vector<mini::string> ps;
             for (auto &l : split(mods_placed[k], '\n')) { mini::string q = l; while (!q.empty() && (q.back() == '\r' || q.back() == ' ')) q.pop_back(); if (!q.empty()) ps.push_back(q); }
-            if (!ps.empty()) y = section(x, y, "PLACED BY FILE NAME", placed_text(ps, 3) + " It came as a loose file, so it went to the one game path with that name.", w);
+            if (!ps.empty()) y = section(x, y, "Placed by file name", placed_text(ps, 3) + " It came as a loose file, so it went to the one game path with that name.", w);
         }
         mini::string files = m.nfiles ? plural(m.nfiles, "file", "files") + ", " + fmt_bytes(m.bytes) + " (its romfs folder)."
                                        : mini::string("No RomFS files, so nothing in it loads.");
@@ -4183,7 +4263,7 @@ struct App {
         } else if (m.nnew == 0 && m.nfiles) files += " The game has every one of them: it replaces files, adds none.";
         if (m.nrestbl) files += setting_text("TOTK_MODS_RESTBL") == "0" ? " It ships a resource size table: used only when it is the top mod that ships one."
                                                                          : " It ships a resource size table: merged at start with the game's and other mods' tables.";
-        if (fits()) y = section(x, y, "FILES", files, w);
+        if (fits()) y = section(x, y, "Files", files, w);
         mini::string cf;
         if (!m.enabled) cf = "Off: none of its files load, so it takes no files from other mods.";
         else {
@@ -4194,8 +4274,8 @@ struct App {
                 if (j != k && mods.pairs && mods.pairs[j * n + k]) cf += (lines++ ? "\n" : "") + mini::string("Loses ") + plural(mods.pairs[j * n + k], "file", "files") + " to " + mod_title(j) + " (higher)";
             if (cf.empty()) cf = "Shares no files with the other mods that are on.";
         }
-        if (fits()) y = section(x, y, "CONFLICTS", cf, w);
-        if (fits()) y = section(x, y, "CHANGE", pad_dev ? ok_name() + " turns it on or off. " + face_name("north") + " picks it up: up / down move it, " + ok_name() +
+        if (fits()) y = section(x, y, "Conflicts", cf, w);
+        if (fits()) y = section(x, y, "Change", pad_dev ? ok_name() + " turns it on or off. " + face_name("north") + " picks it up: up / down move it, " + ok_name() +
                                                               " drops it. " + face_name("west") + " uninstalls it."
                                                         : mini::string("Enter or the switch turns it on or off. Ctrl+Up / Ctrl+Down or the arrows on the row move it (M picks it up). Del uninstalls it."), w, pal::dim);
         if (y < y1 - d.px(24)) d.text_fit(d.reg, d.fs(13.5f), {x, y1 - d.px(20)}, pal::faint, join(mods_loaded, m.name), w, true);
@@ -4206,22 +4286,15 @@ struct App {
         mod_button(it.idx, &title, &meta, &mc);
         switch (it.idx) {
         case B_ModFile:
-            body = "Choose one or more mod downloads: .zip, .7z or .rar (or .tar). The launcher finds the mod's files wherever the archive keeps "
-                   "them (a romfs folder at any depth, or the game's own folders such as Actor and UI), installs each mod into the mods folder "
-                   "and puts it on top of the load order, turned on. Updating a mod already installed keeps its place. A damaged or "
-                   "incomplete archive changes nothing and says so. A mod that is a single game file with no folders (some UI and "
-                   "screen fixes) goes where the game keeps the file of that name.";
-            more_t = "ALSO", more = "Drop files or folders from Explorer onto this window to install them the same way. A .7z or .rar is read by "
-                                    "Windows' own tar, or by 7-Zip when that is installed. Nothing is ever downloaded.\n\n"
-                                    "Code patches (.ips, .pchtxt in exefs) for this game version are built into the game when it is rebuilt "
-                                    "(About > Rebuild the game); rebuild after turning such a mod on or off. Replacement program code (main, "
-                                    ".nso) and cheat files cannot load. Frame rate and resolution are settings here instead (Performance > "
-                                    "Frame rate, Graphics > Upscaling).";
+            body = "Choose one or more downloaded mods (.zip, .7z, .rar or .tar). They're installed and turned on. You can also drop them "
+                   "on this window.\n\nUpdating a mod keeps its place in the order. A damaged file changes nothing.";
+            more_t = "Not every mod works", more = "Mods with code patches (.ips, .pchtxt) need About > Rebuild the game after you turn them on or off. Mods "
+                                    "that replace the game's program, and cheat files, can't be used. For frame rate and resolution, use "
+                                    "Performance > Frame rate and Graphics > Upscaling.";
             break;
         case B_ModFolder:
-            body = "Choose an unpacked mod folder: it is copied into the mods folder (the original stays where it is) and goes on top of the "
-                   "load order, turned on. Any of the usual layouts works: the mod's own folder, its romfs folder, an emulator layout "
-                   "(atmosphere\\contents\\<title id>\\romfs, or Yuzu and Ryujinx folders), or a folder of mods.";
+            body = "Choose an unpacked mod. It's copied and turned on; the original stays where it is.\n\nFolders made for a Switch, Yuzu or "
+                   "Ryujinx work too, and so does a folder with several mods in it.";
             break;
         case B_ModInbox:
             body = "For a controller: copy mod downloads (.zip, .7z, .rar or folders) into\n" + inbox_dir() +
@@ -4233,15 +4306,11 @@ struct App {
                 if (inbox.size() > 6) more += "\n\xE2\x80\xA6";
             }
             break;
-        case B_ModAllOn: body = "Turns every mod on. Their order stays as it is."; break;
+        case B_ModAllOn: body = "Turns on every installed mod."; break;
         case B_ModAllOff:
             if (mods_any_on() || !cheats_on_now().empty()) {
                 title = "Disable Mods";
-                body = "Turns every mod off in one press, without uninstalling any, and the built-in cheats (Game > Cheats) too. The next "
-                       "Play starts the unmodified game: it reads only "
-                       "its own files and its own resource size table, exactly as with no mods installed. Use it to rule mods out when "
-                       "something looks wrong.\n\nEnable Mods (the same button afterwards) turns back on exactly the mods and cheats that "
-                       "are on now, in the same order.";
+                body = "Turns off every mod and cheat, without uninstalling anything. Press it again to turn the same ones back on.";
             } else {
                 auto back = mods_before_disable();
                 auto cback = cheats_before_disable();
@@ -4253,17 +4322,14 @@ struct App {
                     }
                 }
                 title = "Enable Mods";
-                body = "No mod is on, so Play starts the unmodified game.\n\n" +
-                       (back.empty() ? "Enable Mods turns every installed mod on. Their order stays as it is."
-                                     : mini::string("Enable Mods turns back on the mods that were on when you pressed Disable Mods. Their order stays as it is.")) ;
+                body = back.empty() ? "Turns on every installed mod." : "Turns on the mods you had on before.";
                 if (!back.empty()) {
                     more_t = "TURNS BACK ON";
                     for (size_t k = 0; k < back.size() && k < 8; k++) more += (more.empty() ? "" : "\n") + back[k];
                     if (back.size() > 8) more += "\n\xE2\x80\xA6";
                 }
             }
-            body += mini::string("\n\n") + (dev == Device::Gamepad ? "Press " + ok_name() + " here." : mini::string("Press Enter here, or click it."));
-            if (!mods_on()) body += "\n\nLoad mods (Mod settings, below) is Off, so the game is unmodified either way.";
+            if (!mods_on()) body += "\n\nLoad mods is off under Mod settings, so no mod is used right now.";
             break;
         case B_ModOpen:
             body = "Opens\n" + mods_dir() + "\nEach mod is a folder there: <Name>\\romfs\\... with the game's own paths. load-order.txt "
@@ -4272,7 +4338,7 @@ struct App {
             break;
         default: return;
         }
-        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, it.idx == B_ModAllOn ? "MODS  \xC2\xB7  LOAD ORDER" : it.idx == B_ModAllOff ? "MODS  \xC2\xB7  UNMODIFIED GAME" : "MODS  \xC2\xB7  INSTALL", w);
+        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, it.idx == B_ModAllOn ? "Mods  \xC2\xB7  Load order" : it.idx == B_ModAllOff ? "Mods  \xC2\xB7  Unmodified game" : "Mods  \xC2\xB7  Install", w);
         y += d.px(28);
         y += d.text(d.semi, d.fs(27), {x, y}, pal::text, title, w) + d.px(14);
         y += d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, body, w) + d.px(24);
@@ -4280,7 +4346,7 @@ struct App {
     }
 
     void detail(float x0, float y0, float x1, float y1) {
-        d.rect({x0, y0}, {x1, y1}, pal::panel, d.px(12));
+        d.rect({x0, y0}, {x1, y1}, alpha(pal::panel, 0.94f), d.px(12)), d.outline({x0, y0}, {x1, y1}, pal::line, d.px(12), 1);
         float pad = d.px(32), x = x0 + pad, w = x1 - x0 - pad * 2, y = y0 + pad;
         if (items.empty()) return;
         Item &it = items[focus[tab]];
@@ -4289,8 +4355,7 @@ struct App {
             mini::vector<int> members;
             int changed = 0, n = group_count(it.gid, &changed, &members);
             mini::string up = crumb;
-            for (auto &c : up) c = (char)toupper((unsigned char)c);
-            d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, up, d.px(1.5f));
+            d.text(d.semi, d.fs(14), {x, y}, pal::faint, up);
             y += d.px(28);
             mini::string title = it.kind == Item::Group ? it.label : "Reset " + lc_first(group_label(it.gid));
             y += d.text(d.semi, d.fs(27), {x, y}, pal::text, title, w) + d.px(10);
@@ -4314,14 +4379,12 @@ struct App {
                 mini::string sl = group_label(it.gid);
                 body = mini::string(sl.rfind("Expert tuning", 0) == 0 ? "Fine control over threads, the renderer and the translated game code. The defaults are the tested ones; change one at a time and compare. "
                                     : sl.rfind("Developer tools", 0) == 0 ? "Diagnostics for bug reports and development: profilers, logs, captures and traces. They cost speed and are off by default. " : "") +
-                       mini::to_string(n) + " settings in this section. ";
-                body += open ? "They are shown below this heading." : (pad_dev ? "Press " + ok_name() : mini::string("Press Enter or click")) + " to show them.";
+                       plural(n, "setting", "settings") + ".";
             } else {
-                body = mini::to_string(n) + " less common settings, folded away to keep this page short. ";
-                body += open ? "They are shown below this heading." : (pad_dev ? "Press " + ok_name() : mini::string("Press Enter or click")) + " to show them.";
+                body = plural(n, "less common setting", "less common settings") + ".";
             }
             y += d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, body, w) + d.px(24);
-            d.text_spaced(d.semi, d.fs(12), {x, y}, pal::faint, "IN THIS GROUP", d.px(1.5f));
+            d.text(d.semi, d.fs(14.5f), {x, y}, pal::teal, "In this group");
             y += d.px(26);
             for (int i : members) {
                 if (y > y1 - pad - d.px(24)) {
@@ -4348,7 +4411,6 @@ struct App {
         if (!s.section.empty()) crumb += "  \xC2\xB7  " + s.section;
         crumb += "  \xC2\xB7  " + s.group;
         mini::string up = crumb;
-        for (auto &c : up) c = (char)toupper((unsigned char)c);
         d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, up, w);
         y += d.px(28);
         y += d.text(d.semi, d.fs(27), {x, y}, pal::text, s.name, w) + d.px(6);
@@ -4394,22 +4456,22 @@ struct App {
             bool pad = s.type == Type::Pad;
             if (pad && !pad_connected) warn("No controller is connected. Connect one to bind by pressing; until then the names below are generic.");
             if (!pad) {
-                y = section(x, y, "CHANGE", (dev == Device::Gamepad ? "Press " + ok_name() : mini::string("Press Enter or click")) +
+                y = section(x, y, "Change", (dev == Device::Gamepad ? "Press " + ok_name() : mini::string("Press Enter or click")) +
                             ", then press the key. Esc cancels, Del clears. W A S D and the arrow keys move Link and the camera, so they cannot be bound.", w);
             } else
-                y = section(x, y, "CHANGE", (dev == Device::Gamepad ? "Press " + ok_name() : mini::string("Press Enter or click")) +
+                y = section(x, y, "Change", (dev == Device::Gamepad ? "Press " + ok_name() : mini::string("Press Enter or click")) +
                             ", then press the button or trigger. Esc cancels, Del clears. The sticks always move Link and the camera.", w);
         }
         float foot = d.px(40);
         float limit = y1 - pad - foot;
         auto fits = [&](const mini::string &t) { return y + d.px(22) + d.measure(d.reg, d.fs(15.5f), t, w).y <= limit; };
         y += d.text(d.reg, d.fs(16), {x, y}, pal::body, s.detail.empty() ? s.summary : s.detail, w) + d.px(22);
-        if (fits(s.tradeoff)) y = section(x, y, "TRADE-OFF", s.tradeoff, w);
+        if (fits(s.tradeoff) && s.tradeoff.rfind("None", 0) != 0) y = section(x, y, "Trade-off", s.tradeoff, w);
         mini::string def = display(s, default_value(s));
         if (s.type == Type::Int || s.type == Type::Float) def += "   (range " + fmt_num(s, s.min) + "\xE2\x80\x93" + fmt_num(s, s.max) + (s.unit.empty() ? "" : " " + s.unit) + ")";
-        if (fits(def)) y = section(x, y, "DEFAULT", def, w, pal::dim);
-        if (fits(s.tip)) y = section(x, y, "TIP", s.tip, w, pal::dim);
-        if (fits(s.hint)) y = section(x, y, "FORMAT", s.hint, w, pal::dim);
+        if (fits(def)) y = section(x, y, "Default", def, w, pal::dim);
+        if (fits(s.tip)) y = section(x, y, "Tip", s.tip, w, pal::dim);
+        if (fits(s.hint)) y = section(x, y, "Format", s.hint, w, pal::dim);
         // the raw line, for people who read the file
         auto r = raw(i);
         mini::string line = r ? s.key + "=" + *r : s.key + "  (not in ultrainstincttears.cfg: the game default applies)";
@@ -4422,8 +4484,9 @@ struct App {
         bool foc = focus[tab] == k && modal.kind == Modal::None;
         bool hov = hovered(a, b) && modal.kind == Modal::None;
         float cy = (a.y + b.y) / 2;
-        d.rect(a, b, foc ? pal::focus : hov ? mix(pal::panel, pal::focus, 0.5f) : pal::panel, d.px(10));
-        if (foc) d.rect({a.x, a.y + d.px(14)}, {a.x + d.px(3), b.y - d.px(14)}, pal::teal, d.px(1.5f));
+        d.rect(a, b, foc ? pal::focus : hov ? mix(pal::panel, pal::focus, 0.5f) : alpha(pal::panel, 0.94f), d.px(10));
+        if (foc) d.ring(a, b);
+        else d.outline(a, b, pal::line, d.px(10), 1);
         float x = a.x + d.px(24), w = b.x - x - d.px(24);
         float right = 0;
         if (g != G_Move && dev == Device::Gamepad) right = glyph(g, b.x - d.px(20) - glyph(g, 0, 0, false), cy) + d.px(16);
@@ -4447,25 +4510,31 @@ struct App {
         bool hov = hovered(a, b) && modal.kind == Modal::None;
         ImU32 fill = hov ? mix(pal::gold, pal::text, 0.12f) : pal::gold;
         if (running) fill = mix(pal::gold, pal::panel, 0.55f);
-        if (foc) d.outline({a.x - d.px(5), a.y - d.px(5)}, {b.x + d.px(5), b.y + d.px(5)}, pal::teal, d.px(15), d.px(2));
-        d.rect(a, b, fill, d.px(11));
+        if (foc) d.ring({a.x - d.px(5), a.y - d.px(5)}, {b.x + d.px(5), b.y + d.px(5)}, 10);
+        d.rect(a, b, fill, d.px(6));
         float cy = (a.y + b.y) / 2;
         mini::string t = running ? "Running" : "Play";
-        ImVec2 ts = d.measure(d.semi, d.fs(26), t);
-        float tri = d.px(17), gap = d.px(16);
-        float tx = (a.x + b.x - (tri + gap + ts.x)) / 2;
-        d.dl->AddTriangleFilled({tx, cy - tri * 0.62f}, {tx, cy + tri * 0.62f}, {tx + tri, cy}, pal::ink);
-        d.text(d.semi, d.fs(26), {tx + tri + gap, cy - ts.y / 2}, pal::ink, t);
-        // the shortcut, small, inside the button
-        const char *key = dev == Device::Gamepad ? nullptr : "F5";
-        if (key) {
-            ImVec2 ks = d.measure(d.semi, d.fs(13), key);
-            d.text(d.semi, d.fs(13), {b.x - d.px(22) - ks.x, cy - ks.y / 2}, alpha(pal::ink, 0.55f), key);
-        } else {
+        ImVec2 ts = d.measure(d.semi, d.fs(28), t);
+        d.text(d.semi, d.fs(28), {(a.x + b.x - ts.x) / 2, cy - ts.y / 2}, pal::ink, t);
+        if (dev == Device::Gamepad) {
             float gw = glyph(G_Play, 0, 0, false);
             glyph(G_Play, b.x - d.px(22) - gw, cy);
+        } else {
+            ImVec2 ks = d.measure(d.semi, d.fs(13), "F5");
+            d.text(d.semi, d.fs(13), {b.x - d.px(22) - ks.x, cy - ks.y / 2}, alpha(pal::ink, 0.6f), "F5");
         }
         if (modal.kind == Modal::None) hit(a, b, k, [this] { play(false); });
+    }
+    // [UIT 0597] a small button, as wide as its word; returns its right edge
+    float small_button(int k, float x, float y, const char *t) {
+        ImVec2 ts = d.measure(d.semi, d.fs(16), t), a = {x, y}, b = {x + ts.x + d.px(40), y + d.px(46)};
+        bool foc = focus[tab] == k && modal.kind == Modal::None, hov = hovered(a, b) && modal.kind == Modal::None;
+        d.rect(a, b, foc ? pal::focus : hov ? pal::raised : alpha(pal::panel, 0.9f), d.px(6));
+        if (foc) d.ring(a, b);
+        else d.outline(a, b, pal::line, d.px(6), 1);
+        d.text(d.semi, d.fs(16), {x + d.px(20), y + (d.px(46) - ts.y) / 2}, foc || hov ? pal::text : pal::body, t);
+        if (modal.kind == Modal::None) { int id = items[k].idx; hit(a, b, k, [this, id] { press_button(id); }); }
+        return b.x;
     }
 
     mini::string romfs_path() const {
@@ -4482,102 +4551,72 @@ struct App {
 
     void play_tab(float W, float H) {
         float top = d.px(76), bottom = H - d.px(58);
-        float x0 = d.px(96), x1 = x0 + d.px(470);
-        float y = top + d.px(64);
-        y += d.text(d.semi, d.fs(46), {x0 - d.px(2), y}, pal::text, "Ultra Instinct Tears") + d.px(4);
-        y += d.text(d.reg, d.fs(18), {x0, y}, pal::dim, "Tears of the Kingdom 1.4.3, rebuilt for PC") + d.px(6);
-        const mini::string &pt = play_time_text();   // [UIT 0481]
-        y += d.text(d.reg, d.fs(15), {x0, y}, pal::faint, pt.empty() ? mini::string("Play time appears here after you play") : pt) + d.px(28);
-        play_button(0, {x0, y}, {x1, y + d.px(84)});
-        y += d.px(84) + d.px(24);
-        mini::string rec = want_dlss() ? "DLSS Quality" : "FSR 1";
-        rec += ", 60 FPS, shader warm-up, fullscreen";
-        struct B { const char *t; mini::string sub; Glyph g; const char *keys; };
-        B bs[] = {
-            {"Play with log", "Keeps the game's output in logs\\ for bug reports", G_Move, "Ctrl+L"},
-            {"Recommended for this PC", rec, G_Move, nullptr},
-            {"Reset all settings", "Back to the game's defaults (asks first)", G_Move, nullptr},
-            {"Open game folder", dir, G_Move, nullptr},
-            {"Quit", "Settings are saved as you change them", G_Back, "Esc"},
+        bool live = modal.kind == Modal::None;
+        // left, from the bottom up: the small buttons, Play, how long you have played, the name
+        float x0 = d.px(64), pw = d.px(390), y = bottom - d.px(44) - d.px(46);
+        float bx = x0;
+        const char *names[] = {"Play with log", "Open game folder", "Quit"};
+        for (int k = 0; k < 3; k++) bx = small_button(k + 1, bx, y, names[k]) + d.px(10);
+        y -= d.px(24) + d.px(84);
+        play_button(0, {x0, y}, {x0 + pw, y + d.px(84)});
+        y -= d.px(26);
+        auto up = [&](ImFont *f, float fs, ImU32 c, const mini::string &t, float w) {   // a line above the last
+            if (t.empty()) return;
+            y -= d.measure(f, d.fs(fs), t, w).y;
+            d.text(f, d.fs(fs), {x0, y}, c, t, w);
+            y -= d.px(8);
         };
-        for (int k = 0; k < 5; k++) {
-            float h = d.px(62);
-            button(k + 1, {x0, y}, {x1, y + h}, bs[k].t, bs[k].sub, bs[k].g, bs[k].keys);
-            y += h + d.px(10);
-        }
-
-        // right: a summary that jumps to the setting, and the checks
-        float rx0 = mini::max(x1 + d.px(80), W * 0.47f), rx1 = W - d.px(96);
-        float ry = top + d.px(64);
-        float rw = rx1 - rx0;
-        d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "YOUR SETUP", d.px(1.6f));
-        ry += d.px(30);
-        mini::vector<int> rows;
-        auto add = [&](const char *k) { int i = idx(k); if (i >= 0) rows.push_back(i); };
-        add("TOTK_UPSCALER");
-        mini::string up = idx("TOTK_UPSCALER") >= 0 ? tok(idx("TOTK_UPSCALER")) : "";
-        if (up == "dlss") add("TOTK_DLSS_MODE");
-        else if (up == "fsr") add("TOTK_FSR_SHARPNESS");
-        add("TOTK_FULLSCREEN");
-        add("TOTK_WINDOW_SIZE");
-        add("TOTK_FPS");
-        add("TOTK_SHADER_PREWARM");
-        float rh = d.px(44);
-        for (int i : rows) {
-            ImVec2 a = {rx0 - d.px(14), ry}, b = {rx1 + d.px(14), ry + rh};
-            bool hov = hovered(a, b) && modal.kind == Modal::None;
-            if (hov) d.rect(a, b, pal::panel, d.px(8));
-            float cy = ry + rh / 2;
-            ImVec2 ts = d.measure(d.reg, d.fs(16), "Ag");
-            d.text(d.reg, d.fs(16), {rx0, cy - ts.y / 2}, pal::dim, S[i].name);
-            mini::string v = active(i) ? shown(i) : "Not used";
-            ImVec2 vs = d.measure(d.semi, d.fs(16), v);
-            float vx = rx1 - vs.x - (hov ? d.px(18) : 0);
-            d.text(d.semi, d.fs(16), {vx, cy - ts.y / 2}, active(i) ? pal::text : pal::faint, v);
-            if (hov) d.chevron({rx1 - d.px(3), cy}, d.px(5), pal::teal, 0);
-            d.rect({rx0, ry + rh - 1}, {rx1, ry + rh}, alpha(pal::line, 0.7f));
-            if (modal.kind == Modal::None) hit(a, b, -1, [this, i] { jump_to(i); });
-            ry += rh;
-        }
-        ry += d.px(40);
-        d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "CHECKS", d.px(1.6f));
-        ry += d.px(30);
-        auto check = [&](int state, const mini::string &name, const mini::string &v) {   // 1 ok, 0 missing, -1 neutral
-            float cy = ry + rh / 2;
-            ImVec2 ts = d.measure(d.reg, d.fs(16), "Ag");
-            if (state > 0) d.check({rx0 + d.px(7), cy}, d.px(11), pal::teal);
-            else if (state == 0) d.cross({rx0 + d.px(7), cy}, d.px(9), pal::gold);
-            else d.dl->AddCircle({rx0 + d.px(7), cy}, d.px(4.5f), pal::faint, 16, d.px(1.5f));
-            d.text(d.reg, d.fs(16), {rx0 + d.px(28), cy - ts.y / 2}, pal::body, name);
-            float nw = d.measure(d.reg, d.fs(16), name).x + d.px(52);
-            ImVec2 vs = d.measure(d.reg, d.fs(15), v);
-            float vw = mini::min(vs.x, rw - nw);
-            d.text_fit(d.reg, d.fs(15), {rx1 - vw, cy - vs.y / 2}, state == 0 ? pal::gold : pal::dim, v, vw, true);
-            d.rect({rx0, ry + rh - 1}, {rx1, ry + rh}, alpha(pal::line, 0.7f));
-            ry += rh;
-        };
-        check(exe_found, "UltraInstinctTears.exe", exe_found ? "Found" : "Not built yet: run setup.bat");
+        // what would keep the game from starting, else how long you have played and how the last start went
         mini::string rp = romfs_path();
         SDL_PathInfo pi;
         bool rok = !rp.empty() && SDL_GetPathInfo(rp.c_str(), &pi) && pi.type == SDL_PATHTYPE_DIRECTORY;
-        check(rok, "Game data (RomFS)", rp.empty() ? "Not set up yet: run setup.bat" : rok ? rp : "Missing: " + rp);
-        check(dll ? 1 : -1, "DLSS", dll ? "nvngx_dlss.dll and sl.interposer.dll found" : "Not available (nvngx_dlss.dll or sl.interposer.dll missing)");
-        check(cfg.exists ? 1 : -1, "ultrainstincttears.cfg", cfg.exists ? "Found" : "Created on the first change");
-        check(gpu.name.empty() ? -1 : 1, "Graphics card", gpu.name.empty() ? "Not detected" : gpu.name);
-        {
-            int on = 0, bad = 0;
-            for (int k = 0; k < mods.nmods; k++) on += mods.mods[k].enabled, bad += mods.mods[k].enabled && (mods.mods[k].unsupported & (MODFS_CODE | MODFS_U_EMPTY)) != 0;
-            mini::string v = mods.nmods == 0 ? mini::string("None installed") : num(on) + " of " + num(mods.nmods) + " on";
-            if (mods.nmods && !mods_on()) v = "Load mods is off (" + plural(mods.nmods, "mod", "mods") + " installed)";
-            else if (bad) v += " \xC2\xB7 " + num(bad) + (bad == 1 ? " has" : " have") + " parts that can't load";
-            if (!inbox.empty()) v += " \xC2\xB7 " + num((long long)inbox.size()) + " in mods-inbox";
-            float a0 = ry;
-            check(mods.nmods && mods_on() && on ? 1 : -1, "Mods", v);
-            if (modal.kind == Modal::None) hit({rx0, a0}, {rx1, ry}, -1, [this] { switch_tab(TAB_MODS); });
-        }
-        if (!last_run.empty()) {
-            ry += d.px(18);
-            d.text_fit(d.reg, d.fs(14.5f), {rx0, ry}, pal::dim, last_run, rw, true);
+        float tw = W * 0.5f - x0;
+        if (!exe_found) up(d.semi, 16, pal::gold, "The game isn't built yet: run setup.bat", tw);
+        else if (!rok) up(d.semi, 16, pal::gold, rp.empty() ? mini::string("The game's data isn't set up yet: run setup.bat") : "The game's data is missing: " + rp, tw);
+        else if (!last_run.empty()) up(d.reg, 15, pal::body, last_run, tw);
+        up(d.semi, 18, pal::text, play_time_text(), tw);   // [UIT 0481]
+        y -= d.px(22);
+        float nw = d.px(460), nh = nw / kNameBig;
+        if (name_big) d.dl->AddImage((ImTextureID)(intptr_t)name_big, {x0, y - nh}, {x0 + nw, y});
+        else d.text(d.semi, d.fs(46), {x0, y - d.px(56)}, pal::text, "Ultra Instinct Tears");
+
+        // right: the settings changed most (the same rows as in Settings), the mods, and two buttons
+        int n = (int)items.size();
+        float rh = d.px(47), px = W - d.px(64) - d.px(470), px1 = W - d.px(64), ph = d.px(58) + rh * (n - kPlaySide) + d.px(12), py = bottom - d.px(44) - ph;
+        d.rect({px, py}, {px1, py + ph}, alpha(pal::panel, 0.94f), d.px(8)), d.outline({px, py}, {px1, py + ph}, pal::line, d.px(8), 1);
+        d.text(d.semi, d.fs(18), {px + d.px(24), py + d.px(20)}, pal::text, "Quick settings");
+        float ry = py + d.px(58);
+        for (int k = kPlaySide; k < n; k++, ry += rh) {
+            Item &it = items[k];
+            ImVec2 a = {px + d.px(8), ry}, b = {px1 - d.px(8), ry + rh};
+            bool foc = focus[tab] == k && live, hov = live && hovered(a, b);
+            float cy = ry + rh / 2, lx = px + d.px(24), rx = px1 - d.px(24);
+            if (k > kPlaySide) d.rect({lx, ry}, {rx, ry + 1}, pal::line);
+            if (foc) d.rect(a, b, pal::focus, d.px(6)), d.ring(a, b);
+            else if (hov) d.rect(a, b, alpha(pal::raised, 0.7f), d.px(6));
+            ImVec2 ts = d.measure(d.semi, d.fs(16), "Ag");
+            if (live) hit(a, b, k, [this, k] { focus[tab] = k; accept_item(); });
+            if (it.kind == Item::Row) {
+                bool on = active(it.idx);
+                float cw = d.px(230);
+                d.text_fit(d.semi, d.fs(16), {lx, cy - ts.y / 2}, foc ? pal::text : on ? pal::body : pal::faint, S[it.idx].name, rx - lx - cw - d.px(8));
+                control(it.idx, rx - cw, rx, cy, foc, on ? 1.0f : 0.45f, live && on);
+                continue;
+            }
+            const char *t = it.idx == B_GoMods ? "Mods" : it.idx == B_Recommend ? "Recommended for this PC" : "Reset all settings";
+            d.text(d.semi, d.fs(16), {lx, cy - ts.y / 2}, foc ? pal::text : pal::body, t);
+            mini::string v;
+            ImU32 vc = pal::dim;
+            if (it.idx == B_GoMods) {
+                int on = 0, bad = 0;
+                for (int m = 0; m < mods.nmods; m++) on += mods.mods[m].enabled, bad += mods.mods[m].enabled && (mods.mods[m].unsupported & (MODFS_CODE | MODFS_U_EMPTY)) != 0;
+                v = mods.nmods == 0 ? mini::string("None") : !mods_on() ? mini::string("Off") : num(on) + " of " + num(mods.nmods) + " on";
+                if (mods.nmods && mods_on() && bad) v += ", " + num(bad) + " can't load fully", vc = pal::gold;
+                if (!inbox.empty()) v = num((long long)inbox.size()) + " to install", vc = pal::gold;
+            }
+            float vx = rx - d.px(18);
+            if (!v.empty()) d.text(d.semi, d.fs(16), {vx - d.measure(d.semi, d.fs(16), v).x, cy - ts.y / 2}, vc, v);
+            d.chevron({rx - d.px(5), cy}, d.px(5), foc ? pal::gold : pal::dim, 0);
         }
     }
 
@@ -4587,22 +4626,19 @@ struct App {
         float y = top + d.px(64);
         y += d.text(d.semi, d.fs(30), {x0, y}, pal::text, "About") + d.px(14);
         y += d.text(d.reg, d.fs(16), {x0, y}, pal::body,
-                    "Ultra Instinct Tears runs The Legend of Zelda: Tears of the Kingdom 1.4.3 natively on Windows, recompiled from your own "
-                    "dumped copy of the game. This launcher edits every setting the game reads in ultrainstincttears.cfg, in the game folder, "
-                    "with your comments and folder paths kept as they are.", x1 - x0) + d.px(28);
+                    "Version " + ver_shown(ULTRS_VERSION) + " (" + ULTRS_COMMIT + ")\nTears of the Kingdom 1.4.3, rebuilt for PC from your own copy", x1 - x0) + d.px(28);
         const char *t[] = {"Open game folder", "Open ultrainstincttears.cfg", "Open logs folder", "Open save backups", "Install update",
                            "Rebuild the game", "Report a problem", "Faster game code (PGO)", "Compare benchmarks"};
         auto rc = rebuild_changes();
-        mini::string sub[] = {dir, "In your default text editor", "Logs from Play with log",
-                              "Your saves as they were before each Play (Game > Saves)",
+        mini::string sub[] = {dir, "", "", "",
                               under_recomplauncher() ? mini::string(kRlUpdates)   // [UIT 0540]
-                              : update_avail ? avail_tag + " is out on GitHub: see what is new and install it"   // [UIT 0320]
-                                           : mini::string("From a downloaded source package; backs up, rebuilds, undoes a failure"),
-                              rc.empty() ? mini::string("Applies settings that need a rebuild. Your saves and settings are kept.")   // [UIT 0389]
+                              : update_avail ? ver_shown(avail_tag) + " is out on GitHub: see what is new and install it"   // [UIT 0320]
+                                           : mini::string(""),
+                              rc.empty() ? mini::string("Your saves and settings are kept")   // [UIT 0389]
                                          : rebuild_names(rc) + (rc.size() == 1 ? " is" : " are") + " waiting: rebuild to apply " + (rc.size() == 1 ? "it" : "them"),
-                              "Zips the newest log, settings and version",
-                              "Makes the game code faster from your own play, in three steps",
-                              "Shows what a changed setting did, from your last two Shift+F8 runs"};
+                              "Makes a zip of the newest log and your settings",
+                              "Tunes the game code to how you play, in three steps",
+                              "Your last two Shift+F8 runs"};
         for (int k = 0; k < 9; k++) {   // [UIT 0389] a little tighter, so the list still ends above the footer; [UIT 0572] nine
             button(k, {x0, y}, {x1, y + d.px(49)}, t[k], sub[k]);
             y += d.px(54);
@@ -4612,7 +4648,7 @@ struct App {
 
         float rx0 = mini::max(x1 + d.px(80), W * 0.47f), rx1 = W - d.px(96);
         float ry = top + d.px(70);
-        d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "CONTROLS", d.px(1.6f));
+        d.text(d.semi, d.fs(14.5f), {rx0, ry}, pal::teal, "Controls");
         ry += d.px(30);
         float c1 = rx0 + (rx1 - rx0) * 0.32f, c2 = rx0 + (rx1 - rx0) * 0.58f;
         const char *rows[][3] = {
@@ -4622,7 +4658,7 @@ struct App {
             {"Select, toggle", "A", "Enter, Space, click"},
             {"Back", "B", "Esc"},
             {"Reset to default", "X", "Del, Backspace, \xE2\x86\xBA icon"},
-            {"Switch tab", "LB / RB", "Q / E, Tab, 1\xE2\x80\x93" "7, click"},
+            {"Switch tab", "LB / RB", "Q / E, Tab, 1\xE2\x80\x93" "9, click"},
             {"Next section", "LT / RT", "PgUp / PgDn"},
             {"Play", "Start", "F5 (Ctrl+L: with log)"},
         };
@@ -4637,7 +4673,7 @@ struct App {
             ry += d.px(head ? 30 : 29);
         }
         ry += d.px(26);
-        d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "IN GAME", d.px(1.6f));
+        d.text(d.semi, d.fs(14.5f), {rx0, ry}, pal::teal, "In game");
         ry += d.px(28);
         // [UIT 0466] each key with its action as one piece: a narrow window wraps between pieces, never inside one
         mini::vector<mini::string> keys = {"F7  mark in log", "Shift+F7  frame capture", "F8  FSR on / off", "F9  sharpness",
@@ -4661,7 +4697,7 @@ struct App {
             }
             ry += lh + d.px(24);
         }
-        d.text_spaced(d.semi, d.fs(12), {rx0, ry}, pal::faint, "LICENCES", d.px(1.6f));
+        d.text(d.semi, d.fs(14.5f), {rx0, ry}, pal::teal, "Licences");
         ry += d.px(28);
         d.text(d.reg, d.fs(14), {rx0, ry}, pal::dim,
                "Based on UltraTears by kuraeow. With code from totk-pc-recomp, MacNativeGames, Ryujinx and SkyboundTOTK (MIT).\n"
@@ -4699,7 +4735,7 @@ struct App {
         float w = fw > 0 ? fw : mini::max(d.px(132), ts.x + d.px(48));
         ImVec2 b = {a.x + w, a.y + h};
         bool hov = hovered(a, b);
-        d.rect(a, b, foc ? pal::teal : hov ? pal::focus : pal::raised, d.px(8));
+        d.rect(a, b, foc ? pal::ring : hov ? pal::focus : pal::raised, d.px(8));
         if (hov && !foc) d.outline(a, b, alpha(pal::teal, 0.6f), d.px(8));
         ImU32 c = foc ? pal::ink : danger ? pal::gold : pal::body;
         d.text(d.semi, d.fs(fsz), {a.x + (w - ts.x) / 2, a.y + (h - ts.y) / 2}, c, t);
@@ -4721,7 +4757,7 @@ struct App {
     void draw_busy(float W, float H) {
         float t = snap ? 1.0f : mini::min(1.0f, (float)(now - modal.open_t) / 0.14f);
         float e = 1 - (1 - t) * (1 - t);
-        d.rect({0, 0}, {W, H}, alpha(IM_COL32(6, 9, 10, 255), 0.72f * e));
+        if (!inst.on) d.rect({0, 0}, {W, H}, alpha(IM_COL32(3, 11, 15, 255), 0.76f * e));   // [UIT 0597] the installer: the map shows
         bool list = plan_shown();   // [UIT 0418] the step list on the left
         float pad = d.px(34), lw = list ? d.px(250) : 0, gap = list ? d.px(28) : 0;
         float w = mini::min(W - d.px(40), d.px(list ? 900 : 600)), fw = w - pad * 2, iw = fw - lw - gap;
@@ -4852,7 +4888,7 @@ struct App {
                 if (bx > fx0 && bx + bw > fx0 + fw) bx = fx0, y += bh + d.px(10);
                 ImVec2 ba = {bx, y}, bb = {bx + bw, y + bh};
                 bool foc = dev == Device::Gamepad && busy.focus == k, hov = hovered(ba, bb);
-                d.rect(ba, bb, foc ? pal::teal : hov ? pal::focus : pal::raised, d.px(8));
+                d.rect(ba, bb, foc ? pal::ring : hov ? pal::focus : pal::raised, d.px(8));
                 if (hov && !foc) d.outline(ba, bb, alpha(pal::teal, 0.6f), d.px(8));
                 d.text(d.semi, d.fs(14), {bx + (bw - ts.x) / 2, y + (bh - ts.y) / 2}, foc ? pal::ink : pal::body, btns[k].label);
                 hit(ba, bb, -1, [this, k] { auto bs = busy_buttons(); if (k < (int)bs.size()) { busy.focus = k; bs[k].fn(); } });
@@ -4892,7 +4928,7 @@ struct App {
         if (modal.busy && modal.kind == Modal::Message) { draw_busy(W, H); return; }   // [UIT 0431]
         float t = snap ? 1.0f : mini::min(1.0f, (float)(now - modal.open_t) / 0.14f);
         float e = 1 - (1 - t) * (1 - t);
-        d.rect({0, 0}, {W, H}, alpha(IM_COL32(6, 9, 10, 255), 0.72f * e));
+        d.rect({0, 0}, {W, H}, alpha(IM_COL32(3, 11, 15, 255), 0.76f * e));
         bool edit_m = modal.kind == Modal::Edit;
         bool osk = edit_m && dev == Device::Gamepad;
         float w = d.px(edit_m ? 720 : 620), pad = d.px(36), iw = w - pad * 2;
@@ -5016,14 +5052,14 @@ struct App {
                 ImVec2 a = {x, y}, b = {x + iw, y + pick_h};
                 bool foc = modal.focus == id;
                 d.rect(a, b, foc ? alpha(pal::teal, 0.10f) : pal::bg, d.px(10));
-                d.outline(a, b, foc ? pal::teal : pal::line, d.px(10), foc ? d.px(2) : d.px(1));
+                d.outline(a, b, foc ? pal::ring : pal::line, d.px(10), foc ? d.px(2) : d.px(1));
                 float tw = iw - d.px(36);
                 if (!pk.tag.empty()) {
                     ImVec2 ts = d.measure(d.semi, d.fs(13.5f), pk.tag);
                     d.text(d.semi, d.fs(13.5f), {b.x - d.px(18) - ts.x, a.y + d.px(14)}, pal::teal, pk.tag);
                     tw -= ts.x + d.px(16);
                 }
-                d.text_fit(d.semi, d.fs(18), {a.x + d.px(18), a.y + d.px(11)}, foc ? pal::text : pal::body, pk.title, tw);
+                d.text_fit(d.semi, d.fs(18), {a.x + d.px(18), pk.text.empty() ? a.y + (pick_h - d.measure(d.semi, d.fs(18), "Ag").y) / 2 : a.y + d.px(11)}, foc ? pal::text : pal::body, pk.title, tw);
                 d.text_fit(d.reg, d.fs(14.5f), {a.x + d.px(18), a.y + d.px(39)}, pal::dim, pk.text, iw - d.px(36));
                 hit(a, b, -1, [this, id] { modal_press(id); });
                 y += pick_h + pick_g;
@@ -5037,7 +5073,7 @@ struct App {
                 bool game = k == 1, foc = modal.focus == id;
                 ImVec2 a = {x + k * (pw + gap), y}, b = {a.x + pw, y + pic_h};
                 d.rect(a, b, foc ? alpha(pal::teal, 0.10f) : pal::bg, d.px(10));
-                d.outline(a, b, foc ? pal::teal : pal::line, d.px(10), foc ? d.px(2) : d.px(1));
+                d.outline(a, b, foc ? pal::ring : pal::line, d.px(10), foc ? d.px(2) : d.px(1));
                 d.text(d.semi, d.fs(17), {a.x + d.px(18), a.y + d.px(14)}, foc ? pal::text : pal::body, game ? "Follow the game" : "Standard");
                 float cx = a.x + d.px(70), cy = a.y + d.px(102), o = d.px(25), rr = d.px(12);
                 int okp = game ? 1 : 0, backp = game ? 0 : 1;
@@ -5139,6 +5175,7 @@ struct App {
         if (cols != sv.cols) { sv.cols = cols; if (sv_rows_tab()) sv_refresh(); }
         x_poll();   // [UIT 0587]
         d.rect({0, 0}, {W, H}, pal::bg);
+        cover(tab == TAB_PLAY ? map_night : map_page, {0, 0}, {W, H});   // [UIT 0597]
         if (tab == TAB_PLAY) play_tab(W, H);
         else if (tab == TAB_ABOUT) about_tab(W, H);
         else settings_tab(W, H);
@@ -5885,6 +5922,7 @@ static int app_main(int argc, char **argv) {
         app.logo = SDL_CreateTextureFromSurface(app.ren, icon);
         SDL_DestroySurface(icon);
     }
+    app.load_look(setup);   // [UIT 0597]
     SDL_SetRenderVSync(app.ren, 1);
     SDL_SetWindowPosition(app.win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
@@ -6029,7 +6067,7 @@ static int app_main(int argc, char **argv) {
         ImGui::NewFrame();
         app.frame();
         ImGui::Render();
-        SDL_SetRenderDrawColor(app.ren, 14, 19, 21, 255);
+        SDL_SetRenderDrawColor(app.ren, 6, 20, 27, 255);
         SDL_RenderClear(app.ren);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), app.ren);
         if (!app.shot_path.empty()) { save_shot(app.ren, app.shot_path); app.shot_path.clear(); }
@@ -6043,6 +6081,7 @@ static int app_main(int argc, char **argv) {
     ImGui_ImplSDL3_Shutdown();
     app.pics.stop(), app.armor.stop(), app.texts.stop();   // [UIT 0581]
     if (app.logo) SDL_DestroyTexture(app.logo);
+    app.drop_look();
     ImGui::DestroyContext();
     for (auto *p : pads) SDL_CloseGamepad(p);
     SDL_DestroyRenderer(app.ren);

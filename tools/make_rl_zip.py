@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import re
 import sys
 import zipfile
 
@@ -44,7 +45,7 @@ def make(src_zip, launcher, out_dir):
         names = [i for i in zin.infolist() if i.filename.startswith(TOP) and i.filename != TOP]
         if TOP + MANIFEST not in zin.namelist():
             sys.exit(f'make_rl_zip: {MANIFEST} is not in the source package: commit it first')
-        out = out_dir / f'UltraInstinctTears-v{version}-Windows-x64.zip'
+        out = out_dir / f'UltraInstinctTears-v{re.sub("-g[0-9a-f]+$", "", version)}-Windows-x64.zip'   # [UIT 0597] 1.3.4-1-g1234567 is 1.3.4-1
         out_dir.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(out.name + '.tmp')
         with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:

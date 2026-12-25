@@ -55,7 +55,7 @@ The goal was never just to get the game running on Windows. I wanted to make it 
 
 Everything is free. There are no paid features or unlocks.
 
-![The launcher's Graphics tab](docs/images/launcher.png)
+![The launcher](docs/images/launcher.png)
 
 ## What's in it
 
@@ -108,9 +108,11 @@ You can change settings in the launcher or edit `ultrainstincttears.cfg` directl
 
 You don't have to quit the game every time you want to change something.
 
-Press **F1**, or hold **L3 + R3** for a second on your controller, to open the overlay. You can change settings that apply live, rebind keyboard and controller inputs, scan amiibo, toggle cheats, and use the overlay's quit or restart options.
+![The in-game overlay](docs/images/overlay.png)
 
-The overlay is designed to work with a controller, too. You can change its activation button and choose a different menu confirm button. See [docs/overlay.md](docs/overlay.md) for the full details.
+Press **F1**, or hold **L3 + R3** for a second on your controller, to open the overlay. It sits at the left of the screen, so you see the game change as you change it. You can change settings that apply live, rebind keyboard and controller inputs, scan amiibo, toggle cheats, and use the overlay's quit or restart options.
+
+It shows your controller's buttons, or keys when you use the keyboard. X (or Delete) puts a setting back to its default. You can change its activation button and choose a different menu confirm button. See [docs/overlay.md](docs/overlay.md) for the full details.
 
 ### Controller and keyboard customization
 
@@ -322,7 +324,8 @@ back after the update has finished, and takes longer. Your saves, settings and b
 
 ## Settings worth knowing
 
-The launcher's tabs are Play, Graphics, Performance, Game, Mods, Advanced and About. Folded groups hold the more
+The launcher's tabs are Play, Settings, Mods, Saves, Extra and About. Settings has four pages: Graphics, Performance,
+Game and Advanced. LB / RB (or Q / E) go through all of them. Folded groups hold the more
 technical switches, so the defaults stay readable. Every setting has a short explanation with it. Settings are
 saved to `ultrainstincttears.cfg` in the game folder, if you'd rather edit them by hand. To find something fast, press Ctrl+F or `/` on a keyboard, or
 View on a controller (that one brings up an on-screen keyboard), and start typing.

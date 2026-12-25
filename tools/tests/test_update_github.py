@@ -16,6 +16,7 @@ def check(c, what):
 # ---- version compare and asset selection (no network)
 K = U.version_key
 check(K('1.0.0') > K('1.0.0-rc1') and K('1.0.0') > K('1.0.0-fps') and K('1.0.0') > K('1.0.0-dev'), 'version: a release is newer than its pre-releases')
+check(K('1.3.4') < K('1.3.4-1') == K('1.3.4-1-g0f935f9') < K('1.3.4-1-g0f935f9-2-gabc1234') < K('1.3.4-2') < K('1.3.5') and K('1.3.4-rc1') < K('1.3.4'), 'version: 1.3.4-1 is after 1.3.4')
 check(K('1.0.0-3-gabc1234') > K('1.0.0') and K('1.0.0-3-gabc1234-dirty') < K('1.0.1') and K('1.0.0-dirty') == K('1.0.0'), 'version: git describe after a tag; -dirty ignored')
 check(K('1.10.0') > K('1.9.9') and K('2.0.0') > K('1.99.99') and K('v1.2.3') == K('1.2.3'), 'version: numeric, not text, order; v prefix')
 check(K('1.0.0-rc2') > K('1.0.0-rc1') and K('1.0.0-rc.10') > K('1.0.0-rc.2'), 'version: pre-release order')

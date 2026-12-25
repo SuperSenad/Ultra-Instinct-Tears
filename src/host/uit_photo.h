@@ -1,6 +1,6 @@
 // [UIT 0585] Photo mode: the world stands still, the camera flies free, the HUD is gone, and any picture can be saved.
 // Opened with a key (Game > Photo mode > Photo mode key, TOTK_PHOTO_KEY, F2), a controller combo (TOTK_PHOTO_PAD, none by
-// default) or the in-game overlay (Overlay & tools > Photo mode).
+// default) or the in-game overlay (Overlay > Photo mode).
 #pragma once
 #include <stdint.h>
 #include "uit_photo_math.h"
