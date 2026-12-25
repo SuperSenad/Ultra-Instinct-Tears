@@ -51,6 +51,10 @@
         mini::string want_key;              // the row to focus after the next rebuild
         mini::string note;
         int note_kind = 0;                  // 0 none, 1 plain, 2 warning
+        bool dock = false;                  // [UIT 0598] Armor: the panel under Link has the focus
+        int dk = 0;                         // what of it: a dye, or DK_Set, DK_More, DK_Save
+        int show = 0;                       // the piece on Link
+        bool force = false;                 // scripts: this page without a model
     } sv;
     mini::vector<SvRow> svrows, svcells;
     GamePics pics;
@@ -97,9 +101,9 @@
         case SP_Main: return sv_slot() && !sv_slot()->when.empty() ? "Saved " + sv_slot()->when : mini::string();
         case SP_Cat: {
             const save::Pouch &p = sv.pouch[sv.cat];
-            return mini::string(save::cat_title(sv.cat)) + (p.cap ? ": " + num(p.items.size()) + " of " + num(p.cap) + " slots" : mini::string());
+            return p.cap ? num(p.items.size()) + " of " + num(p.cap) + " slots" : mini::string();
         }
-        case SP_Item: return mini::string(save::cat_title(sv.cat)) + "  >  " + sv_entry_title();
+        case SP_Item: return sv_entry_title();
         case SP_Pick: return sv.pick == 2 ? "Fuse with" : sv.pick == 3 ? "Ingredient" : sv.pick == 1 ? "Add item" : "Swap item";
         case SP_Backups: return "Backups";
         }
@@ -109,15 +113,6 @@
         if (sv.entry < 0 || sv.entry >= (int)sv.pouch[sv.cat].items.size()) return "";
         return save::item_label(sv.pouch[sv.cat].items[sv.entry], sv.cat);
     }
-    mini::string sv_crumb() const {
-        mini::string c = "Saves";
-        if (sv.page == SP_Slots) return c;
-        c += "  \xC2\xB7  " + sv_slot_name();
-        if (sv.page == SP_Cat || sv.page == SP_Item || sv.page == SP_Pick) c += "  \xC2\xB7  " + mini::string(save::cat_title(sv.cat));
-        if (sv.page == SP_Backups) c += "  \xC2\xB7  Backups";
-        return c;
-    }
-
     // ---- rows
     bool sv_match(const mini::string &text) const {
         if (swords.empty()) return true;
@@ -239,11 +234,12 @@
     }
     void sv_dye_set() {   // the dye of the swatch with the focus, else the one this piece has, on the whole set
         save::Entry *e = sv_ent();
-        if (sv.page != SP_Item || sv.cat != save::C_ARMOR || !e || !save::armor_dyeable(e->v[0].s.c_str())) return;
+        if (!((sv.page == SP_Item && !sv_stage()) || sv_docked()) || sv.cat != save::C_ARMOR || !e || !save::armor_dyeable(e->v[0].s.c_str())) return;
         mini::string id = e->v[0].s;
         save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
         const char *dye = sv_dye_of(*e);
-        const SvRow *f = items.empty() || items[focus[tab]].kind != Item::Sv ? nullptr : sv_row(items[focus[tab]].idx);
+        if (sv.page == SP_Cat && sv.dk < ol.n) dye = ol.o[sv.dk].value;   // [UIT 0598]
+        const SvRow *f = sv.page == SP_Cat || items.empty() || items[focus[tab]].kind != Item::Sv ? nullptr : sv_row(items[focus[tab]].idx);
         if (f && f->swatch >= 0 && f->swatch < ol.n) dye = ol.o[f->swatch].value;
         const char *label = dye;
         for (int i = 0; i < ol.n; i++) if (!strcmp(ol.o[i].value, dye)) label = ol.o[i].label;
@@ -371,11 +367,187 @@
         else d.rect({o.x - r * 0.8f, o.y - r * 0.8f}, {o.x + r * 0.8f, o.y + r * 0.8f}, c, d.px(1));
         if (live) hit(a, b, -1, mini::move(fn));
     }
+    // ---- [UIT 0598] Armor: Link on the open page, and below him the dyes of the piece he has on
+    enum { DK_Set = 100, DK_More, DK_Save, DK_Side = 110, DK_Anim = 120 };   // DK_Side: Outfit / Piece, then the views; DK_Anim: back, play, on
+    mini::vector<int> svworn;               // the pieces of the list on him
+    bool sv_stage() {
+        if (tab != TAB_SAVES || sv.slot < 0 || sv.cat != save::C_ARMOR || !sv.pouch_ok[save::C_ARMOR]) return false;
+        if (!(sv.page == SP_Cat || sv.page == SP_Item || (sv.page == SP_Pick && sv.pick < 2))) return false;
+        ArmorView::State s = armor.state();
+        return sv.force || (s != ArmorView::Off && s != ArmorView::Missing);
+    }
+    bool sv_docked() { return sv.dock && sv.page == SP_Cat && sv_ent() && sv_stage(); }
+    bool sv_can_dye() { save::Entry *e = sv_ent(); return e && save::armor_dyeable(e->v[0].s.c_str()); }
+    void sv_dock_on(int i) {
+        sv.entry = sv.show = i, sv.dock = true;
+        sv.dk = sv_can_dye() ? sv_dye_index(sv_dye_of(*sv_ent())) : (int)DK_More;
+    }
+    void sv_dock_press(int k) {
+        if (!sv_ent()) return;
+        save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
+        if (k >= 0 && k < ol.n) { if (sv_can_dye()) sv_set_enum("dyeColor", ol.o[k].value); }
+        else if (k == DK_Set) { if (sv_can_dye()) sv_dye_set(); }
+        else if (k == DK_More) sv_page(SP_Item, "id");
+        else if (k == DK_Save) sv_save_now();
+        else if (k == DK_Side) sv_link_toggle();
+        else if (k > DK_Side && k < DK_Anim) sv_view(k - DK_Side - 1);
+        else if (k == DK_Anim + 1) anim_play();
+        else if (k >= DK_Anim) anim_pick(sv.anim + (k == DK_Anim ? -1 : 1));
+    }
+    bool sv_dock_key(const Action &a) {
+        int n = save::options(save::C_ARMOR, "dyeColor").n;
+        bool dye = sv_can_dye(), wrap = a.repeat == 0;
+        int &k = sv.dk;
+        int views;
+        sv_views(&views);
+        const bool side = k >= DK_Side && k < DK_Anim, moves = anim_count() > 0;
+        const int last = DK_Side + views, home = dye ? sv_dye_index(sv_dye_of(*sv_ent())) : (int)DK_More;
+        if (k >= DK_Anim && !moves) k = DK_Side;               // the piece alone: nothing to play
+        switch (a.a) {
+        case A_Left: case A_Right: {
+            int by = a.a == A_Left ? -1 : 1;
+            if (k < DK_Set) k = k + by < 0 ? (wrap ? n - 1 : 0) : k + by >= n ? (wrap ? 0 : n - 1) : k + by;
+            else if (k < DK_Side) k = mini::clamp(k + by, dye ? (int)DK_Set : (int)DK_More, (int)DK_Save);
+            else if (side) { if (by < 0 && moves) k = DK_Anim + 2; }
+            else k = k + by > DK_Anim + 2 ? (int)DK_Side : mini::max(k + by, (int)DK_Anim);
+            return true;
+        }
+        case A_Up:                                             // the buttons, the dyes, what is above them on that side
+            if (side) k = mini::max(k - 1, (int)DK_Side);
+            else if (k >= DK_Anim) return true;
+            else if (k >= DK_Set && dye) k = home;
+            else k = moves && (k < DK_Set ? k < n / 2 : k != DK_Save) ? DK_Anim + 1 : last;
+            return true;
+        case A_Down:
+            if (side && k < last) k++;
+            else if (k >= DK_Side) k = home;
+            else if (k < DK_Set) k = DK_Save;
+            return true;
+        case A_Accept: sv_dock_press(k); return true;
+        case A_Back: sv.dock = false; return true;
+        case A_Reset: if (dye) sv_dye_set(); return true;
+        case A_Grab: sv_link_toggle(); return true;
+        case A_PagePrev: case A_PageNext: case A_Play: return false;
+        default: sv.dock = false; return false;
+        }
+    }
+    void side_button(ImVec2 a, ImVec2 b, const char *t, bool on, bool live, bool foc, mini::function<void()> fn) {
+        bool hov = live && hovered(a, b);
+        d.rect(a, b, on ? pal::focus : alpha(pal::panel, hov ? 0.95f : 0.75f), d.px(6));
+        d.outline(a, b, on || hov ? pal::teal : pal::line, d.px(6), d.px(on ? 1.5f : 1));
+        if (foc) d.ring(a, b);
+        ImVec2 ts = d.measure(d.semi, d.fs(14.5f), t);
+        d.text(d.semi, d.fs(14.5f), {(a.x + b.x - ts.x) / 2, (a.y + b.y - ts.y) / 2}, on || hov ? pal::text : pal::dim, t);
+        if (live) hit(a, b, -1, mini::move(fn));
+    }
+    void sv_stage_draw(const SvRow *r, float x0, float y0, float x1, float y1) {
+        bool live = modal.kind == Modal::None, cat = sv.page == SP_Cat, pad_dev = dev == Device::Gamepad;
+        mini::vector<save::Entry> &all = sv.pouch[save::C_ARMOR].items;
+        save::OptList ol = save::options(save::C_ARMOR, "dyeColor");
+        mini::string id, title;
+        int own = 0, dye = 0;                                  // the dye it has, the dye it is shown in
+        const bool docked = sv_docked();
+        if (cat) {
+            if (!docked && r && r->key.rfind("entry:", 0) == 0) sv.show = atoi(r->key.c_str() + 6);
+            if (all.empty()) return;
+            sv.show = mini::clamp(docked ? sv.entry : sv.show, 0, (int)all.size() - 1);
+            id = all[sv.show].v[0].s, own = dye = sv_dye_index(sv_dye_of(all[sv.show])), title = save::item_label(all[sv.show], save::C_ARMOR);
+        } else if (sv.page == SP_Pick && r && r->key.rfind("pick:", 0) == 0) id = r->key.substr(5), title = r->name;
+        else if (save::Entry *e = sv_ent()) {
+            id = e->v[0].s, own = dye = sv_dye_index(sv_dye_of(*e)), title = sv_entry_title();
+            if (r && r->swatch >= 0) dye = r->swatch;
+        } else return;
+        const bool can = save::armor_dyeable(id.c_str());
+        // the panel's place, and the dye under the mouse or the focus
+        float pad = d.px(20), ph = d.px(cat ? 166 : 0), py = y1 - ph, sy = py + d.px(72), sw = (x1 - x0 - pad * 2) / mini::max(ol.n, 1), rr = mini::min(d.px(14), sw * 0.40f);
+        if (cat && can) {
+            if (docked && sv.dk < ol.n) dye = sv.dk;
+            if (live) for (int i = 0; i < ol.n; i++) if (hovered({x0 + pad + sw * i, sy - d.px(20)}, {x0 + pad + sw * (i + 1), sy + d.px(20)}) && !pad_dev) dye = i;
+        }
+        mini::vector<Wear3> w = sv_wear(id.c_str(), dye);
+        svworn.clear();
+        if (cat) {
+            svworn.push_back(sv.show);
+            for (size_t i = 1; i < w.size(); i++)
+                for (int k = 0; k < (int)all.size(); k++) if (all[k].v[0].s == w[i].id) { svworn.push_back(k); break; }
+        }
+        // Link
+        float my1 = py;
+        if (!sv_model(w, {x0, y0}, {x1, my1}, M_Armor, true)) {
+            float ps = mini::min((my1 - y0) * 0.8f, d.px(300));
+            sv_picture(sv_dyed(id.c_str(), dye < ol.n ? ol.o[dye].value : ""), title, {(x0 + x1 - ps) / 2, (y0 + my1 - ps) / 2}, ps);
+        }
+        // beside him: the outfit or the piece alone, and how close
+        float bw = d.px(84), bh = d.px(34), bx = x1 - bw, by = y0 + d.px(26);
+        if (cat) {   // the other pages: Link and the list, nothing twice
+        side_button({bx, by}, {bx + bw, by + bh}, sv.on_link ? "Outfit" : "Piece", false, live, docked && sv.dk == DK_Side, [this] { sv_link_toggle(); });
+        if (pad_dev) stick_glyph(bx - d.px(34), by + bh / 2, true);
+        by += bh + d.px(22);
+        int nv;
+        const ViewAt *vt = sv_views(&nv);
+        for (int i = 0; i < nv; i++, by += bh + d.px(8)) side_button({bx, by}, {bx + bw, by + bh}, vt[i].name, sv.preset == i, live, docked && sv.dk == DK_Side + 1 + i, [this, i] { sv_view(i); sv_refresh(); });
+        }
+        // on the left: what moves the camera, and above it the animations
+        const bool rise = svrise != l3held;
+        const char *words[3] = {pad_dev && rise ? "Height / zoom" : "Camera", !pad_dev ? "Zoom" : rise ? "Camera" : "Height / zoom", "Height"};
+        float hy = my1 - d.px(24), hf = d.fs(13.5f), th2 = d.measure(d.reg, hf, "Ag").y / 2;
+        for (int i = pad_dev ? 1 : 2; i >= 0; i--, hy -= d.px(30)) {
+            if (pad_dev) stick_glyph(x0, hy, i == 1, i == 1 ? "L" : "R"); else mouse_glyph(x0, hy, i);
+            d.text(d.reg, hf, {x0 + d.px(32), hy - th2}, pal::dim, words[i]);
+        }
+        if (anim_count() > 0 && cat) {
+            float q = d.px(32), ay = y0 + d.px(26);
+            bool on = snap ? sv.played > 0 : anim_on();
+            round_button({x0, ay}, {x0 + q, ay + q}, live, 2, [this] { anim_pick(sv.anim - 1); });
+            round_button({x0 + q + d.px(6), ay}, {x0 + q * 2 + d.px(6), ay + q}, live, on ? 5 : 4, [this] { anim_play(); });
+            round_button({x0 + q * 2 + d.px(12), ay}, {x0 + q * 3 + d.px(12), ay + q}, live, 0, [this] { anim_pick(sv.anim + 1); });
+            if (docked && sv.dk >= DK_Anim) { float fx = x0 + (q + d.px(6)) * (sv.dk - DK_Anim); d.ring({fx, ay}, {fx + q, ay + q}); }
+            d.text_fit(d.semi, d.fs(14.5f), {x0, ay + q + d.px(8)}, on ? pal::teal : pal::body, anim_label(sv.anim), d.px(150));
+        }
+        if (!cat) return;
+        // the panel
+        d.rect({x0, py}, {x1, y1}, alpha(pal::panel, 0.94f), d.px(8));
+        d.outline({x0, py}, {x1, y1}, pal::line, d.px(8), 1);
+        mini::string dl = !can ? mini::string("Can't be dyed") : dye < ol.n ? mini::string(ol.o[dye].label) : mini::string();
+        ImVec2 ds = d.measure(d.semi, d.fs(16), dl), ts = d.measure(d.semi, d.fs(20), "Ag");
+        float ty = py + d.px(17);
+        d.text_fit(d.semi, d.fs(20), {x0 + pad, ty}, pal::text, title, x1 - x0 - pad * 2 - ds.x - d.px(16));
+        d.text(d.semi, d.fs(16), {x1 - pad - ds.x, ty + (ts.y - ds.y) / 2}, can ? pal::gold : pal::dim, dl);
+        const int at = sv.show;
+        for (int i = 0; i < ol.n && can; i++) {
+            ImVec2 o = {x0 + pad + sw * (i + 0.5f), sy};
+            ImU32 col = sv_dye_color(ol.o[i].value);
+            bool f = docked && sv.dk == i, hov = live && !pad_dev && hovered({o.x - sw / 2, sy - d.px(20)}, {o.x + sw / 2, sy + d.px(20)});
+            if (col) d.dl->AddCircleFilled(o, rr, col, 40), d.dl->AddCircle(o, rr, alpha(pal::text, 0.35f), 40, d.px(1));
+            else d.dl->AddCircle(o, rr, pal::dim, 40, d.px(1.5f)), d.dl->AddLine({o.x - rr * 0.68f, o.y + rr * 0.68f}, {o.x + rr * 0.68f, o.y - rr * 0.68f}, pal::dim, d.px(1.5f));
+            if (i == own) d.dl->AddCircle(o, rr + d.px(3), pal::teal, 40, d.px(1.75f));
+            if (f || hov) d.dl->AddCircle(o, rr + d.px(3), pal::gold, 40, d.px(2.25f));
+            if (live) hit({o.x - sw / 2, sy - d.px(20)}, {o.x + sw / 2, sy + d.px(20)}, -1, [this, i, at] { sv_dock_on(at); sv.dk = i; sv_dock_press(i); });
+        }
+        float gap = d.px(10), bw3 = x1 - x0 - pad * 2 - gap * 2, by0 = y1 - d.px(58), by1 = y1 - d.px(16);
+        float ws[3] = {bw3 * 0.40f, bw3 * 0.20f, bw3 * 0.40f}, x = x0 + pad;
+        const char *names[3] = {"Dye whole set", "More", "Save changes"};
+        for (int i = 0; i < 3; x += ws[i++] + gap) {
+            ImVec2 a = {x, by0}, b = {x + ws[i], by1};
+            bool ok = i == 0 ? can : i == 2 ? sv.dirty : true, gold = i == 2 && ok, hov = live && ok && hovered(a, b), f = docked && sv.dk == DK_Set + i;
+            d.rect(a, b, gold ? (hov ? mix(pal::gold, pal::text, 0.2f) : pal::gold) : hov || f ? pal::focus : alpha(pal::bg, 0.5f), d.px(6));
+            if (!gold) d.outline(a, b, ok ? pal::teal : pal::line, d.px(6), d.px(1));
+            if (f) d.ring(a, b);
+            const bool key = i == 2 || (i == 0 && docked && can);
+            float gw = key ? glyph(i ? G_Play : G_Reset, 0, 0, false) + d.px(10) : 0;
+            ImVec2 ns = d.measure(d.semi, d.fs(15), names[i]);
+            float tx = mini::max(a.x + d.px(8), (a.x + b.x - ns.x - gw) / 2);
+            d.text_fit(d.semi, d.fs(15), {tx, (a.y + b.y - ns.y) / 2}, gold ? pal::ink : ok ? pal::text : pal::faint, names[i], b.x - tx - gw);
+            if (key) glyph(i ? G_Play : G_Reset, tx + ns.x + d.px(10), (a.y + b.y) / 2);
+            if (live) hit(a, b, -1, [this, i, at] { if (!sv_docked()) sv.entry = at; sv_dock_press(DK_Set + i); });
+        }
+    }
+
     // Draws the model in a box; false: there is none (then the picture is shown).
-    bool sv_model(const mini::vector<Wear3> &w, ImVec2 a, ImVec2 b, Shown what = M_Armor) {
+    bool sv_model(const mini::vector<Wear3> &w, ImVec2 a, ImVec2 b, Shown what = M_Armor, bool stage = false) {   // stage: [UIT 0598] on the page itself, with a ring on the floor
         if (what != svshown) svshown = what, sv.anim = 0, sv.anim_t = -1;
         bool bar = anim_count() > 0, still = what == M_Still || (what == M_Creature && !armor.moves());
-        float m = d.px(8), low = d.px(bar ? 60 : 18);
+        float m = stage ? 0 : d.px(8), low = d.px(stage ? 36 * mini::clamp(1 - (sv.view.zoom - 1) * 4, 0.0f, 1.0f) : bar ? 60 : 18);   // (close up he goes down to the panel)
         double played = snap ? sv.played : now - sv.anim_t;
         bool play = bar && (snap ? sv.played > 0 : anim_on());
         armor.want(w, sv.view, (int)(b.x - a.x - m * 2), (int)(b.y - a.y - m * 2 - low), now, still ? 0 : snap ? sv.clock : now,
@@ -384,10 +556,21 @@
         SDL_Texture *t = armor.frame(ren);
         if (s == ArmorView::Off || s == ArmorView::Missing) return false;
         sv3a = a, sv3b = b, sv3at = now;
-        d.rect(a, b, mix(pal::panel, pal::raised, 0.75f), d.px(10));
+        if (!stage) d.rect(a, b, mix(pal::panel, pal::raised, 0.75f), d.px(10));
+        else if (t && armor.floor) {
+            d.dl->PushClipRect(a, b, true);
+            ImVec2 q[ArmorView::RING];
+            for (int j = 0; j < 2; j++) {
+                for (int i = 0; i < ArmorView::RING; i++) q[i] = {mini::floor(a.x) + armor.ring[j][i][0], mini::floor(a.y) + armor.ring[j][i][1]};
+                if (!j) d.dl->AddConvexPolyFilled(q, ArmorView::RING, alpha(pal::teal, 0.10f));
+                d.dl->AddPolyline(q, ArmorView::RING, alpha(pal::teal, j ? 0.55f : 0.95f), ImDrawFlags_Closed, d.px(j ? 1.0f : 2.0f));
+            }
+            d.dl->PopClipRect();
+        }
         if (t) d.dl->AddImage((ImTextureID)(intptr_t)t, {mini::floor(a.x + m), mini::floor(a.y + m)}, {mini::floor(a.x + m) + armor.tw, mini::floor(a.y + m) + armor.th});
         bool live = modal.kind == Modal::None, pad_dev = dev == Device::Gamepad;
         if (live) hit(a, b, -1, [this] { svturn = true; });
+        if (stage) return true;
         if (what == M_Armor) {   // alone / on Link
             mini::string l = sv.on_link ? "Outfit" : "Piece";
             float fs = d.fs(13.5f), gw = pad_dev ? d.px(24) + d.px(6) : 0;
@@ -466,6 +649,7 @@
     bool sv_key(const Action &a) {
         if (tab == TAB_EXTRA) return x_key(a);
         if (!sv_is_open()) return false;
+        if (sv_docked() && sv_dock_key(a)) return true;   // [UIT 0598]
         switch (a.a) {
         case A_PagePrev: case A_PageNext:
             if (sv.page == SP_Pick) return false;   // a long list: page through it
@@ -581,7 +765,7 @@
 
     // ---- state changes
     void sv_page(SvPage p, const mini::string &want = "") {
-        sv.page = p;
+        sv.page = p, sv.dock = false;
         sv.want_key = want, sv.col = 0;
         if (p == SP_Slots) sv.scanned = false;
         query[tab].clear();
@@ -877,8 +1061,6 @@
         }
         if (sv.sec == 2 || searching()) {
         sv_heading("This save");
-        sv_action("save", "Save changes", sv.dirty ? "" : "No changes", "Backs up the current save first.",
-                  [this] { sv_save(); }, sv.dirty, true);
         sv_action("discard", "Discard changes", "", "Undo everything since the last save.", [this] { sv_discard(); }, sv.dirty);
         sv_action("backups", "Restore backup", "", "",
                   [this] { sv.backups = save::list_backups(*sv_slot(), sv_backup_dir()); if (sv.backups.empty()) flash("No backups yet"); else sv_page(SP_Backups); });
@@ -946,7 +1128,7 @@
                 if (c != save::C_BOW) r.pic2 = sv_pic(sv_vals(c, e, "fuseId").s.c_str());
             } else if (sv_qty(c) && (c != save::C_KEY || save::key_countable(e.v[0].s.c_str()))) r.value = "\xC3\x97" + num(sv_vals(c, e, "quantity").i);
             r.detail = "";
-            r.accept = [this, i] { sv.entry = i; sv_page(SP_Item, sv.cat == save::C_ARMOR ? "dye" : ""); };
+            r.accept = [this, i] { if (sv_stage()) { sv_dock_on(i); return; } sv.entry = i; sv_page(SP_Item, sv.cat == save::C_ARMOR ? "dye" : ""); };
             sv_cell(mini::move(r));
         }
         if (!p.full()) {
@@ -1030,7 +1212,8 @@
         save::Entry *e = sv_ent();
         if (!e) return;
         const char *id = e->v[0].s.c_str();
-        if (c == save::C_ARMOR) sv_build_dyes(id, *e);
+        const bool stage = sv_stage();   // [UIT 0598] the dyes, the animations and the views are beside the list of pieces already
+        if (c == save::C_ARMOR && !stage) sv_build_dyes(id, *e);
         sv_heading("Details");
         if (c != save::C_HORSE)
             sv_link("id", "Swap item", "", save::item_name(id), "", [this] { sv.pick = 0; sv_page(SP_Pick); }, true), sv_rowpic(sv_entry_pic(c, *e));
@@ -1057,7 +1240,7 @@
             const char *up = save::armor_upgrade(id);
             sv_action("upgrade", "Upgrade", up ? mini::string(save::item_name(up)) : mini::string("Max"),
                       "", [this, up] { if (up) { sv_change_id(up); } }, up != nullptr);
-            if (armor.state() != ArmorView::Off && armor.state() != ArmorView::Missing) {   // [UIT 0588] the viewer, for a controller
+            if (!stage && armor.state() != ArmorView::Off && armor.state() != ArmorView::Missing) {   // [UIT 0588] the viewer, for a controller
                 sv_heading("3D view");
                 mini::vector<mini::string> labels;
                 if (sv.on_link) {
@@ -1283,16 +1466,21 @@
         const SvRow *r = it && it->kind == Item::Sv ? sv_row(it->idx) : nullptr;
         if (tab == TAB_EXTRA) { x_hints(h, r); return; }
         bool open = sv_is_open();
+        if (sv_docked()) {   // [UIT 0598]
+            h.push_back({G_Change, "Choose", A_Right});
+            h.push_back({G_Accept, sv.dk < DK_Set ? "Dye" : "Select", A_Accept});
+            h.push_back({G_Back, "Back", A_Back});
+            return;
+        }
         if (r && r->on && (r->k == SvRow::Num || r->k == SvRow::Choice)) h.push_back({G_Change, "Change", A_Right});
         if (r && r->on && r->accept)
             h.push_back({G_Accept, r->swatch >= 0 ? "Dye" : r->play ? "Play" : r->k == SvRow::Num ? "Type" : r->k == SvRow::Choice ? "Next" : r->k == SvRow::Toggle ? "Toggle" : r->plus ? "Add"
-                                   : r->k == SvRow::Action ? "Select" : r->k == SvRow::Pick && sv.page == SP_Pick ? "Choose" : "Open", A_Accept});
-        if (sv.page == SP_Item && sv.cat == save::C_ARMOR && sv_ent() && save::armor_dyeable(sv_ent()->v[0].s.c_str())) h.push_back({G_Reset, "Dye whole set", A_Reset});
+                                   : r->k == SvRow::Action ? "Select" : r->k == SvRow::Pick && sv.page == SP_Pick ? "Choose" : r->k == SvRow::Pick && sv_stage() ? "Select" : "Open", A_Accept});
+        if (sv.page == SP_Item && !sv_stage() && sv.cat == save::C_ARMOR && sv_ent() && save::armor_dyeable(sv_ent()->v[0].s.c_str())) h.push_back({G_Reset, "Dye whole set", A_Reset});
         if (open && sv_can_add()) h.push_back({G_Grab, "Add item", A_Grab});
         h.push_back({G_Back, searching() ? "To search" : sv.page == SP_Main || sv.page == SP_Cat ? "Close save" : "Back", A_Back});
-        if (open) h.push_back({G_Page, sv.page == SP_Pick ? "Page" : "Section", A_PageNext});
-        h.push_back({G_Search, "Search", A_Search});
-        h.push_back({G_Play, open ? "Save changes" : "Play", A_Play});
+        if (open && sv.page == SP_Pick) h.push_back({G_Page, "Page", A_PageNext});   // [UIT 0598] what a button on the page shows is not said again here
+        if (!open) h.push_back({G_Play, "Play", A_Play});
     }
 
     // ---- drawing
@@ -1337,14 +1525,16 @@
     }
     void sv_draw_grid(const SvRow &row, int k, bool foc, bool live, float rx0, float rx1, float y0, float y1, float ly0, float ly1) {
         save::OptList dyes = save::options(save::C_ARMOR, "dyeColor");
+        const bool stage = sv.page == SP_Cat && sv_stage(), docked = sv_docked();   // [UIT 0598]
+        if (docked) foc = false;
         for (int c = 0; c < row.count; c++) {
             const SvRow &r = svcells[row.first + c];
             ImVec2 a, b;
             sv_cell_rect(row, c, rx0, rx1, y0, y1, &a, &b);
             bool f = foc && c == mini::clamp(sv.col, 0, row.count - 1);
             if (live) {
-                hit({a.x, mini::max(a.y, ly0)}, {b.x, mini::min(b.y, ly1)}, k, [this, k, c] { focus[tab] = k, sv.col = c; sv_accept(items[k].idx); });
-                hits.back().col = c;
+                hit({a.x, mini::max(a.y, ly0)}, {b.x, mini::min(b.y, ly1)}, docked ? -1 : k, [this, k, c] { focus[tab] = k, sv.col = c; sv_accept(items[k].idx); });
+                hits.back().col = docked ? -1 : c;
             }
             float cx = (a.x + b.x) / 2;
             ImVec2 fa = {frect.x, frect.y}, fb = {frect.x + frect.z, frect.y + frect.w};
@@ -1365,8 +1555,13 @@
                 d.text_fit(d.reg, fs, {cx - w / 2, b.y - d.px(6) - ts.y}, f || r.accent ? pal::text : pal::dim, r.name, w + 1);
                 continue;
             }
-            d.rect(a, b, pal::panel, d.px(9));
-            if (f) d.rect(fa, fb, pal::focus, d.px(9)), d.ring(fa, fb);
+            int en = stage && r.key.rfind("entry:", 0) == 0 ? atoi(r.key.c_str() + 6) : -1;   // [UIT 0598] what he has on
+            bool worn = false;
+            for (int x : svworn) worn |= x == en;
+            d.rect(a, b, worn ? pal::focus : pal::panel, d.px(9));
+            if (docked && en == sv.entry) d.ring(a, b);
+            else if (worn && !f) d.outline(a, b, pal::teal, d.px(9), d.px(1.25f));
+            else if (f) d.rect(fa, fb, pal::focus, d.px(9)), d.ring(fa, fb);
             else d.outline(a, b, r.accent && !r.plus ? alpha(pal::teal, 0.7f) : pal::line, d.px(9), d.px(1));
             float ps = d.px(92), px0 = cx - ps / 2, py0 = a.y + d.px(8);
             if (r.plus) {
@@ -1540,8 +1735,6 @@
 
     void sv_detail(const SvRow &r, float x, float y, float w, float y1) {
         if (tab == TAB_EXTRA) { x_detail(r, x, y, w, y1); return; }
-        d.text(d.semi, d.fs(14), {x, y}, pal::faint, sv_crumb());
-        y += d.px(28);
         if (sv.page == SP_Slots && r.key.rfind("slot:", 0) == 0) {   // [UIT 0586]
             int k = atoi(r.key.c_str() + 5);
             if (k >= 0 && k < (int)sv.slots.size()) sv_slot_detail(k, x, y, w);

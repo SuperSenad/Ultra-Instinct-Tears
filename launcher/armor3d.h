@@ -80,6 +80,8 @@ struct View3 { float yaw = 0.5f, pitch = 0.1f, zoom = 1; int threads = 4; float 
 // where it is seen from: turn (rows), the middle, the size, the distance, pixels at distance 1. False: nothing to see.
 struct Cam3 { float R[9], mid[3], rad, dist, fit; };
 bool camera3(const Model3 *const *m, int n, const View3 &v, int w, int h, Cam3 *c);
+// [UIT 0598] two circles on the floor around the models, as the camera sees them: 2 x k points (x, y) in pixels
+bool floor3(const Model3 *const *m, int n, const View3 &v, int w, int h, int k, float *xy);
 // The models together in one picture: w x h RGBA8, see-through where there is nothing. fine: four samples a pixel.
 void render3(const Model3 *const *m, int n, const View3 &v, int w, int h, bool fine, unsigned char *rgba);
 

@@ -965,6 +965,26 @@ bool camera3(const Model3 *const *m, int n, const View3 &vw, int w, int h, Cam3 
     return true;
 }
 
+bool floor3(const Model3 *const *m, int n, const View3 &vw, int w, int h, int k, float *xy) {
+    Cam3 c;
+    if (!camera3(m, n, vw, w, h, &c)) return false;
+    float lo = 0, hi = 0;
+    bool any = false;
+    for (int i = 0; i < n; i++) {
+        if (!m[i] || m[i]->mesh.empty()) continue;
+        lo = any ? mini::min(lo, m[i]->lo[1]) : m[i]->lo[1], hi = any ? mini::max(hi, m[i]->hi[1]) : m[i]->hi[1], any = true;
+    }
+    float r = (hi - lo) * 0.33f;
+    for (int j = 0; j < 2; j++, r *= 0.76f)
+        for (int i = 0; i < k; i++) {
+            float a = 6.2831853f * i / k, p[3] = {r * cosf(a), lo - c.mid[1], r * sinf(a)};
+            float x = c.R[0] * p[0] + c.R[1] * p[1] + c.R[2] * p[2], y = c.R[3] * p[0] + c.R[4] * p[1] + c.R[5] * p[2];
+            float iz = 1 / mini::max(c.dist - (c.R[6] * p[0] + c.R[7] * p[1] + c.R[8] * p[2]), c.rad * 0.05f);
+            *xy++ = w * 0.5f + x * c.fit * iz, *xy++ = h * 0.5f - y * c.fit * iz;
+        }
+    return true;
+}
+
 void render3(const Model3 *const *m, int n, const View3 &vw, int W, int H, bool fine, unsigned char *rgba) {
     memset(rgba, 0, (size_t)W * H * 4);
     tables();

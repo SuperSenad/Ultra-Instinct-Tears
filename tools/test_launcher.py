@@ -24,19 +24,29 @@ TOTK_FPS=60
 CASES = [
     ("recommended+apply", True, USER_CFG, "tab:0;up:2;accept;accept;check:TOTK_VK_ROBUST=-;check:TOTK_VK_CHECKPOINTS=-;"
      "check:TOTK_SHADER_PREWARM=-;check:TOTK_FULLSCREEN=1;check:TOTK_FPS=60", ["# shaders", "# DLSS at 2160p"]),
-    # [UIT 0597] every page by the controller alone: LB / RB step through them in the order shown, the settings pages together
-    ("controller all tabs", True, USER_CFG, "tab:0;padbtn:rb;checktab:1;padbtn:rb;checktab:2;padbtn:rb;checktab:3;padbtn:rb;checktab:6;padbtn:rb;checktab:4;"
+    # [UIT 0598] every page by the controller alone: LB / RB step through the top bar only; Q / E on the keyboard through every page
+    ("controller all tabs", True, USER_CFG, "tab:0;padbtn:rb;checktab:1;padbtn:rb;checktab:4;"
      "padbtn:rb;checktab:5;padbtn:rb;checktab:7;padbtn:rb;checktab:8;padbtn:rb;checktab:0;padbtn:lb;checktab:8;padbtn:b;checktab:0;"
      "key:1;checktab:0;key:5;checktab:6;key:6;checktab:4;key:9;checktab:8;key:q;checktab:7;key:e;checktab:8", None),
-    # the Play page: the buttons, the quick settings (changed with left / right, toggled with A, X the default), and back with B
+    # the Play page: the buttons, the quick settings (A picks one, left / right changes it, X the default), and back with B
     ("controller play page", True, USER_CFG, "tab:0;padbtn:down;checkfocus:button:1;padbtn:right;checkfocus:button:4;padbtn:right;checkfocus:button:7;padbtn:right;"
-     "checkfocus:TOTK_UPSCALER;padbtn:b;checkfocus:button:0;nodialog;padbtn:right;checkfocus:TOTK_UPSCALER;padbtn:left;padbtn:left;padbtn:left;padbtn:left;"
-     "check:TOTK_UPSCALER=-;padbtn:down;checkfocus:TOTK_FULLSCREEN;padbtn:a;padbtn:down;checkfocus:TOTK_FPS;padbtn:x;check:TOTK_FPS=-;padbtn:right;check:TOTK_FPS=60;"
-     "padbtn:down;checkfocus:button:21;padbtn:down;checkfocus:button:2;padbtn:a;padbtn:b;nodialog;padbtn:down;checkfocus:button:3;padbtn:a;padbtn:b;nodialog;"
+     "checkfocus:TOTK_UPSCALER;padbtn:b;checkfocus:button:0;nodialog;padbtn:right;checkfocus:TOTK_UPSCALER;padbtn:a;checkpick:TOTK_UPSCALER;padbtn:left;padbtn:left;padbtn:left;padbtn:left;"
+     "check:TOTK_UPSCALER=-;padbtn:down;checkfocus:TOTK_UPSCALER;padbtn:b;checkpick:-;checkfocus:TOTK_UPSCALER;padbtn:down;checkfocus:TOTK_FULLSCREEN;padbtn:a;checkpick:-;padbtn:down;"
+     "checkfocus:TOTK_FPS;padbtn:x;check:TOTK_FPS=-;padbtn:right;check:TOTK_FPS=-;padbtn:a;padbtn:right;check:TOTK_FPS=60;padbtn:a;padbtn:left;checkfocus:button:0;padbtn:right;padbtn:down;"
+     "padbtn:down;padbtn:down;checkfocus:button:21;padbtn:down;checkfocus:button:2;padbtn:a;padbtn:b;nodialog;padbtn:down;checkfocus:button:3;padbtn:a;padbtn:b;nodialog;"
      "padbtn:left;checkfocus:button:0;padbtn:up;checkfocus:button:3;padbtn:up;padbtn:up;checkfocus:button:21;padbtn:a;checktab:4;padbtn:b;checktab:0;"
      "checkfocus:button:21;padbtn:b;checkfocus:button:0;padbtn:b;title:Quit the launcher?;padbtn:b;nodialog", None),
-    ("controller settings pages", True, USER_CFG, "tab:1;padbtn:down;padbtn:up;padbtn:up;checkfocus:search;padbtn:b;padbtn:view;checkfocus:osk;"
-     "padbtn:b;padbtn:b;tab:6;padbtn:rb;checktab:4;padbtn:lb;padbtn:lb;checktab:3;padbtn:b;checktab:0", None),
+    # Settings: the column on the left and the list, left / right between them, up / down through the parts of all four pages
+    ("controller settings columns", True, USER_CFG, "tab:0;padbtn:rb;checkfocus:rail:Graphics/Display;padbtn:down;checkfocus:rail:Graphics/Upscaling;padbtn:right;checkfocus:TOTK_UPSCALER;"
+     "padbtn:left;checkfocus:rail:Graphics/Upscaling;padbtn:a;checkfocus:TOTK_UPSCALER;padbtn:b;checkfocus:rail:Graphics/Upscaling;padbtn:up;padbtn:up;checkfocus:rail:Advanced/Developer tools;checktab:6;"
+     "padbtn:down;checktab:1;checkfocus:rail:Graphics/Display;page;checkfocus:rail:Performance/Frame rate;checktab:2;padbtn:up;checkfocus:rail:Graphics/HDR;padbtn:b;checktab:0;"
+     "padbtn:rb;checkfocus:rail:Graphics/HDR;padbtn:rb;checktab:4;padbtn:lb;checktab:1;padbtn:lb;checktab:0", None),
+    ("controller settings change", True, USER_CFG, "tab:0;padbtn:rb;padbtn:right;checkfocus:TOTK_FULLSCREEN;padbtn:down;checkfocus:TOTK_WINDOW_SIZE;padbtn:right;check:TOTK_WINDOW_SIZE=-;"
+     "checkfocus:rail:Graphics/Display;padbtn:left;checkfocus:TOTK_WINDOW_SIZE;padbtn:a;checkpick:TOTK_WINDOW_SIZE;padbtn:right;padbtn:down;checkfocus:TOTK_WINDOW_SIZE;padbtn:a;checkpick:-;"
+     "check:TOTK_WINDOW_SIZE=1600x900;padbtn:a;padbtn:x;check:TOTK_WINDOW_SIZE=-;checkpick:TOTK_WINDOW_SIZE;padbtn:rb;checktab:4;padbtn:lb;padbtn:right;checkpick:-;"
+     "kbm;right;check:TOTK_WINDOW_SIZE=1600x900;left;check:TOTK_WINDOW_SIZE=-;checkfocus:TOTK_WINDOW_SIZE", None),
+    ("controller settings search", True, USER_CFG, "tab:1;pad;padbtn:up;checkfocus:search;padbtn:left;checkfocus:rail:Graphics/Display;padbtn:view;checkfocus:osk;"
+     "padbtn:b;padbtn:b;tab:6;padbtn:rb;checktab:4;padbtn:lb;padbtn:lb;checktab:0", None),
     ("recommended+apply, no DLLs", False, USER_CFG, "press:recommend;ok;check:TOTK_VK_ROBUST=-;check:TOTK_FPS=60", ["# shaders"]),
     ("recommended+cancel", True, USER_CFG, "press:recommend;cancel;check:TOTK_VK_ROBUST=1;check:TOTK_SHADER_PREWARM=all", None),
     ("recommended twice", True, USER_CFG, "press:recommend;ok;press:recommend;press:recommend;each;press:recommend;ok", ["# shaders"]),
@@ -282,8 +292,8 @@ CASES = [
     ("search pad", True, USER_CFG,
      "tab:2;pad;padbtn:view;checkfocus:osk;padbtn:down;padbtn:right;padbtn:right;padbtn:right;padbtn:a;padbtn:up;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:a;padbtn:down;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:a;"
      "checkquery:fps;padbtn:x;checkquery:fp;padbtn:a;checkquery:fps;padbtn:lb;checktab:2;padbtn:start;checkfocus:TOTK_FPS;"
-     "padbtn:right;check:TOTK_FPS=90;padbtn:b;checkfocus:search;padbtn:a;checkfocus:osk;padbtn:b;checkfocus:search;"
-     "padbtn:b;checkquery:-;padbtn:b;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:3", None),
+     "padbtn:a;padbtn:right;check:TOTK_FPS=90;padbtn:a;padbtn:b;checkfocus:search;padbtn:a;checkfocus:osk;padbtn:b;checkfocus:search;"
+     "padbtn:b;checkquery:-;padbtn:b;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:4", None),
     ("search other tabs", True, USER_CFG,
      "tab:1;search:clock;checkrows:-;checkfocus:button:Show 3 matches in Performance;accept;checktab:2;checkquery:clock;"
      "checkfocus:TOTK_REALTIME;tab:1;checkquery:clock", None),
@@ -324,7 +334,7 @@ CASES = [
     ("bench two", True, USER_CFG, "tab:8;press:bench;title:Your last two benchmarks;bodyhas:8.2% faster;rowhas:Average=(+8.2%);rowhas:Skip the Windows desktop (NVIDIA)=Default;"
      "alt;title:Share how it runs on your PC?;bodyhas:nothing is sent until you submit it;rowhas:Average=121.8;ok;nodialog", None),
     ("confirm setting", True, USER_CFG + "TOTK_UI_CONFIRM=game\n",
-     "firstrun;nodialog;pad;padtype:xbox;checkbuttons:B/A;jump:TOTK_UI_CONFIRM;left;check:TOTK_UI_CONFIRM=standard;checkbuttons:A/B;"
+     "firstrun;nodialog;pad;padtype:xbox;checkbuttons:B/A;jump:TOTK_UI_CONFIRM;accept;left;check:TOTK_UI_CONFIRM=standard;checkbuttons:A/B;"
      "padtype:nintendo;checkbuttons:B/A", None),
     # the search and its on-screen keyboard with the game's layout: east types / opens, south goes back
     # [UIT 0451] the mouse camera: its rows, a live setting stepped (the float's text); [UIT 0454] the bow's style, a choice
@@ -337,8 +347,8 @@ CASES = [
     ("search pad game layout", True, USER_CFG + "TOTK_UI_CONFIRM=game\n",
      "tab:2;pad;padbtn:view;checkfocus:osk;padbtn:down;padbtn:right;padbtn:right;padbtn:right;padbtn:b;padbtn:up;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:right;padbtn:b;padbtn:down;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:left;padbtn:b;"
      "checkquery:fps;padbtn:x;checkquery:fp;padbtn:b;checkquery:fps;padbtn:lb;checktab:2;padbtn:start;checkfocus:TOTK_FPS;"
-     "padbtn:right;check:TOTK_FPS=90;padbtn:a;checkfocus:search;padbtn:b;checkfocus:osk;padbtn:a;checkfocus:search;"
-     "padbtn:a;checkquery:-;padbtn:a;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:3", None),
+     "padbtn:b;padbtn:right;check:TOTK_FPS=90;padbtn:b;padbtn:a;checkfocus:search;padbtn:b;checkfocus:osk;padbtn:a;checkfocus:search;"
+     "padbtn:a;checkquery:-;padbtn:a;checkfocus:TOTK_FPS;padbtn:up;padbtn:up;padbtn:rb;checktab:4", None),
     # [UIT 0304] when a change takes effect: restart / live / setup / launcher, and the note for a change made while the game
     # runs (gamerunning:1 makes the launcher behave as while the game runs; nothing is started)
     ("applies tags", True, USER_CFG, "checkapplies:TOTK_FPS=live;checkapplies:TOTK_BG_FPS=live;checkapplies:TOTK_FSR=live;"
@@ -351,7 +361,7 @@ CASES = [
     # (tools/tests/test_saveedit.cpp --sample); they are skipped when it is not built (UIT_SAVE_SAMPLE_TOOL, default /tmp/test_saveedit).
     ("saves empty", True, USER_CFG, "tab:5;checksave:slots=0;checksave:page=0;search:zzz;checkcount:0;tab:0", None),
     ("saves open edit save", True, USER_CFG, "tab:5;checksave:slots=3;savefocus:slot:0;accept;checksave:page=1;checksave:rupees=1234;savefocus:rupees;right;right;"
-     "checksave:rupees=1236;checksave:dirty=1;page:12;checksave:section=12;savefocus:save;accept;checkflash:Saved;checksave:dirty=0;back;checksave:page=0;tab:0", None),
+     "checksave:rupees=1236;checksave:dirty=1;page:12;checksave:section=12;padbtn:start;checkflash:Saved;checksave:dirty=0;back;checksave:page=0;tab:0", None),
     ("saves open leave", True, USER_CFG, "tab:5;savefocus:slot:1;accept;savefocus:rupees;right;checksave:dirty=1;back;title:Leave without saving?;cancel;checksave:page=1;"
      "back;ok;checksave:page=0;tab:0", None),
     ("saves open running", True, USER_CFG, "gamerunning:1;tab:5;savefocus:slot:0;accept;title:Close the game first;ok;checksave:page=0;gamerunning:0;tab:0", None),
@@ -366,6 +376,20 @@ CASES = [
     ("saves open dye", True, USER_CFG, "pad;tab:5;savefocus:slot:1;accept;page:5;checksave:section=5;checkdyed:Blue=0;savefocus:entry:0;accept;checksave:page=3;savefocus:dye:1;accept;checksave:dirty=1;"
      "checkdyed:Blue=1;savefocus:dye:2;padbtn:x;checkflash:pieces dyed: Red;checkdyed:Blue=0;checkdyed:Red=6;padbtn:start;checkflash:Saved;checksave:dirty=0;back;back;checksave:page=0;"
      "savefocus:slot:1;accept;page:5;checkdyed:Red=6;back;tab:0", None),
+    # [UIT 0598] Armor with Link beside it: A on a piece goes to the panel under him (dyes, the whole set, More, Save changes), B back
+    ("saves open stage pad", True, USER_CFG, "pad;stage:1;tab:5;savefocus:slot:1;accept;page:5;checksave:section=5;checkdock:-;savefocus:entry:0;padbtn:a;checkdock:0;checksave:page=2;"
+     "padbtn:right;checkdock:1;checkdyed:Blue=0;padbtn:a;checkdyed:Blue=1;checksave:dirty=1;padbtn:left;padbtn:left;checkdock:15;padbtn:right;padbtn:right;padbtn:right;checkdock:2;padbtn:x;"
+     "checkflash:pieces dyed: Red;checkdyed:Red=6;padbtn:down;checkdock:102;padbtn:left;checkdock:101;padbtn:a;checksave:page=3;padbtn:b;checksave:page=2;checkdock:-;padbtn:a;padbtn:down;"
+     "padbtn:a;checkflash:Saved;checksave:dirty=0;padbtn:up;checkdock:2;padbtn:y;padbtn:b;checkdock:-;savefocus:entry:0;padbtn:right;checkdock:-;padbtn:y;checksave:page=4;padbtn:b;"
+     "savefocus:entry:3;padbtn:a;checkdock:101;padbtn:x;padbtn:up;checkdock:114;checksave:dirty=0;page;checksave:section=6;page:-1;padbtn:b;checksave:page=0;tab:0", None),
+    # every button of that page by the controller: the animations, Outfit / Piece and the views
+    ("saves open stage all", True, USER_CFG, "pad;stage:1;tab:5;savefocus:slot:1;accept;page:5;savefocus:entry:0;padbtn:a;checkdock:0;padbtn:up;checkdock:121;padbtn:left;checkdock:120;"
+     "padbtn:a;padbtn:right;padbtn:right;checkdock:122;padbtn:a;padbtn:right;checkdock:110;padbtn:down;checkdock:111;padbtn:down;checkdock:112;padbtn:a;checkview:height>0.7;padbtn:down;padbtn:a;"
+     "checkview:zoom<2.2;padbtn:down;checkdock:114;padbtn:a;checkview:height<-0.7;padbtn:down;checkdock:0;padbtn:down;checkdock:102;padbtn:up;padbtn:left;padbtn:up;checkdock:114;padbtn:left;"
+     "checkdock:122;padbtn:down;checkdock:0;padbtn:up;padbtn:right;padbtn:right;padbtn:a;checkdock:110;padbtn:left;checkdock:110;padbtn:down;padbtn:a;checkview:zoom<1.1;padbtn:b;checkdock:-;"
+     "checksave:dirty=0;padbtn:b;checksave:page=0;tab:0", None),
+    ("saves open stage keys", True, USER_CFG, "stage:1;tab:5;savefocus:slot:1;accept;page:5;savefocus:entry:0;accept;checkdock:0;right;right;accept;checkdyed:Red=1;back;checkdock:-;accept;"
+     "checkdock:2;tab:0;checkdock:-;tab:5;back;ok;checksave:page=0;tab:0", None),
     # [UIT 0587] the Extra tab (tab 7): the map, the museum and the builds, with made-up saves and no game files
     ("extra empty", True, USER_CFG, "tab:7;checktab:7;extra:1;checksave:rows=0;extra:2;savefocus:stone:11;accept;page:1;back;checktab:0", None),
     # [UIT 0590] the map with the right stick (the models need the game's files)
@@ -452,13 +476,13 @@ def saves_check(d, name, tool):
             want = (1, 4)
         elif name == "saves open add remove" and n == 0:
             want = 0
-        elif name == "saves open dye" and n == 1:   # [UIT 0581] the dye of six pieces and nothing else
+        elif name in ("saves open dye", "saves open stage pad") and n == 1:   # [UIT 0581] the dye of six pieces and nothing else
             want = (6, 24)
         lo, hi = (want, want) if isinstance(want, int) else want
         if not lo <= diff <= hi:
             p.append("slot %d: %d bytes changed (expected %s)" % (n, diff, want))
     bk = glob.glob(os.path.join(d, "backups", "save-editor", "*"))
-    saved = name in ("saves open edit save", "saves open dye")
+    saved = name in ("saves open edit save", "saves open dye", "saves open stage pad")
     if saved != bool(bk):
         p.append("backup " + ("missing" if saved else "unexpected") + " in backups/save-editor")
     shutil.rmtree(ref, ignore_errors=True)

@@ -325,7 +325,8 @@ back after the update has finished, and takes longer. Your saves, settings and b
 ## Settings worth knowing
 
 The launcher's tabs are Play, Settings, Mods, Saves, Extra and About. Settings has four pages: Graphics, Performance,
-Game and Advanced. LB / RB (or Q / E) go through all of them. Folded groups hold the more
+Game and Advanced. LB / RB switch between the tabs. In Settings, left and right move between the sections and
+the list, and A picks a setting so you can change it. On a keyboard, Q / E go through all the pages. Folded groups hold the more
 technical switches, so the defaults stay readable. Every setting has a short explanation with it. Settings are
 saved to `ultrainstincttears.cfg` in the game folder, if you'd rather edit them by hand. To find something fast, press Ctrl+F or `/` on a keyboard, or
 View on a controller (that one brings up an on-screen keyboard), and start typing.

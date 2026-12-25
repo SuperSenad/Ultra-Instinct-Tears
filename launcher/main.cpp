@@ -621,6 +621,7 @@ struct App {
         if (!on) sosk = false;
         if (on == sfield) return;
         sfield = on;
+        if (on) sv.dock = false;   // [UIT 0598]
         if (win) {
             if (on) SDL_StartTextInput(win);
             else if (modal.kind != Modal::Edit) SDL_StopTextInput(win);
@@ -718,6 +719,9 @@ struct App {
         case A_Up:   // wraps, as Up on the first row comes here
             if (a.repeat == 0) { int l = last_focusable(); if (l >= 0) { set_sfield(false); focus[tab] = l; follow = true; } }
             break;
+        case A_Left: case A_Right:   // [UIT 0598] to the column on the left
+            if (pad_on() && set_page(tab) && !a.repeat) set_sfield(false), rail = true;
+            break;
         case A_TabPrev: case A_TabNext: case A_JumpTab: case A_PagePrev: case A_PageNext: case A_Home: case A_End:
         case A_Play: case A_PlayLog:
             set_sfield(false);
@@ -758,6 +762,81 @@ struct App {
         }
     }
 
+    // [UIT 0598] Settings with a controller: two columns. Left / right goes from one to the other, up / down moves inside it, and a
+    // setting is picked with A before left / right changes it. LB / RB step through the top bar only. The keyboard and the mouse
+    // work as before, and take the focus back to the list.
+    bool rail = false;   // the column on the left has the focus
+    int pick = -1;       // the setting being changed
+    bool pad_on() const { return dev == Device::Gamepad; }
+    bool rail_on() const { return rail && pad_on() && set_page(tab) && !sfield && !sosk; }
+    bool picking(int i) const { return i >= 0 && pick == i && pad_on(); }
+    bool rail_stop(int k) const { return items[k].kind == Item::Heading || (items[k].kind == Item::Group && is_sec(items[k].gid)); }
+    int rail_cur() const {   // the part of the page the focus is in (-1: none, as with a search)
+        int cur = -1;
+        if (!searching()) for (int k = 0; k <= focus[tab] && k < (int)items.size(); k++) if (rail_stop(k)) cur = k;
+        return cur;
+    }
+    void rail_go(int k) {
+        focus[tab] = k, follow = true;
+        if (k < (int)items.size() && !items[k].focusable()) move_focus(1, false);
+    }
+    void rail_page(int dir, bool last) {
+        int p = 0;
+        while (p < 3 && kSetPages[p] != tab) p++;
+        switch_tab(kSetPages[(p + dir + 4) % 4]);
+        rail = true;
+        int to = -1;
+        if (!searching()) for (int k = 0; k < (int)items.size(); k++) if (rail_stop(k) && (last || to < 0)) to = k;
+        if (to >= 0) rail_go(to);
+    }
+    void rail_move(int dir, bool wrap) {
+        int cur = rail_cur();
+        if (!searching()) for (int k = cur + dir; k >= 0 && k < (int)items.size(); k += dir) if (rail_stop(k)) { rail_go(k); return; }
+        if (!wrap && tab == kSetPages[dir > 0 ? 3 : 0]) return;   // a held direction stops at the end
+        rail_page(dir, dir < 0);
+    }
+    bool pad_handle(const Action &a) {   // true: done
+        Item *it = items.empty() ? nullptr : &items[focus[tab]];
+        if (pick >= 0 && !(it && it->kind == Item::Row && it->idx == pick)) pick = -1;
+        if (pick >= 0) {
+            switch (a.a) {
+            case A_Left: case A_Right: step(pick, a.a == A_Left ? -1 : 1, a.repeat, a.fast); return true;
+            case A_Up: case A_Down: return true;
+            case A_Accept: case A_Back: pick = -1; return true;
+            case A_Reset: return false;
+            case A_Grab: { int i = pick; pick = -1; if (S[i].type == Type::Int || S[i].type == Type::Float) edit(i); return true; }
+            default: pick = -1; break;
+            }
+        }
+        if (a.a == A_TabPrev || a.a == A_TabNext) {
+            static const int top[] = {TAB_PLAY, 1, TAB_MODS, TAB_SAVES, TAB_EXTRA, TAB_ABOUT};
+            int k = 0;
+            while (k < 5 && top[k] != tab && !(k == 1 && set_page(tab))) k++;
+            k = (k + (a.a == A_TabNext ? 1 : 5)) % 6;
+            switch_tab(k == 1 ? last_set : top[k]);
+            rail = k == 1;
+            return true;
+        }
+        if (rail_on()) {
+            switch (a.a) {
+            case A_Up: rail_move(-1, a.repeat == 0); return true;
+            case A_Down: rail_move(1, a.repeat == 0); return true;
+            case A_PagePrev: rail_page(-1, false); return true;
+            case A_PageNext: rail_page(1, false); return true;
+            case A_Accept: rail = false; follow = true; return true;
+            case A_Left: case A_Right: if (!a.repeat) rail = false, follow = true; return true;
+            case A_Back: switch_tab(TAB_PLAY); return true;
+            case A_Play: case A_PlayLog: return false;
+            default: return true;
+            }
+        }
+        if ((a.a == A_Left || a.a == A_Right) && it && it->kind != Item::Sv && tab != TAB_PLAY) {
+            if (set_page(tab) && !a.repeat) rail = true;
+            return true;
+        }
+        return false;
+    }
+
     void step_tab(int dir) {   // [UIT 0597] in the order shown
         int k = 0;
         while (k < TAB_COUNT - 1 && kTabOrder[k] != tab) k++;
@@ -768,6 +847,7 @@ struct App {
         t = (t + TAB_COUNT) % TAB_COUNT;
         if (t == tab) return;
         set_sfield(false);
+        rail = false, pick = -1, sv.dock = false;
         tab = t;
         if (set_page(t)) last_set = t;
         if (search_tab(t)) last_stab = t;
@@ -2762,6 +2842,7 @@ struct App {
         const Setting &s = S[i];
         if (locked(i)) return;
         Value v = val(i);
+        if (pad_on() && (s.type == Type::Choice || s.type == Type::Int || s.type == Type::Float) && !(s.key == "TOTK_DLSS_MODE" && !dll)) { pick = i; return; }   // [UIT 0598]
         switch (s.type) {
         case Type::Bool: v.b = !v.b; set(i, v); break;
         case Type::Choice: {
@@ -2944,6 +3025,7 @@ struct App {
                 return;
             }
         }
+        if (pad_on() && set_page(tab)) { rail = true; return; }   // [UIT 0598] to the column on the left; B there: Play
         switch_tab(TAB_PLAY);
     }
 
@@ -2956,12 +3038,12 @@ struct App {
         case A_Up: f = f == 0 ? (a.repeat ? 0 : n - 1) : f <= kPlaySide ? 0 : f - 1; return true;
         case A_Down: f = f == 0 ? 1 : f < kPlaySide ? kPlaySide : f + 1 < n ? f + 1 : a.repeat ? f : 0; return true;
         case A_Right:
-            if (row) return false;   // its value
+            if (row) return pad_on();   // its value (with a controller: once picked)
             if (f == 0) f = kPlaySide;
             else if (f < kPlaySide) f++;
             return true;
         case A_Left:
-            if (row) return false;
+            if (row && !pad_on()) return false;
             if (f >= kPlaySide) f = 0;
             else if (f > 1) f--;
             return true;
@@ -2974,6 +3056,7 @@ struct App {
     void handle(const Action &a) {
         if (inst.on && inst_handle(a)) return;   // [UIT 0433] the installer's pages
         if (modal.kind != Modal::None) { handle_modal(a); return; }
+        if (!pad_on()) rail = false, pick = -1;   // [UIT 0598]
         if (sosk) { handle_search_osk(a); return; }
         if (sfield) { handle_search_field(a); return; }
         if (a.a == A_Search) { open_search(); return; }
@@ -2989,6 +3072,7 @@ struct App {
             default: return;
             }
         }
+        if (pad_on() && pad_handle(a)) return;   // [UIT 0598]
         if (tab == TAB_PLAY && play_move(a)) return;   // [UIT 0597]
         bool on_mod = it && it->kind == Item::Mod;
         switch (a.a) {
@@ -3361,13 +3445,13 @@ struct App {
             ImVec2 a = {x, y}, b = {x1, y + h};
             bool on = t == tab, hov = live && hovered(a, b);
             if (hov && !on) d.rect(a, b, alpha(pal::raised, 0.6f), d.px(6));
+            if (on && rail_on() && rail_cur() < 0) d.rect(a, b, pal::focus, d.px(6)), d.ring(a, b);
             ImVec2 ts = d.measure(d.semi, d.fs(17), "Ag");
             d.text(d.semi, d.fs(17), {x + d.px(16), y + (h - ts.y) / 2}, on ? pal::text : hov ? pal::body : pal::dim, kTabNames[t]);
             if (live) hit(a, b, -1, [this, t] { switch_tab(t); });
             y += h + d.px(2);
             if (!on || searching()) continue;
-            int cur = -1;
-            for (int k = 0; k <= focus[tab] && k < (int)items.size(); k++) if (items[k].kind == Item::Heading || (items[k].kind == Item::Group && is_sec(items[k].gid))) cur = k;
+            int cur = rail_cur();
             float left = (float)(3 - (t == TAB_ADVANCED ? 3 : t - 1)) * d.px(42);   // room for the pages still to come
             for (int k = 0; k < (int)items.size(); k++) {
                 bool sec = items[k].kind == Item::Group && is_sec(items[k].gid);
@@ -3377,6 +3461,7 @@ struct App {
                 ImVec2 sa = {x, y}, sb = {x1, y + sh};
                 bool son = k == cur && !sfield, shov = live && hovered(sa, sb);
                 if (son) d.rect(sa, sb, pal::focus, d.px(6));
+                if (son && rail_on()) d.ring(sa, sb);
                 mini::string name = sec ? items[k].gid.substr(items[k].gid.rfind('/') + 1) : items[k].label;
                 ImVec2 ss = d.measure(d.reg, d.fs(15), "Ag");
                 d.text_fit(son ? d.semi : d.reg, d.fs(15), {x + d.px(30), y + (sh - ss.y) / 2}, son ? pal::text : shov ? pal::body : pal::dim, name, x1 - x - d.px(38));
@@ -3430,13 +3515,22 @@ struct App {
             h.push_back({G_Play, "Play", A_Play});
             return h;
         }
+        if (rail_on()) return {{G_Move, "Section", A_Down}, {G_Accept, "Select", A_Accept}, {G_Back, "To Play", A_Back}, {G_Play, "Play", A_Play}};   // [UIT 0598]
         Item *it = items.empty() ? nullptr : &items[focus[tab]];
         if (it && it->kind == Item::Row) {
             const Setting &s = S[it->idx];
             bool on = active(it->idx);
             bool bind = is_bind(it->idx);
-            if (on && s.type != Type::Text && !bind) h.push_back({G_Change, "Change", A_Right});
-            if (on) h.push_back({G_Accept, bind ? "Bind" : s.type == Type::Bool ? "Toggle" : s.type == Type::Choice ? "Next" : "Edit", A_Accept});
+            if (picking(it->idx)) {   // [UIT 0598]
+                h.push_back({G_Change, "Change", A_Right});
+                if (s.type != Type::Choice) h.push_back({G_Grab, "Type a value", A_Grab});
+                if (modified(it->idx)) h.push_back({G_Reset, "Default", A_Reset});
+                h.push_back({G_Accept, "Done", A_Accept});
+                return h;
+            }
+            if (pad_on() && set_page(tab)) h.push_back({G_Change, "Sections", A_Right});
+            if (on && !pad_on() && s.type != Type::Text && !bind) h.push_back({G_Change, "Change", A_Right});
+            if (on) h.push_back({G_Accept, bind ? "Bind" : s.type == Type::Bool ? "Toggle" : s.type == Type::Text ? "Edit" : pad_on() ? "Change" : s.type == Type::Choice ? "Next" : "Edit", A_Accept});
             if (modified(it->idx)) h.push_back({G_Reset, "Default", A_Reset});
             h.push_back({G_Back, tab == TAB_PLAY ? "To Play" : searching() ? "To search" : s.groupFolded && expanded.count(gid(s)) ? "Close group" : "Back", A_Back});
         } else if (it && it->kind == Item::Group) {
@@ -3465,8 +3559,7 @@ struct App {
             if (tab != TAB_PLAY || focus[tab] >= kPlaySide) h.push_back({G_Back, tab == TAB_PLAY ? "To Play" : searching() ? "To search" : "Back", A_Back});
         }
         if (tab != TAB_PLAY && tab != TAB_ABOUT && !pad_dev) h.push_back({G_Page, "Section", A_PageNext});
-        if (search_tab(tab)) h.push_back({G_Search, "Search", A_Search});
-        h.push_back({G_Play, "Play", A_Play});
+        if (tab != TAB_PLAY) h.push_back({G_Play, "Play", A_Play});   // [UIT 0598] (the search field and the Play button show their own)
         return h;
     }
 
@@ -3527,6 +3620,10 @@ struct App {
         auto A = [&](ImU32 c) { return alpha(c, fade); };
         float fs = d.fs(16);
         ImVec2 ts = d.measure(d.semi, fs, "Ag");
+        if (foc && picking(i)) {   // [UIT 0598] being changed
+            ImVec2 a = {x0 - d.px(8), cy - d.px(21)}, b = {x1 + d.px(8), cy + d.px(21)};
+            d.rect(a, b, pal::bg, d.px(6)), d.outline(a, b, pal::gold, d.px(6), d.px(2));
+        }
         switch (s.type) {
         case Type::Bool: {
             float tw = d.px(46), th = d.px(24);
@@ -3554,7 +3651,7 @@ struct App {
             bool can_l = live && (custom || v.index > 0), can_r = live && (custom || v.index < n - 1);
             if (s.key == "TOTK_UPSCALER" && !dll && !custom && v.index == n - 2) can_r = false;
             float ch = d.px(6);
-            ImU32 on = foc ? pal::gold : pal::body;
+            ImU32 on = foc && (!pad_on() || picking(i)) ? pal::gold : pal::body;
             d.chevron({x0 + d.px(10), cy - d.px(4)}, ch, A(can_l ? on : alpha(pal::faint, 0.5f)), 2);
             d.chevron({x1 - d.px(10), cy - d.px(4)}, ch, A(can_r ? on : alpha(pal::faint, 0.5f)), 0);
             ImVec2 ls = d.measure(d.semi, fs, lbl);
@@ -3605,10 +3702,7 @@ struct App {
             mini::string lbl = display(s, v);
             ImVec2 ls = d.measure(d.reg, fs, lbl);
             float w = mini::min(ls.x, x1 - x0);
-            d.text_fit(d.reg, fs, {x1 - w, cy - d.px(7) - ts.y / 2}, A(v.kind == Value::Auto ? pal::dim : foc ? pal::text : pal::body), lbl, x1 - x0, true);
-            mini::string sub = dev == Device::Gamepad ? "Press " + ok_name() + " to edit" : mini::string("Click or Enter to edit");
-            ImVec2 ss = d.measure(d.reg, d.fs(13), sub);
-            d.text(d.reg, d.fs(13), {x1 - ss.x, cy + d.px(13) - ss.y / 2}, A(foc ? pal::dim : pal::faint), sub);
+            d.text_fit(d.reg, fs, {x1 - w, cy - ts.y / 2}, A(v.kind == Value::Auto ? pal::dim : foc ? pal::text : pal::body), lbl, x1 - x0, true);
             if (live) hit({x0, cy - d.px(24)}, {x1, cy + d.px(24)}, -1, [this, i] { edit(i); });
             break;
         }
@@ -3618,7 +3712,7 @@ struct App {
             bool pad = s.type == Type::Pad;
             mini::vector<mini::string> l = bind_list(v.text, pad);
             float cfs = d.fs(14.5f), chh = d.px(28), gap = d.px(6);
-            float x = x1, ccy = cy - d.px(7);
+            float x = x1, ccy = cy;
             if (l.empty()) {
                 ImVec2 ls = d.measure(d.reg, fs, "Not bound");
                 d.text(d.reg, fs, {x1 - ls.x, ccy - ls.y / 2}, A(pal::gold), "Not bound");
@@ -3640,9 +3734,6 @@ struct App {
                     x -= os.x + gap;
                 }
             }
-            mini::string sub = dev == Device::Gamepad ? "Press " + ok_name() + " to change" : mini::string("Click or Enter to change");
-            ImVec2 ss = d.measure(d.reg, d.fs(13), sub);
-            d.text(d.reg, d.fs(13), {x1 - ss.x, cy + d.px(17) - ss.y / 2}, A(foc ? pal::dim : pal::faint), sub);
             if (live) hit({x0, cy - d.px(24)}, {x1, cy + d.px(24)}, -1, [this, i] { open_bind(i); });
             break;
         }
@@ -3720,7 +3811,7 @@ struct App {
         float ly0 = mini::max(top + d.px(100), mini::floor(hy1 + d.px(22))), ly1 = bottom - d.px(16);
         float ptop = top + d.px(34);   // the panel on the right
         if (so) {
-            sv_save_button(W - d.px(56), mini::floor(ty + tsz.y / 2), live);
+            if (!(sv.page == SP_Cat && sv_stage() && !sv.pouch[save::C_ARMOR].items.empty() && !sfield && !sosk)) sv_save_button(W - d.px(56), mini::floor(ty + tsz.y / 2), live);
             ptop = sv_strip(lx0, W - d.px(56), hy1 + d.px(14), live) + d.px(18);
             ly0 = ptop - d.px(4);
         }
@@ -3746,8 +3837,9 @@ struct App {
             float fy0 = ys[f], fy1 = ys[f] + d.px(items[f].h), margin = d.px(96);
             // a heading right above the focus scrolls in with it
             if (f > 0 && items[f - 1].kind == Item::Heading) fy0 = ys[f - 1];
-            if (fy0 - margin < st) st = fy0 - margin;
-            if (fy1 + margin > st + vh) st = fy1 + margin - vh;
+            if (rail_on()) st = fy0;   // [UIT 0598] the part chosen on the left starts at the top
+            else if (fy0 - margin < st) st = fy0 - margin;
+            if (!rail_on() && fy1 + margin > st + vh) st = fy1 + margin - vh;
         }
         st = mini::clamp(st, 0.0f, maxs);
         sc = ease(sc, st, 14);
@@ -3767,7 +3859,7 @@ struct App {
             Item &it = items[k];
             float y0 = ly0 + ys[k] - sc, h = d.px(it.h), y1 = y0 + h;
             if (y1 < ly0 - d.px(40) || y0 > ly1 + d.px(40)) continue;
-            bool foc = (int)k == f && !sfield;   // [UIT 0251] the search field has the focus instead
+            bool foc = (int)k == f && !sfield && !rail_on();   // [UIT 0251] the search field has the focus instead
             if (it.kind == Item::Heading) {
                 ImVec2 ts = d.measure(d.semi, d.fs(12.5f), "A");
                 ts = d.measure(d.semi, d.fs(15), "A");
@@ -4051,6 +4143,7 @@ struct App {
             d.rect({bx, by}, {bx + d.px(3), by + th}, alpha(pal::faint, 0.6f), d.px(1.5f));
         }
         if (sosk || (sfield && !searching()) || (searching() && !smatch)) search_panel(lx1 + d.px(40), ptop, W - d.px(56), bottom - d.px(24));
+        else if (sv_stage()) sv_stage_draw(!items.empty() && items[focus[tab]].kind == Item::Sv ? sv_row(items[focus[tab]].idx) : nullptr, lx1 + d.px(40), ptop, W - d.px(56), bottom - d.px(24));   // [UIT 0598]
         else detail(lx1 + d.px(40), ptop, W - d.px(56), bottom - d.px(24));
     }
 
@@ -4220,7 +4313,7 @@ struct App {
         const ModfsMod &m = mods.mods[k];
         bool pad_dev = dev == Device::Gamepad;
         int n = mods.nmods;
-        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, "Mods  \xC2\xB7  LOAD ORDER  \xC2\xB7  " + num(k + 1) + " OF " + num(n), w);
+        d.text_fit(d.semi, d.fs(13), {x, y}, pal::faint, num(k + 1) + " of " + num(n) + " in the load order", w);
         y += d.px(28);
         y += d.text(d.semi, d.fs(27), {x, y}, pal::text, mod_title(k), w) + d.px(6);
         mini::string by;
@@ -4338,8 +4431,6 @@ struct App {
             break;
         default: return;
         }
-        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, it.idx == B_ModAllOn ? "Mods  \xC2\xB7  Load order" : it.idx == B_ModAllOff ? "Mods  \xC2\xB7  Unmodified game" : "Mods  \xC2\xB7  Install", w);
-        y += d.px(28);
         y += d.text(d.semi, d.fs(27), {x, y}, pal::text, title, w) + d.px(14);
         y += d.text(d.reg, d.fs(15.5f), {x, y}, pal::body, body, w) + d.px(24);
         if (!more.empty() && y < y1 - d.px(60)) y = section(x, y, more_t.c_str(), more, w, pal::dim);
@@ -4350,13 +4441,9 @@ struct App {
         float pad = d.px(32), x = x0 + pad, w = x1 - x0 - pad * 2, y = y0 + pad;
         if (items.empty()) return;
         Item &it = items[focus[tab]];
-        mini::string crumb = mini::string(kTabNames[tab]);
         if (it.kind == Item::Group || (it.kind == Item::Button && it.idx == B_ResetGroup)) {
             mini::vector<int> members;
             int changed = 0, n = group_count(it.gid, &changed, &members);
-            mini::string up = crumb;
-            d.text(d.semi, d.fs(14), {x, y}, pal::faint, up);
-            y += d.px(28);
             mini::string title = it.kind == Item::Group ? it.label : "Reset " + lc_first(group_label(it.gid));
             y += d.text(d.semi, d.fs(27), {x, y}, pal::text, title, w) + d.px(10);
             bool open = expanded.count(it.gid) > 0;
@@ -4408,13 +4495,7 @@ struct App {
         const Setting &s = S[i];
         Value v = val(i);
         bool on = active(i);
-        if (!s.section.empty()) crumb += "  \xC2\xB7  " + s.section;
-        crumb += "  \xC2\xB7  " + s.group;
-        mini::string up = crumb;
-        d.text_fit(d.semi, d.fs(12), {x, y}, pal::faint, up, w);
-        y += d.px(28);
-        y += d.text(d.semi, d.fs(27), {x, y}, pal::text, s.name, w) + d.px(6);
-        y += d.text(d.semi, d.fs(19), {x, y}, on ? pal::teal : pal::dim, display(s, v), w) + d.px(12);
+        y += d.text(d.semi, d.fs(27), {x, y}, pal::text, s.name, w) + d.px(14);
 
         // badges
         float bx = x;
@@ -4454,13 +4535,8 @@ struct App {
 
         if (is_bind(i)) {
             bool pad = s.type == Type::Pad;
-            if (pad && !pad_connected) warn("No controller is connected. Connect one to bind by pressing; until then the names below are generic.");
-            if (!pad) {
-                y = section(x, y, "Change", (dev == Device::Gamepad ? "Press " + ok_name() : mini::string("Press Enter or click")) +
-                            ", then press the key. Esc cancels, Del clears. W A S D and the arrow keys move Link and the camera, so they cannot be bound.", w);
-            } else
-                y = section(x, y, "Change", (dev == Device::Gamepad ? "Press " + ok_name() : mini::string("Press Enter or click")) +
-                            ", then press the button or trigger. Esc cancels, Del clears. The sticks always move Link and the camera.", w);
+            if (pad && !pad_connected) warn("No controller is connected.");
+            if (!pad) y = section(x, y, "Can't be used", "W A S D and the arrow keys: they move Link and the camera.", w);
         }
         float foot = d.px(40);
         float limit = y1 - pad - foot;
@@ -4654,7 +4730,7 @@ struct App {
         const char *rows[][3] = {
             {"", "Controller", "Keyboard and mouse"},
             {"Move", "D-pad, left stick", "Arrow keys, hover"},
-            {"Change a value", "D-pad left / right", "Left / right (Shift: faster), click, drag"},
+            {"Change a value", "A, then left / right", "Left / right (Shift: faster), click, drag"},
             {"Select, toggle", "A", "Enter, Space, click"},
             {"Back", "B", "Esc"},
             {"Reset to default", "X", "Del, Backspace, \xE2\x86\xBA icon"},
@@ -5634,6 +5710,14 @@ struct App {
             SDL_Log("script: check dyed %s %s (have %d)", arg.c_str(), have == want ? "ok" : "FAILED", have);
         } else if (c == "checktab") {
             SDL_Log("script: check tab %d %s (have %d)", n, tab == n ? "ok" : "FAILED", tab);
+        } else if (c == "stage") {   // [UIT 0598] the Armor page as with the game's models (1), without them (0)
+            sv.force = n != 0;
+        } else if (c == "checkdock") {   // checkdock:N: what of the panel under Link has the focus, "-" none
+            mini::string have = sv_docked() ? num(sv.dk) : mini::string("-");
+            SDL_Log("script: check dock %s %s (have %s)", arg.c_str(), have == arg ? "ok" : "FAILED", have.c_str());
+        } else if (c == "checkpick") {   // [UIT 0598] the setting being changed with a controller, "-" none
+            mini::string have = pick >= 0 && picking(pick) ? S[pick].key : mini::string("-");
+            SDL_Log("script: check pick %s %s (have %s)", arg.c_str(), have == arg ? "ok" : "FAILED", have.c_str());
         } else if (c == "checkopen") {
             size_t eq = arg.find('=');
             mini::string g = arg.substr(0, eq);
@@ -5643,7 +5727,10 @@ struct App {
             mini::string have = "-";
             if (sosk) have = "osk";
             else if (sfield) have = "search";
-            else if (!items.empty()) {
+            else if (rail_on()) {   // [UIT 0598] rail:<page>/<part>
+                int k = rail_cur();
+                have = mini::string("rail:") + kTabNames[tab] + (k < 0 ? mini::string() : "/" + (items[k].kind == Item::Heading ? items[k].label : group_label(items[k].gid)));
+            } else if (!items.empty()) {
                 Item &it = items[focus[tab]];
                 if (it.kind == Item::Row) have = S[it.idx].key;
                 else if (it.kind == Item::Group) have = "group:" + it.gid;

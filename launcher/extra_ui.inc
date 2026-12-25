@@ -592,7 +592,5 @@
         if (model && anim_count()) h.push_back({G_Accept, anim_on() ? "Stop" : "Play animation", A_Accept});   // [UIT 0594] Previous and Next are under the model
         else if (r && r->on && (r->k == SvRow::Toggle || r->k == SvRow::Action || r->key.rfind("build:", 0) == 0 || xchoose)) h.push_back({G_Accept, r->k == SvRow::Toggle ? "Toggle" : r->k == SvRow::Action ? "Select" : xchoose ? "Choose" : "Open", A_Accept});
         h.push_back({G_Back, searching() ? "To search" : "Back", A_Back});
-        h.push_back({G_Page, "Section", A_PageNext});
-        h.push_back({G_Search, "Search", A_Search});
         h.push_back({G_Play, "Play", A_Play});
     }

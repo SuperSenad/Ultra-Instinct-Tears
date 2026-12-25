@@ -222,9 +222,13 @@ void ArmorView::work() {
             if (!gpu.ok() || !gpu.render(set, n, w.v, w.w, w.h, out)) render3(set, n, w.v, w.w, w.h, w.fine, out);
             if (gpu.ok()) { float ms = (SDL_GetTicksNS() - t0) / 1e6f; count++, sum += ms, worst = mini::max(worst, ms), size[0] = w.w, size[1] = w.h; }
         }
+        float circ[2][RING][2];
+        bool fl = out && floor3(set, n, w.v, w.w, w.h, RING, &circ[0][0][0]);   // [UIT 0598]
         drawn = w.serial;
         SDL_LockMutex(mu);
         SDL_free(px);
+        pfloor = fl;
+        if (fl) memcpy(pring, circ, sizeof pring);
         px = out, pw = w.w, ph = w.h, done = w.serial;
         st = out ? Ready : Missing, card = gpu.ok();
     }
@@ -309,6 +313,7 @@ SDL_Texture *ArmorView::frame(SDL_Renderer *ren) {
     unsigned char *p = px;
     int w = pw, h = ph;
     px = nullptr;
+    if (p) { floor = pfloor; memcpy(ring, pring, sizeof ring); }
     SDL_UnlockMutex(mu);
     if (p) {
         if (!tex || tw != w || th != h) {

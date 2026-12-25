@@ -24,6 +24,9 @@ struct ArmorView {
     State state();                                    // of what was asked for last
     SDL_Texture *frame(SDL_Renderer *ren);            // the newest picture of it (its size: tw, th)
     int tw = 0, th = 0;
+    enum { RING = 40 };
+    float ring[2][RING][2] = {};                      // [UIT 0598] two circles on the floor around it, in pixels of the picture
+    bool floor = false;                               // they are known
     mini::string log;                                 // a file for one line at the end: what drew it and how fast
     bool on_card();
     bool settled();                                   // the picture is of what was asked for, at its best (scripts)
@@ -44,6 +47,8 @@ private:
     mini::vector<mini::string> built;                 // mu
     unsigned char *px = nullptr;                      // mu: a finished picture not yet a texture
     int pw = 0, ph = 0;
+    float pring[2][RING][2] = {};                     // mu: the circles of px
+    bool pfloor = false;                              // mu
     SDL_Texture *tex = nullptr;
     double changed = 0;
     bool card = false;                                // mu: drawn by the graphics card, always at its best
